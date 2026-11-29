@@ -38,10 +38,11 @@ Standings Overlay (v5) — таблица результатов поверх Le
     Ctrl+Shift+Y  — вид шин (подробная / компактная / износ)
 Нужен режим игры «Окно без рамки» (Borderless) или «В окне».
 """
-APP_VERSION = "3.11.39"
+APP_VERSION = "3.11.40"
 import argparse
 import bisect
 import collections
+from functools import lru_cache
 import ctypes
 import gzip
 import json
@@ -1982,7 +1983,7 @@ class PerfProbe:
                 class PMC(ctypes.Structure):
                     _fields_ = [("cb", ctypes.c_ulong), ("pf", ctypes.c_ulong), ("peak", ctypes.c_size_t), ("ws", ctypes.c_size_t),
                                 ("a", ctypes.c_size_t), ("b", ctypes.c_size_t), ("c", ctypes.c_size_t), ("d", ctypes.c_size_t),
-                                ("pagefile", ctypes.c_size_t), ("peakpf", ctypes.c_size_t)]
+                                ("pagefile", ctypes.c_size_t), ("peakpf", ctypes.c_size_t), ("private", ctypes.c_size_t)]
                 k32, u32 = ctypes.windll.kernel32, ctypes.windll.user32
                 k32.GetCurrentProcess.restype = ctypes.c_void_p
                 k32.K32GetProcessMemoryInfo.argtypes = [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_ulong]
@@ -1991,7 +1992,7 @@ class PerfProbe:
                 pmc = PMC()
                 pmc.cb = ctypes.sizeof(PMC)
                 if k32.K32GetProcessMemoryInfo(h, ctypes.byref(pmc), pmc.cb):
-                    parts.append(f"память {pmc.ws / 1048576:.0f} МБ")
+                    parts.append(f"память {pmc.ws / 1048576:.0f} МБ, выделено процессу {pmc.private / 1048576:.0f} МБ")
                 parts.append(f"GDI {u32.GetGuiResources(h, 0)} USER {u32.GetGuiResources(h, 1)}")
         except Exception:                                # noqa: BLE001
             pass
@@ -2273,35 +2274,30 @@ def wheel_geometry(cx, cy, r, angle_deg):
             "mark": (pt(a, 0.80), pt(a, 1.0))}
 
 
-_WHEEL_PIL = {}                                          # (вид, размер, угол) -> готовая PIL-картинка руля
-_WHEEL_WARM = set()
+_WHEEL_WARM = None
 
 
+@lru_cache(maxsize=720)
 def wheel_pil(style, size, ang):
     """Картинка руля для угла: из набора, который считается в фоне, а если ещё не готова — прямо сейчас."""
-    key = (style, size, ang)
-    im = _WHEEL_PIL.get(key)
-    if im is None:
-        im = _WHEEL_PIL[key] = wheels.render(style, size, ang)
-    return im
+    return wheels.render(style, size, ang)
 
 
 def wheel_warm(style, size):
     """Один раз на (вид, размер): в фоновом потоке считаем руль для всех углов, начиная с близких к прямому положению.
     Иначе каждый новый угол при вращении рендерился в главном потоке (~20 мс) — руль заметно отставал."""
+    global _WHEEL_WARM
     k = (style, size)
-    if k in _WHEEL_WARM or wheels is None:
+    if (_WHEEL_WARM and _WHEEL_WARM[0] == k) or wheels is None:
         return
-    _WHEEL_WARM.add(k)
-    if len(_WHEEL_PIL) > 2400:
-        _WHEEL_PIL.clear()
+    request = _WHEEL_WARM = (k, object())
 
     def work():
         for a in sorted(range(360), key=lambda v: min(v, 360 - v)):
-            if (style, size, a) in _WHEEL_PIL:
-                continue
+            if _WHEEL_WARM is not request:
+                return
             try:
-                _WHEEL_PIL[(style, size, a)] = wheels.render(style, size, a)
+                wheel_pil(style, size, a)
             except Exception:
                 return
             time.sleep(0.002)                                   # не отбираем процессор у отрисовки
@@ -2428,8 +2424,13 @@ class PedalsWindow(RelativeWindow):
                 c.create_line(xx, gy0, xx, gy1, fill=BORDER)
             now = time.monotonic()
             t0 = now - self.seconds
+            hist = []
             with lock:
-                hist = [h for h in state["history"] if h[0] >= t0 - 0.3]
+                for h in reversed(state["history"]):
+                    if h[0] < t0 - 0.3:
+                        break
+                    hist.append(h)
+            hist.reverse()
             span = gx1 - gx0
             px = lambda t: gx0 + max(0.0, min(1.0, (t - t0) / self.seconds)) * span
             py = lambda v: gy1 - 2 - v * (gy1 - gy0 - 4)
@@ -2495,14 +2496,14 @@ class PedalsWindow(RelativeWindow):
             try:
                 from PIL import ImageTk
                 size = max(24, self.wheel_d)
-                key = (self.style, size, int(round(angle)) % 360)
-                cache = self.__dict__.setdefault("_wimgs", {})
-                photo = cache.get(key)
+                variant = (self.style, size)
+                if variant != getattr(self, "_wimg_variant", None):
+                    self._wimg_variant, self._wimgs = variant, {}
+                key = int(round(angle)) % 360
+                photo = self._wimgs.get(key)
                 if photo is None:
                     wheel_warm(self.style, size)
-                    if len(cache) > 800:
-                        cache.clear()
-                    photo = cache[key] = ImageTk.PhotoImage(wheel_pil(self.style, size, key[2]))
+                    photo = self._wimgs[key] = ImageTk.PhotoImage(wheel_pil(self.style, size, key))
                 c.create_image(x + r + 2, cy, image=photo)
                 return
             except Exception as _e:
@@ -7967,19 +7968,26 @@ class Overlay:
             self.poll_cmd()
             for w in self.subs:
                 if self.cfg.get(w.ON, True):
+                    # Дельта и окна с OWN_ALPHA сами управляют видимостью.
+                    if w.ON != "delta" and not getattr(w, "OWN_ALPHA", False) and self.hid(w.ON):
+                        w._sig = None
+                        continue
                     w.tick(frame, ver)
-            gn = game_now()
             self.check_layout(frame)
             self.check_screen()
-            fast = 60 if self.stand_mode() == "ticker" else 5      # таблица обновляется ~5 раз/с: чаще не нужно, а перерисовка у неё самая дорогая
-            sig = (0 if fast < 60 else ver // 6, int(gn) if gn is not None else 0, int(time.time() * fast), self.locked,
-                   self.cfg["rows"], self.cfg["font"], self.cfg.get("class_only", False))
-            if sig != self._sig:
-                self._sig = sig
-                self.draw()
-            if self._fresh:
-                self._fresh = False
-                self.stretch_stand(True)
+            if self.cfg.get("standings", True) and not self.hid("standings"):
+                gn = game_now()
+                fast = 60 if self.stand_mode() == "ticker" else 5
+                sig = (0 if fast < 60 else ver // 6, int(gn) if gn is not None else 0, int(time.time() * fast), self.locked,
+                       self.cfg["rows"], self.cfg["font"], self.cfg.get("class_only", False))
+                if sig != self._sig:
+                    self._sig = sig
+                    self.draw()
+                if self._fresh:
+                    self._fresh = False
+                    self.stretch_stand(True)
+            else:
+                self._sig = None
             self.decorate()
             self.update_move_panel()
         except Exception as e:                   # оверлей не должен падать из-за одной кривой записи
