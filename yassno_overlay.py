@@ -38,7 +38,7 @@ Standings Overlay (v5) — таблица результатов поверх Le
     Ctrl+Shift+Y  — вид шин (подробная / компактная / износ)
 Нужен режим игры «Окно без рамки» (Borderless) или «В окне».
 """
-APP_VERSION = "3.11.38"
+APP_VERSION = "3.11.39"
 import argparse
 import bisect
 import collections
@@ -4123,6 +4123,8 @@ class DeltaTracker:
         self.hist = collections.deque(maxlen=400)     # (время, дельта) — для мини-графика
         self.ref_name = ""
         self.ref_pair = None
+        self._delta_source = None
+        self._dt_t = None
         self.micro_prev = None                        # результат прошлого круга по микро-секторам (держим, пока идёт начало нового)
         self.micro_key = None
 
@@ -4165,11 +4167,19 @@ class DeltaTracker:
     def update(self, frame, ref="best"):
         me = next((c for c in frame["cars"] if c["player"]), None) if frame else None
         length = frame.get("track_len", 0.0) if frame else 0.0
+        native = bool(frame and frame.get("game") == "lmu" and "player_delta_best" in frame and ref == "best")
         if not me or length < 500.0 or not frame.get("track"):
+            if native:
+                self.delta = self.pred = self.ref_t = None
             return
         key = (frame["track"], me["vehicle"])
         if key != self.key:
             self.reset(key)
+        source = "lmu" if native else ref
+        if source != self._delta_source:
+            self._delta_source = source
+            self.delta = self._dt_t = None
+            self.hist.clear()
         gn = game_now()
         now = gn if gn is not None else frame["elapsed"]
         lap, dist = me["laps"], me["lap_dist"]
@@ -4210,7 +4220,9 @@ class DeltaTracker:
         self.prev = dist
         if pit:
             self.clean = False
-            self.delta = None
+            self.delta = self.pred = self.ref_t = None
+            if native:
+                self.hist.clear()
             return
         if abs(step) >= 200.0:
             self.clean = False                              # телепорт/сброс
@@ -4227,6 +4239,17 @@ class DeltaTracker:
             use, name = self.last, "к прошлому"
         self.ref_name = name
         self.ref_pair = use
+        if native:
+            # Точное значение из игры. Локальный круг по-прежнему нужен секторам и режиму «К прошлому».
+            self.ref_name = "к лучшему"
+            self.delta = frame["player_delta_best"]
+            self.ref_t = me["best"] if self.delta is not None else None
+            self.pred = self.ref_t + self.delta if self.ref_t is not None else None
+            if self.delta is None:
+                self.hist.clear()
+            else:
+                self.hist.append((now, self.delta))
+            return
         if use is None or not self.cur:
             self.delta = self.pred = self.ref_t = None
             return
@@ -4979,7 +5002,9 @@ class DeltaWindow(SimpleWindow):
 
     def draw(self, frame):
         m = getattr(self.main, "_m", self.main)
-        wait = bool(m.locked and delta_tracker.best is None and delta_tracker.last is None)
+        native = bool(frame and frame.get("game") == "lmu" and "player_delta_best" in frame
+                      and m.cfg.get("delta_ref", "best") == "best")
+        wait = bool(m.locked and not native and delta_tracker.best is None and delta_tracker.last is None)
         if wait != getattr(m, "delta_wait", False):          # нет круга-эталона — окно полностью прозрачное
             m.delta_wait = wait
             m.set_alpha()
@@ -5000,7 +5025,8 @@ class DeltaWindow(SimpleWindow):
         if demo:
             d = 0.34
         if d is None:
-            c.create_text(W // 2, int(rh * 3.0), text="проедьте чистый круг —\nпотом появится дельта", fill=DIM, font=m.small, justify="center", width=W - 20)
+            label = "Δ  —" if delta_tracker._delta_source == "lmu" else "проедьте чистый круг —\nпотом появится дельта"
+            c.create_text(W // 2, int(rh * 3.0), text=label, fill=DIM, font=m.small, justify="center", width=W - 20)
             return
         col = "#2ee26d" if d <= 0 else "#ff5a4f"
         c.create_text(W // 2, int(rh * 2.2), text=f"{d:+.2f}", fill=col, font=self.f_huge)

@@ -31,6 +31,7 @@ TELEMETRY = {"base": 128_468, "stride": 1_888, "elapsed": 12, "local_vel": 184, 
              "fuel_capacity": 608, "front_tyre": 620, "rear_tyre": 638,
              "virtual_energy": 776, "model": 796, "class_code": 826}
 TELEMETRY_ACTIVE = 128_464
+LMU_DELTA_BEST, LMU_LAP_INVALIDATED = 696, 737  # TelemInfoV01, SDK LMU, pack(4)
 TEL_INPUTS = {"rpm": 356, "max_rpm": 532, "gear": 352, "inputs": 388, "filtered_brake": 428, "sw_range": 692}   # газ, тормоз, руль, сцепление идут подряд
 
 # --- rFactor 2 (плагин rF2SharedMemoryMapPlugin): два отдельных буфера ---
@@ -893,9 +894,16 @@ def parse_session(buf):
             c["penalty_label"] = penalty_label(c, lines)
     inputs = read_inputs(buf, tel[player["key"]]["_off"]) if player and player["key"] in tel else None
     ptel = tel.get(player["key"]) if player else None
+    delta_best = None
+    if ptel and player["best"] > 0.0:
+        off = ptel["_off"]
+        value = _f64(buf, off + LMU_DELTA_BEST)
+        if buf[off + LMU_LAP_INVALIDATED] == 0 and math.isfinite(value) and abs(value) < 1800.0:
+            delta_best = value
     return {
         "inputs": inputs, "player_pos": (ptel["pos"] if ptel and ptel["pos"] != (0.0, 0.0) else player["pos"] if player else None),
         "player_lap": (ptel["lap"] if ptel and ptel["lap"] >= 0 else player["laps"]) if player else None,
+        "player_delta_best": delta_best,
         "track": track, "session_type": session_type, "kind": kind, "label": label,
         "elapsed": elapsed, "end_et": _f64(buf, SCORING["end_et"]),
         "max_laps": struct.unpack_from("<i", buf, SCORING["max_laps"])[0],
