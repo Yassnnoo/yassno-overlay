@@ -38,7 +38,7 @@ Standings Overlay (v5) — таблица результатов поверх Le
     Ctrl+Shift+Y  — вид шин (подробная / компактная / износ)
 Нужен режим игры «Окно без рамки» (Borderless) или «В окне».
 """
-APP_VERSION = "3.11.41"
+APP_VERSION = "3.11.42"
 import argparse
 import bisect
 import collections
@@ -109,11 +109,12 @@ def poller(stop, hz, source=None, game="auto"):
     reader = None if source else AutoReader(game)
     interval = 1.0 / max(1.0, min(60.0, hz))
     last_seq, last_err, was_ok = None, "", False
+    rf2_yellows = Rf2YellowLocations()
     while not stop.is_set():
         wait = interval
         try:
             frame = source() if source else reader.read()
-            seq = frame.get("_seq", state["ver"])
+            seq = (frame.get("game"), frame.get("_seq", state["ver"]))
             now = time.time()
             if not was_ok:
                 print("Подключено к", GAME_NAMES.get(frame.get("game"), "Le Mans Ultimate"), ":",
@@ -124,6 +125,10 @@ def poller(stop, hz, source=None, game="auto"):
                     last_seq = seq
                     state["changes"].append(now)
                     frame["yellow_incidents"] = yellow_incidents(frame)
+                    if frame.get("game") == "rf2":
+                        frame["yellow_locations"] = rf2_yellows.update(frame)
+                    else:
+                        rf2_yellows.reset()
                     try:
                         ir_svg_apply(frame)
                         mapper.update(frame)
@@ -136,6 +141,8 @@ def poller(stop, hz, source=None, game="auto"):
                         state["changes"].pop(0)
                 else:
                     frame["yellow_incidents"] = state["frame"]["yellow_incidents"]
+                    if frame.get("game") == "rf2":
+                        frame["yellow_locations"] = state["frame"]["yellow_locations"]
                 state.update(frame=frame, frame_ts=now, ok=True, err="")
                 et, pe = frame["elapsed"], frame.get("player_elapsed")
                 if pe and abs(pe - et) < 2.0:       # телеметрия обновляется чаще; берём её, если она в ногу
@@ -150,6 +157,8 @@ def poller(stop, hz, source=None, game="auto"):
                 print("Нет данных от игры:", msg)
                 last_err = msg
             was_ok = False
+            last_seq = None
+            rf2_yellows.reset()
             with lock:
                 state.update(ok=False, err=str(e)[:90])
                 state["ver"] += 1
@@ -195,13 +204,46 @@ def yellow_incidents(frame):
     return incidents
 
 
+class Rf2YellowLocations:
+    """Храним последнее известное место вылета, пока его сектор под жёлтым."""
+
+    def __init__(self):
+        self.reset()
+
+    def reset(self):
+        self.session = None
+        self.locations = {}
+
+    def update(self, frame):
+        session = (frame["track"], frame["session_start"])
+        if session != self.session:
+            self.reset()
+            self.session = session
+        active = frame.get("yellow_sectors", ()) if frame["game_phase"] in (5, 6) else ()
+        locations = {key: data for key, data in self.locations.items() if data[1] in active}
+        locations.update(frame["yellow_incidents"])
+        self.locations = locations
+        return locations
+
+
+def rf2_yellow_caption(frame):
+    if not frame or frame.get("game") != "rf2" or frame.get("game_phase") not in (5, 6):
+        return ""
+    locations = frame.get("yellow_locations", frame.get("yellow_incidents", {}))
+    located = {sector for _, sector in locations.values()}
+    unknown = [f"S{sector or 3}" for sector in frame.get("yellow_sectors", ()) if sector not in located]
+    return "Жёлтый флаг · " + " / ".join(unknown) if unknown else ""
+
+
 def yellow_map_ranges(frame, sec):
-    """Доли круга для участков инцидентов и секторов без известного места."""
+    """Доли круга для участков под жёлтым флагом."""
     if not frame or frame.get("game_phase") not in (5, 6):
         return []
     incidents = frame.get("yellow_incidents", {})
     ranges = []
-    if sec:
+    if frame.get("game") == "rf2":
+        incidents = frame.get("yellow_locations", incidents)
+    elif sec:
         cuts = (0.0, *sec, 1.0)
         located = {sector for _, sector in incidents.values()}
         for i, sector in enumerate((1, 2, 0)):
@@ -2991,8 +3033,9 @@ class MapWindow(RelativeWindow):
         me = next((x for x in cars if x["player"]), None)
         incidents = frame.get("yellow_incidents", {}) if frame and show_yellows else {}
         zones = yellow_map_ranges(frame, sec) if show_yellows else []
+        yellow_caption = rf2_yellow_caption(frame) if show_yellows else ""
         if mode == "linear":
-            self.draw_linear(c, frame, me, sec, W, zones)
+            self.draw_linear(c, frame, me, sec, W, zones, yellow_caption)
             return
         side = self.side
         base = loop if loop else partial
@@ -3048,6 +3091,8 @@ class MapWindow(RelativeWindow):
             self.draw_wind(c, side - 30, 30, 21, frame.get("wind") if frame else None, rot, mirror)
         if status == "recording":
             self.halo_text(c, 8, side - 10, "запись карты: проедьте круг без боксов", ACCENT, m.small, anchor="w")
+        if yellow_caption:
+            self.halo_text(c, 10, 14, yellow_caption, INCIDENT_YELLOW, m.small, anchor="w")
 
     def draw_local(self, c, base, is_loop, sec, cars, me, gx0, gy0, side, rot, mirror, zones, incidents):
         """Только участок вокруг игрока радиусом map_radius метров; можно крутить так, чтобы «вперёд» было вверх."""
@@ -3114,7 +3159,7 @@ class MapWindow(RelativeWindow):
         if m.cfg.get("map_wind", True):
             self.draw_wind(c, side - 30, 30, 21, None, rot, mirror)
 
-    def draw_linear(self, c, frame, me, sec, W, zones):
+    def draw_linear(self, c, frame, me, sec, W, zones, yellow_caption):
         """Круг как горизонтальная полоса: сектора, старт/финиш и машины по пройденной доле круга, по полосам классов."""
         m = self.main
         x0, x1 = 22, W - 22
@@ -3126,8 +3171,10 @@ class MapWindow(RelativeWindow):
         for j in range(len(cuts) - 1):
             col = SEC_COL[j] if len(cuts) == 4 else "#1b1d22"
             c.create_rectangle(x0 + (x1 - x0) * cuts[j], by, x0 + (x1 - x0) * cuts[j + 1], by + bh, fill=col, outline="")
-            if len(cuts) == 4:
+            if len(cuts) == 4 and not yellow_caption:
                 self.halo_text(c, x0 + (x1 - x0) * (cuts[j] + cuts[j + 1]) / 2, by - int(self.rh * 0.38), f"S{j + 1}", SEC_COL[j], self.f_lab)
+        if yellow_caption:
+            self.halo_text(c, W / 2, by - int(self.rh * 0.38), yellow_caption, INCIDENT_YELLOW, self.f_lab)
         for xx in (x0, x1):
             c.create_rectangle(xx - 2, by - 5, xx + 2, by + bh + 5, fill="#ffffff", outline="#05070a")
         for lo, hi, color in zones:
