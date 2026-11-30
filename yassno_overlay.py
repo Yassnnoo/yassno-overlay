@@ -38,7 +38,7 @@ Standings Overlay (v5) — таблица результатов поверх Le
     Ctrl+Shift+Y  — вид шин (подробная / компактная / износ)
 Нужен режим игры «Окно без рамки» (Borderless) или «В окне».
 """
-APP_VERSION = "3.11.43"
+APP_VERSION = "3.11.44"
 import argparse
 import bisect
 import collections
@@ -1452,79 +1452,8 @@ def parse_hotkey(text):
     return vks + [key] if key and vks else None
 
 
-def _bayer8():
-    """Матрица упорядоченного дизеринга 8×8 (значения 0…63)."""
-    m = [[0, 2], [3, 1]]
-    while len(m) < 8:
-        n = len(m)
-        m = [[4 * m[y % n][x % n] + (0, 2, 3, 1)[(y // n) * 2 + (x // n)] for x in range(2 * n)] for y in range(2 * n)]
-    return m
-
-
-_STIP = {}
-
-
-def _stipple_file(k):
-    """Растр 8×8, где закрашено k из 64 точек (XBM в папке cache рядом с программой); None — если записать не удалось."""
-    try:
-        d = os.path.join(HERE, "cache")
-        os.makedirs(d, exist_ok=True)
-        path = os.path.join(d, f"st{k:02d}.xbm")
-        if not os.path.exists(path):
-            bay = _bayer8()
-            rows = [sum(1 << x for x in range(8) if bay[y][x] < k) for y in range(8)]
-            with open(path, "w", encoding="ascii") as f:
-                f.write("#define st_width 8\n#define st_height 8\nstatic unsigned char st_bits[] = {\n  "
-                        + ", ".join(f"0x{r:02x}" for r in rows) + "};\n")
-        return "@" + path.replace("\\", "/")
-    except OSError:
-        return None
-
-
-def stipple_for(op):
-    """Растр для фона окна при прозрачности op (0.1–1.0): 64 плавные ступени (упорядоченный дизеринг), у 0.94 и выше — сплошной.
-    Раньше было всего четыре ступени (≥0.9 — сплошной, 0.65–0.9 — «gray75» и т. д.), поэтому 91% и 89% выглядели совсем по-разному."""
-    cov = min(1.0, max(0.0, float(op)) / 0.94)
-    if cov >= 0.985:
-        return ""
-    k = max(2, min(63, int(round(cov * 64))))
-    st = _STIP.get(k)
-    if st is None:
-        st = _STIP[k] = _stipple_file(k) or ("gray75" if op >= 0.65 else "gray50" if op >= 0.4 else "gray25" if op >= 0.25 else "gray12")
-    return st
-
-
 class BgCanvas(tk.Canvas):
-    """Холст, у которого прозрачность касается только фона окна: сплошные «подложки» рисуются растром (между точками
-    окно прозрачно), а текст, полосы и значки остаются чёткими. Растр задаётся полем stipple."""
-    stipple = ""
-    outline = False                                             # чёрная обводка светлого текста (включается при прозрачном фоне)
-    _light = None
-
-    def _is_light(self, fill):
-        if self._light is None:
-            self._light = {}
-        v = self._light.get(fill)
-        if v is None:
-            try:
-                r, g, b = self.winfo_rgb(fill)
-                v = (0.299 * r + 0.587 * g + 0.114 * b) / 65535 > 0.5
-            except (tk.TclError, TypeError):
-                v = False
-            self._light[fill] = v
-        return v
-
-    _OUT = ((-1, -1), (1, -1), (-1, 1), (1, 1))
-
-    def create_text(self, *a, **kw):
-        fill = kw.get("fill")
-        if self.outline and fill and len(a) == 2 and kw.get("text") and self._is_light(fill):
-            kw0 = dict(kw)
-            kw0["fill"] = "#000000"
-            x, y = a
-            for dx, dy in self._OUT:
-                self._create("text", (x + dx, y + dy), kw0)
-        return super().create_text(*a, **kw)
+    """Холст с переиспользованием элементов и отдельным полупрозрачным фоном."""
 
     def _surface(self, fill):
         return fill in (BG, HDR_BG, ROW_A, ROW_B, ME_BG, WeatherWindow.CARD)
@@ -1553,7 +1482,6 @@ class BgCanvas(tk.Canvas):
         if self.back is not None and self._surface(kw.get("fill")):
             kw2 = dict(kw)
             kw2["outline"] = ""
-            kw2.pop("stipple", None)
             self._rec_add((kind, tuple(a), kw2))
             kw = dict(kw, fill=KEY)
         return kw
@@ -1577,16 +1505,13 @@ class BgCanvas(tk.Canvas):
             self._rec_applied = None
 
     def create_rectangle(self, *a, **kw):
-        kw = self._mirror("create_rectangle", a, kw)
-        if self.stipple and "stipple" not in kw and self._surface(kw.get("fill")):
-            kw["stipple"] = self.stipple
-        return super().create_rectangle(*a, **kw)
+        return super().create_rectangle(*a, **self._mirror("create_rectangle", a, kw))
 
     def create_polygon(self, *a, **kw):
-        kw = self._mirror("create_polygon", a, kw)
-        if self.stipple and "stipple" not in kw and self._surface(kw.get("fill")):
-            kw["stipple"] = self.stipple
-        return super().create_polygon(*a, **kw)
+        return super().create_polygon(*a, **self._mirror("create_polygon", a, kw))
+
+    def create_oval(self, *a, **kw):
+        return super().create_oval(*a, **self._mirror("create_oval", a, kw))
 
     # ---------- «удерживаемый» режим ----------
     # Окно каждый кадр делает delete("all") и создаёт сотни элементов заново — это главная статья расхода. Здесь delete("all")
@@ -1734,11 +1659,14 @@ class BgCanvas(tk.Canvas):
             except tk.TclError:
                 pass
         self.back = self._back_cv
-        self._rec_applied = None
-        try:
-            self.back_top.attributes("-alpha", alpha)
-        except tk.TclError:
-            pass
+        if fresh:
+            self._rec_applied = None
+        if alpha != getattr(self, "_back_alpha", None):
+            try:
+                self.back_top.attributes("-alpha", alpha)
+                self._back_alpha = alpha
+            except tk.TclError:
+                pass
         self.back_sync()
         self.back_vis(True)
         return fresh
@@ -1769,7 +1697,6 @@ class BgCanvas(tk.Canvas):
     def _sync_now(self):
         self._sync_q = False
         self._flush_back()
-        self.back_sync()
 
     def back_sync(self):
         bt = self.back_top
@@ -2472,7 +2399,7 @@ class PedalsWindow(RelativeWindow):
         now = time.monotonic()
         graph_tick = int(now * self.graph_w / self.seconds) if "graph" not in self.hide and self._graph_active else 0
         blink = int(now * 8) if inputs and self.led_h else 0
-        sig = (ver if frame else 0, graph_tick, blink, self.main.locked, bool(self.canvas.outline))
+        sig = (ver if frame else 0, graph_tick, blink, self.main.locked)
         if sig != self._sig:
             self._sig = sig
             self.draw(frame)
@@ -6325,7 +6252,7 @@ class Overlay:
         for k, v in (("delta", True), ("alerts", True), ("tyres", False), ("pitplan", False), ("gaps", False), ("engine", False),
                      ("sesstime", False), ("clock", False), ("speedo", False), ("laplog", False), ("micro", False), ("bestlap", False), ("bestlap_hold", 6), ("bestlap_class", False), ("bestlap_plate", False), ("micro_n", 20), ("laplog_count", 5), ("laplog_best", True), ("laplog_delta", True),
                      ("laplog_temp", True), ("laplog_ref", "prev"), ("laplog_newest", True), ("speedo_view", "arc"), ("speedo_max", 340), ("st_session", True), ("st_timer", True), ("st_clock", True),
-                     ("op_bg_only", True), ("text_outline", True), ("true_alpha", True), ("lmu_menu_hide", True), ("map_pit", True), ("map_turns", True), ("map_brake", True), ("st_poscol", True), ("st_battle", True), ("st_pitinfo", True), ("st_radio", True),
+                     ("lmu_menu_hide", True), ("map_pit", True), ("map_turns", True), ("map_brake", True), ("st_poscol", True), ("st_battle", True), ("st_pitinfo", True), ("st_radio", True),
                      ("delta_show_session", True), ("delta_show_mine", True), ("delta_show_pred", True)):
             cfg.setdefault(k, v)
         self.logo_dir = logo_dir
@@ -6672,49 +6599,36 @@ class Overlay:
         return bool(self.cfg.get("hide_garage" if on == "standings" else "hg_" + on, True))
 
     def apply_op(self, top, canvas, hidden, op, on_change=None):
-        """Прозрачность окна: либо только фон (растр, текст чёткий), либо старый режим — всё окно целиком."""
+        """В закреплённых окнах фон может иметь отдельную непрозрачность."""
         if hidden:
             top.attributes("-alpha", 0.0)
             canvas.back_want = False
             canvas.back_vis(False)
             return
         canvas.back_want = True
-        if self.cfg.get("op_bg_only", True) and self.rounded:
-            cov = min(1.0, op / 0.94)
-            dual = (bool(self.cfg.get("true_alpha", True)) and getattr(self, "locked", True) and cov < 0.985
-                    and (os.name == "nt" or os.environ.get("YASSNO_DUAL")))
-            changed = False
-            if dual:
-                changed = canvas.back_on(max(0.1, cov))
-                st = ""
-            else:
-                if canvas.back is not None:
-                    canvas.back_off()
-                    changed = True
-                st = stipple_for(op)
-            ol = (bool(st) or dual) and bool(self.cfg.get("text_outline", True))
-            if st != canvas.stipple or ol != canvas.outline:
-                canvas.stipple, canvas.outline = st, ol
-                changed = True
-            if changed and on_change:
-                on_change()
-            top.attributes("-alpha", 1.0)
+        mode = self.cfg.get("opacity_mode")
+        if mode not in ("background", "window"):
+            mode = "background" if self.cfg.get("op_bg_only", True) else "window"
+        background = mode == "background" and self.rounded and self.locked
+        coverage = min(1.0, op / 0.94)
+        if background and coverage < 0.985:
+            changed = canvas.back_on(max(0.1, coverage))
         else:
-            if canvas.back is not None:
+            changed = canvas.back is not None
+            if changed:
                 canvas.back_off()
-            if canvas.stipple or canvas.outline:
-                canvas.stipple, canvas.outline = "", False
-                if on_change:
-                    on_change()
-            top.attributes("-alpha", op)
+        top.attributes("-alpha", 1.0 if background else op)
+        if changed and on_change:
+            on_change()
 
     def set_alpha(self, value=None):
         base = value or self.cfg["alpha"]
         self.apply_op(self.root, self.canvas, self.hid("standings") or not self.cfg.get("standings", True),
-                      self.op("standings", base))
+                      self.op("standings", base), lambda: setattr(self, "_sig", None))
         for w in self.subs:
             if not getattr(w, "OWN_ALPHA", False):
-                self.apply_op(w.top, w.canvas, self.hid(w.ON), self.op(w.ON, base), lambda w=w: setattr(w, "_sig", None))
+                hidden = self.hid(w.ON) or not self.cfg.get(w.ON, True)
+                self.apply_op(w.top, w.canvas, hidden, self.op(w.ON, base), lambda w=w: setattr(w, "_sig", None))
 
     def _toggle_sub(self, sub, var):
         self.cfg[sub.ON] = bool(var.get())

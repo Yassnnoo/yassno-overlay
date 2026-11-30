@@ -83,7 +83,7 @@ def _preload_pil():
 
 threading.Thread(target=_preload_pil, daemon=True).start()
 
-APP_VERSION = "3.11.43"
+APP_VERSION = "3.11.44"
 HERE = os.path.dirname(os.path.abspath(__file__))
 OVERLAY = os.path.join(HERE, "yassno_overlay.py")
 PROFILES = os.path.join(HERE, "profiles")
@@ -215,6 +215,7 @@ MODES = {"stand_mode": [("table", "Таблица"), ("compact", "Компакт
                          ("rally", "Раллийный: толстый обод"), ("bar", "Полоса поворота")],
          "weather_view": [("cards", "Карточки столбиком"), ("compact", "Компактный: одной строкой")],
          "theme_mode": [("dark", "Тёмная"), ("light", "Светлая")],
+         "opacity_mode": [("background", "Только фон"), ("window", "Вся панель")],
          "laplog_ref": [("prev", "К прошлому кругу"), ("best", "К лучшему кругу")],
          "win_style": [("classic", "Классика: красная метка"), ("square", "Строгий: прямые углы"),
                        ("soft", "Мягкий: сильно скруглённые"), ("minimal", "Минимализм: без цветной метки"),
@@ -541,7 +542,7 @@ DEFAULTS.update({"map_ir_svg": True, "weather_view": "cards", "map_style": "clas
 DEFAULTS.update({"tyres": False, "pitplan": False, "gaps": False, "engine": False, "engine_view": "table", "delta_sec_bar": True,
                  "sesstime": False, "clock": False, "speedo": False, "laplog": False, "micro": False, "bestlap": False, "bestlap_hold": 6, "bestlap_class": False, "bestlap_plate": False, "micro_n": 20, "laplog_count": 5, "laplog_best": True, "laplog_delta": True, "laplog_temp": True,
                  "laplog_ref": "prev", "laplog_newest": True, "speedo_view": "arc", "speedo_max": 340, "clock_seconds": True, "st_session": True, "st_timer": True, "st_clock": True, "st_poscol": True, "st_battle": True, "st_pitinfo": True, "st_radio": True,
-                 "win_style": "classic", "theme_mode": "dark", "op_bg_only": True, "text_outline": True, "true_alpha": True, "op_all": 0.94, "lmu_menu_hide": True})        # эти панели по умолчанию выключены
+                 "win_style": "classic", "theme_mode": "dark", "opacity_mode": "background", "op_all": 0.94, "lmu_menu_hide": True})        # эти панели по умолчанию выключены
 POS_KEYS = ["x", "y", "rel_x", "rel_y", "ped_x", "ped_y", "map_x", "map_y", "radar_x", "radar_y",
             "wx_x", "wx_y", "lights_x", "lights_y", "lim_x", "lim_y", "fuel_x", "fuel_y",
             "delta_x", "delta_y", "alerts_x", "alerts_y", "tyres_x", "tyres_y", "pitplan_x", "pitplan_y", "gaps_x", "gaps_y", "engine_x", "engine_y", "sesstime_x", "sesstime_y", "clock_x", "clock_y", "speedo_x", "speedo_y", "laplog_x", "laplog_y", "micro_x", "micro_y", "bestlap_x", "bestlap_y"]
@@ -628,6 +629,8 @@ def write_json(path, data):
 def load_settings(game):
     data = read_json(profile_path(game))
     st = {k: data.get(k, v) for k, v in DEFAULTS.items()}
+    if data.get("opacity_mode") not in ("background", "window"):
+        st["opacity_mode"] = "background" if data.get("op_bg_only", True) else "window"
     if "layout_mode" not in data and data.get("session_layouts"):
         st["layout_mode"] = "session"                      # профиль со старой галочкой «по сессиям»
     hide = data.get("hide_cols", [])
@@ -661,6 +664,9 @@ def save_settings(game, st):
                     if isinstance(lay, dict) and (k in always or k in lay):
                         lay[k] = st[k]
     data.update({k: v for k, v in st.items() if k != "theme"})
+    if "opacity_mode" in st:
+        for key in ("op_bg_only", "true_alpha", "text_outline"):
+            data.pop(key, None)
     data["alpha"] = st.get("op_standings", 0.94)
     data["theme"] = dict(st["theme"])
     data["ver"] = CFG_VERSION
@@ -1460,6 +1466,9 @@ EN.update({
     "Износ: остаток и за круг": "Wear: remaining and per lap", "остаток % и износ за круг": "remaining % and wear per lap",
     "Остаток шин": "Tyres left", "Износ за круг": "Wear per lap",
     "лаунчер": "launcher", "оверлей": "overlay",
+    "Режим прозрачности": "Opacity mode", "Только фон": "Background only", "Вся панель": "Entire panel",
+    "В режиме «Только фон» у закреплённых панелей текст и значки остаются чёткими. При перемещении меняется непрозрачность всей панели.":
+        "Background only keeps text and icons fully opaque when panels are locked. While moving panels, opacity applies to the entire panel.",
     "Раскладки окон": "Window layouts", "Одна для всех": "One for everything",
     "По сессии: практика, квалификация, гонка": "By session: practice / qualifying / race", "По классу машины": "By car class",
     "класс": "class", "практика": "practice", "квалификация": "qualifying", "гонка": "race", "пока ничего": "nothing yet",
@@ -2062,9 +2071,7 @@ TIPS = {
     "Записывать статистику сессий": "Сохраняет итоги сессий в раздел «Статистика» лаунчера.",
     "Тема оверлеев": "Светлая или тёмная палитра для всех панелей сразу. Цвета потом можно подправить вручную.",
     "Стиль окон": "Форма углов и цветная метка у заголовков панелей.",
-    "Плавная прозрачность фона без сетки (когда окна закреплены)": "Smooth background transparency with no dot grid (when the windows are locked)",
-    "Чёрная обводка светлого текста при прозрачном фоне": "Black outline on light text when the window background is transparent",
-    "Прозрачность только у фона окон (текст чёткий)": "Ползунок «Непрозрачность» меняет только подложку окон (она рисуется мелким растром), текст и значки остаются чёткими. Выключите, если растр не нравится: тогда прозрачным становится всё окно целиком, как раньше.",
+    "Режим прозрачности": "В режиме «Только фон» у закреплённых панелей текст и значки остаются чёткими. При перемещении меняется непрозрачность всей панели.",
     "Раскладки окон": "Запоминать положение и размеры окон отдельно для практики, квалификации, гонки или класса машины.",
     "Размер радара": "Масштаб окна радара.",
     "Дальность, м": "На каком расстоянии от тебя радар начинает показывать машины.",
@@ -4319,7 +4326,7 @@ class ProfilePanel(ttk.Frame):
             f = self.card(title, L)
             if elem:
                 self.tg(f, None, "Показывать эту панель", self.v[elem])
-                self.slider(f, None, "Непрозрачность подложки" if key == "trackmap" else "Непрозрачность", self.v["op_" + key], 0.2, 1.0, pct)
+                self.slider(f, None, "Непрозрачность", self.v["op_" + key], 0.2, 1.0, pct)
                 if ("hg_" + key) in self.v:
                     self.tg(f, None, "Скрывать, когда машина в гараже", self.v["hg_" + key])
             return f
@@ -4355,9 +4362,7 @@ class ProfilePanel(ttk.Frame):
             self.mcombo(f, "Тема оверлеев", "theme_mode")
             self.mcombo(f, "Стиль окон", "win_style", width=34)
             self.slider(f, None, "Непрозрачность всех панелей", self.v["op_all"], 0.2, 1.0, pct, cmd=self.sync_op_all)
-            self.tg(f, None, "Прозрачность только у фона окон (текст чёткий)", self.v["op_bg_only"])
-            self.tg(f, None, "Плавная прозрачность фона без сетки (когда окна закреплены)", self.v["true_alpha"])
-            self.tg(f, None, "Чёрная обводка светлого текста при прозрачном фоне", self.v["text_outline"])
+            self.mcombo(f, "Режим прозрачности", "opacity_mode")
             self.mcombo(f, "Раскладки окон", "layout_mode", width=34)
             self.lay_info = ttk.Label(f, text="", style="Dim.TLabel", justify="left", wraplength=440)
             self.lay_info.grid(row=self.nr(f), column=0, columnspan=3, sticky="w", pady=(2, 0))
@@ -5316,11 +5321,15 @@ class ProfilePanel(ttk.Frame):
 
     def compute_theme(self, key="standings"):
         op = max(0.2, min(1.0, self.num("op_" + key, 0.94))) if key in OP_DEFAULT else 0.94
+        background = self.mode_val("opacity_mode") == "background"
+        whole = not background and key not in ("radar", "lights", "limiter", "alerts", "bestlap")
+        if background and key not in ("radar", "lights", "limiter", "alerts", "bestlap"):
+            op = min(1.0, op / 0.94)
         th = {}
         for k, v in self.theme.items():
             c = v.get()
             c = c if valid_hex(c) else THEME_DEFAULT[k]
-            th[k] = mix(SCENE_BASE[self.pv_light()], c, op) if k in ("panel", "background", "border") else c
+            th[k] = mix(SCENE_BASE[self.pv_light()], c, op) if whole or k in ("panel", "background", "border") else c
         self.th = th
 
     def ph_col(self, i):
