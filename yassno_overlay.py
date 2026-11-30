@@ -38,7 +38,7 @@ Standings Overlay (v5) — таблица результатов поверх Le
     Ctrl+Shift+Y  — вид шин (подробная / компактная / износ)
 Нужен режим игры «Окно без рамки» (Borderless) или «В окне».
 """
-APP_VERSION = "3.11.42"
+APP_VERSION = "3.11.43"
 import argparse
 import bisect
 import collections
@@ -55,6 +55,11 @@ import threading
 import time
 import tkinter as tk
 import tkinter.font as tkfont
+try:
+    from PIL import Image, ImageChops, ImageDraw, ImageTk
+    HAS_PIL = True
+except ImportError:
+    HAS_PIL = False
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 PROFILE_GAME = "overlay"
@@ -74,6 +79,14 @@ globals().update({k: v for k, v in vars(_readers).items() if not (k.startswith("
 state = {"frame": None, "frame_ts": 0.0, "ok": False, "err": "", "ver": 0, "changes": [], "history": collections.deque(maxlen=4000),
          "clock": {"off": None, "last_et": None, "last_change": 0.0, "session": None}}
 lock = threading.Lock()
+
+
+def next_frame_delay(previous, started, ended):
+    """Целимся в 60 Гц по одному расписанию, без накопления округлений таймера."""
+    deadline = (previous if previous is not None else started) + 1 / 60
+    if deadline <= ended:
+        deadline = ended + 0.001
+    return deadline, max(1, round((deadline - ended) * 1000))
 
 
 def sync_clock(et, session_id):
@@ -715,7 +728,8 @@ class TrackMapper:
     def snapshot(self):
         """Копия для рисования: (карта | None, текущий неполный круг, статус, число кругов)."""
         with self.lock:
-            return (list(self.loop) if self.loop else None, list(self.cur[-2500:]), self.status, self.laps,
+            # Готовая траектория заменяется целиком. Старая остаётся доступна отрисовке.
+            return (self.loop, [] if self.loop else self.cur[-2500:], self.status, self.laps,
                     self.key[0] if self.key else "", list(self.sec) if self.sec else None)
 
 
@@ -2374,10 +2388,18 @@ def wheel_geometry(cx, cy, r, angle_deg):
 _WHEEL_WARM = None
 
 
+@lru_cache(maxsize=8)
+def wheel_rotation_base(style, size):
+    return wheels.base_image(style, size).resize((size * 2, size * 2), Image.Resampling.LANCZOS)
+
+
 @lru_cache(maxsize=720)
 def wheel_pil(style, size, ang):
     """Картинка руля для угла: из набора, который считается в фоне, а если ещё не готова — прямо сейчас."""
-    return wheels.render(style, size, ang)
+    if ang == 0:
+        return wheels.render(style, size, ang)
+    image = wheel_rotation_base(style, size).rotate(-ang, resample=Image.Resampling.BICUBIC)
+    return image.resize((size, size), Image.Resampling.LANCZOS)
 
 
 def wheel_warm(style, size):
@@ -2442,10 +2464,15 @@ class PedalsWindow(RelativeWindow):
             w += 3 * self.bar_w + 2 * self.bar_gap
         self.width = max(w + 14, int(u * 7.0))
         self.canvas.config(width=self.width, height=self.height)
+        self._graph_active = False
         self._sig = None
 
     def tick(self, frame, ver):
-        sig = (ver, self.main.cfg["font"], self.main.locked, self.led_h, int(time.time() * 60), tuple(sorted(self.hide)), self.style)
+        inputs = frame.get("inputs") if frame else None
+        now = time.monotonic()
+        graph_tick = int(now * self.graph_w / self.seconds) if "graph" not in self.hide and self._graph_active else 0
+        blink = int(now * 8) if inputs and self.led_h else 0
+        sig = (ver if frame else 0, graph_tick, blink, self.main.locked, bool(self.canvas.outline))
         if sig != self._sig:
             self._sig = sig
             self.draw(frame)
@@ -2475,7 +2502,7 @@ class PedalsWindow(RelativeWindow):
             except (TypeError, ValueError):
                 s0, f0 = 0.82, 0.985
             f0 = max(f0, s0 + 0.02)
-            blink = frac >= f0 and int(time.time() * 8) % 2 == 0
+            blink = frac >= f0 and int(time.monotonic() * 8) % 2 == 0
             for i in range(n):
                 th = s0 + (f0 - 0.005 - s0) * i / (n - 1)
                 col = "#2ee26d" if i < 5 else "#ff3b30" if i < 10 else "#4a90ff"
@@ -2528,23 +2555,31 @@ class PedalsWindow(RelativeWindow):
                         break
                     hist.append(h)
             hist.reverse()
-            span = gx1 - gx0
-            px = lambda t: gx0 + max(0.0, min(1.0, (t - t0) / self.seconds)) * span
-            py = lambda v: gy1 - 2 - v * (gy1 - gy0 - 4)
+            self._graph_active = len(hist) >= 2
             if len(hist) >= 2:
-                c.create_line(*[v for h in hist for v in (px(h[0]), py(h[1]))], fill=self.THR, width=2)
-                if any(h[3] > 0.02 for h in hist):                      # сцепление рисуем, только если им пользуются
-                    c.create_line(*[v for h in hist for v in (px(h[0]), py(h[3]))], fill=self.CLU, width=2)
+                rate, height = (gx1 - gx0) / self.seconds, gy1 - gy0 - 4
+                bottom = gy1 - 2
+                gas, clutch, brakes = [], [], []
+                show_clutch = any(h[3] > 0.02 for h in hist)
                 run, run_abs = [], hist[0][4]
-                for h in hist:
-                    if h[4] != run_abs and run:                        # ABS меняет цвет участка тормозной линии
-                        run.append((px(h[0]), py(h[2])))
-                        if len(run) >= 2:
-                            c.create_line(*[v for p in run for v in p], fill=self.ABS if run_abs else self.BRK, width=2)
-                        run, run_abs = [], h[4]
-                    run.append((px(h[0]), py(h[2])))
-                if len(run) >= 2:
-                    c.create_line(*[v for p in run for v in p], fill=self.ABS if run_abs else self.BRK, width=2)
+                for sample, thr, brk, clu, abs_on, _ in hist:
+                    px = min(gx1, max(gx0, int(gx0 + (sample - t0) * rate)))
+                    gas.extend((px, int(bottom - thr * height)))
+                    if show_clutch:
+                        clutch.extend((px, int(bottom - clu * height)))
+                    point = (px, int(bottom - brk * height))
+                    if abs_on != run_abs:                             # обе линии встречаются на границе срабатывания ABS
+                        run.extend(point)
+                        brakes.append((run, run_abs))
+                        run, run_abs = [], abs_on
+                    run.extend(point)
+                brakes.append((run, run_abs))
+                c.create_line(*gas, fill=self.THR, width=2)
+                if clutch:
+                    c.create_line(*clutch, fill=self.CLU, width=2)
+                for points, abs_on in brakes:
+                    if len(points) >= 4:
+                        c.create_line(*points, fill=self.ABS if abs_on else self.BRK, width=2)
             elif not inp:
                 c.create_text((gx0 + gx1) // 2, cy, text="жду данные игры", fill=DIM, font=m.small)
             x = gx1 + 12
@@ -2699,6 +2734,33 @@ class _Rec:
             getattr(c, n)(*a, **k)
 
 
+class TrackRaster:
+    """Рисует ленту в повышенном разрешении. На холсте это одна картинка."""
+
+    def __init__(self, side, scale=None):
+        self.side = side
+        self.scale = scale or (3 if side <= 500 else 2)
+        self.image = Image.new("RGBA", (side * self.scale, side * self.scale))
+        self.draw = ImageDraw.Draw(self.image)
+
+    def create_line(self, *coords, fill, width, **_):
+        s = self.scale
+        pts = [(round(x * s), round(y * s)) for x, y in zip(coords[::2], coords[1::2])]
+        w = round(width * s)
+        self.draw.line(pts, fill=fill, width=w, joint="curve")
+        r = w / 2.0
+        for x, y in (pts[0], pts[-1]):
+            self.draw.ellipse((x - r, y - r, x + r, y + r), fill=fill)
+
+    def photo(self, canvas, previous=None, fast=False):
+        small = self.image.reduce(self.scale) if fast else self.image.resize(
+            (self.side, self.side), Image.Resampling.LANCZOS)
+        if previous is not None and previous.width() == self.side:
+            previous.paste(small)
+            return previous
+        return ImageTk.PhotoImage(small, master=canvas)
+
+
 def _lum(col):
     try:
         r, g, b = int(col[1:3], 16), int(col[3:5], 16), int(col[5:7], 16)
@@ -2711,7 +2773,6 @@ class MapWindow(RelativeWindow):
     """Карта трассы без рамки: рисуется по вашему проезду, затем уточняется; на ней все машины.
     Три вида: полная карта, линейная (круг как полоса) и местная (участок вокруг вашей машины). Рисуется до 60 кадров в секунду."""
     POS, ON = ("map_x", "map_y"), "trackmap"
-    FRAME_MS = 16
 
     def mode(self):
         v = self.main.cfg.get("map_mode", "full")
@@ -2741,6 +2802,8 @@ class MapWindow(RelativeWindow):
         self.canvas.config(width=self.width, height=self.height)
         self._sig = None
         self._static_key = None
+        self._dots = {}
+        self._local_track = None
         if not getattr(self, "_fps_on", False):
             self._fps_on = True
             self._t_prev = time.perf_counter()
@@ -2771,8 +2834,8 @@ class MapWindow(RelativeWindow):
             if not getattr(self, "_err", False):
                 self._err = True
                 print("Карта: ошибка отрисовки:", repr(e))
-        dt = int((time.perf_counter() - t0) * 1000)
-        self.top.after(max(1, self.FRAME_MS - dt), self._frame_loop)
+        self._next_frame, delay = next_frame_delay(getattr(self, "_next_frame", None), t0, time.perf_counter())
+        self.top.after(delay, self._frame_loop)
 
     # ---------- мелочи ----------
     def font_for(self, r, k=1.12):
@@ -2895,8 +2958,7 @@ class MapWindow(RelativeWindow):
         half = self.tw / 2 + 5
 
         def tick(i):
-            i = max(0, min(n_ - 2, i))
-            (xa, ya), (xb, yb) = sp[i], sp[i + 1]
+            (xa, ya), (xb, yb) = sp[i], sp[(i + 1) % n_]
             dx, dy = xb - xa, yb - ya
             n = math.hypot(dx, dy) or 1.0
             return xa, ya, dx / n, dy / n
@@ -2943,19 +3005,41 @@ class MapWindow(RelativeWindow):
             r = self.car_r(True)
             ring = "#15803d" if blk else ACCENT
             fill = "#22c55e" if blk else "#ffffff"                 # в чёрном стиле своя машина зелёная
-            c.create_oval(sx - r - 4, sy - r - 4, sx + r + 4, sy + r + 4, outline="#22c55e" if blk else ACCENT, width=1)          # лёгкое кольцо вокруг своей машины
-            c.create_oval(sx - r, sy - r, sx + r, sy + r, fill=fill, outline=ring, width=max(2, r // 4))
-            if nums and pl:
-                c.create_text(sx, sy, text=str(pl), fill="#000000", font=self.font_for(r, 1.28 if blk else 1.12))
-            return
-        r = self.car_r(False)
-        col = "#facc15" if blk else self.car_col(car)             # в чёрном стиле соперники жёлтые, цифры чёрные и крупнее
-        if car.get("in_pits"):
-            col = _mix(col, "#14171d", 0.45)
-        c.create_oval(sx - r, sy - r, sx + r, sy + r, fill=col, outline="#0b0e13", width=2)
+            outer = "#22c55e" if blk else ACCENT
+            width, tc = max(2, r // 4), "#000000"
+        else:
+            r = self.car_r(False)
+            fill = "#facc15" if blk else self.car_col(car)
+            if car.get("in_pits"):
+                fill = _mix(fill, "#14171d", 0.45)
+            outer, ring, width = "", "#0b0e13", 2
+            tc = "#000000" if (blk and not car.get("in_pits")) or _lum(fill) > 0.55 else "#ffffff"
+        dot = self.dot_image(c, r, fill, ring, width, outer)
+        if dot:
+            c.create_image(sx, sy, image=dot)
+        else:
+            if outer:
+                c.create_oval(sx - r - 4, sy - r - 4, sx + r + 4, sy + r + 4, outline=outer, width=1)
+            c.create_oval(sx - r, sy - r, sx + r, sy + r, fill=fill, outline=ring, width=width)
         if nums and pl:
-            tc = "#000000" if (blk and not car.get("in_pits")) or _lum(col) > 0.55 else "#ffffff"
             c.create_text(sx, sy, text=str(pl), fill=tc, font=self.font_for(r, 1.28 if blk else 1.12))
+
+    def dot_image(self, canvas, radius, fill, ring, width, outer):
+        if not getattr(self, "_map_aa", False):
+            return None
+        key = (radius, fill, ring, width, outer)
+        if key not in self._dots:
+            s, size = 4, 2 * (radius + 6) + 1
+            mid = size * s / 2
+            image = Image.new("RGBA", (size * s, size * s))
+            d = ImageDraw.Draw(image)
+            if outer:
+                r = (radius + 4) * s
+                d.ellipse((mid - r, mid - r, mid + r, mid + r), outline=outer, width=s)
+            r = radius * s
+            d.ellipse((mid - r, mid - r, mid + r, mid + r), fill=fill, outline=ring, width=width * s)
+            self._dots[key] = ImageTk.PhotoImage(image.resize((size, size), Image.Resampling.LANCZOS), master=canvas)
+        return self._dots[key]
 
     def draw_cars(self, c, items, gx0, gy0, side, clip=None):
         """items: [(машина, x, y)]; игрок рисуется последним."""
@@ -3025,6 +3109,7 @@ class MapWindow(RelativeWindow):
             c.create_rectangle(0, 0, W, H, fill=BG, outline="")
         RUNTIME["ir_svg"] = bool(m.cfg.get("map_ir_svg", True))
         loop, partial, status, laps, track_name, sec = mapper.snapshot()
+        self._map_aa = self.map_antialias()
         rot, mirror = int(m.cfg.get("map_rot", 0)) % 4, bool(m.cfg.get("map_mirror", False))
         mode = self._mode
         raw = [x for x in (frame["cars"] if frame else []) if not x["garage"] and x["pos"] != (0.0, 0.0)
@@ -3042,7 +3127,7 @@ class MapWindow(RelativeWindow):
         if mode == "local" and len(base) >= 2 and me is not None and me["pos"] != (0.0, 0.0):
             self.draw_local(c, base, bool(loop), sec, cars, me, 0, 0, side, rot, mirror, zones, incidents)
         elif len(base) >= 2:
-            skey = (side, rot, mirror, bool(loop), len(base), base[0], base[len(base) // 2], base[-1], tuple(sec) if sec else None,
+            skey = (side, rot, mirror, self._map_aa, id(loop), len(base), base[0], base[len(base) // 2], base[-1], tuple(sec) if sec else None,
                     m.cfg.get("map_style", "classic"), bool(m.cfg.get("map_bg", True)), bool(m.cfg.get("map_turns", True)), bool(m.cfg.get("map_sectors", True)), m.cfg["font"])
             if skey != self._static_key:
                 tp = self.transform(base, rot, mirror)
@@ -3057,6 +3142,7 @@ class MapWindow(RelativeWindow):
                 sp = self._to_screen(tp)
                 self._screen_track = sp
                 rec = _Rec()
+                track = TrackRaster(side) if loop and self._map_aa else rec
                 if loop:
                     if m.cfg.get("map_bg", True) and self.rounded:              # подложка — только внутри готовой карты; прозрачность задаёт «Непрозрачность» окна
                         poly, last = [], None
@@ -3066,15 +3152,17 @@ class MapWindow(RelativeWindow):
                                 last = q
                         if len(poly) >= 3:
                             rec.create_polygon(*[v for q in poly for v in q], fill=BG, outline="")
-                    self.draw_track(rec, sp, True, sec)
+                    self.draw_track(track, sp, True, sec)
+                    if track is not rec:
+                        rec.create_image(0, 0, image=track.photo(c), anchor="nw")
                     self.draw_marks(rec, sp, sec)
                     if m.cfg.get("map_turns", True):
                         self.draw_turns(rec, sp, loop, 0, 0, side)
                 else:
                     step = max(1, len(sp) // 700)
                     pts_ = [v for p in sp[::step] for v in p]
-                    rec.create_line(*pts_, fill="#f2f4f8", width=self.tw + 3, capstyle="round", joinstyle="round")
-                    rec.create_line(*pts_, fill="#1b1d22", width=self.tw, capstyle="round", joinstyle="round")
+                    track.create_line(*pts_, fill="#f2f4f8", width=self.tw + 3, capstyle="round", joinstyle="round")
+                    track.create_line(*pts_, fill="#1b1d22", width=self.tw, capstyle="round", joinstyle="round")
                 self._static, self._static_key = rec, skey
             self._static.play(c)
             cp = self._to_screen(self.transform([x["pos"] for x in cars], rot, mirror)) if cars else []
@@ -3093,6 +3181,9 @@ class MapWindow(RelativeWindow):
             self.halo_text(c, 8, side - 10, "запись карты: проедьте круг без боксов", ACCENT, m.small, anchor="w")
         if yellow_caption:
             self.halo_text(c, 10, 14, yellow_caption, INCIDENT_YELLOW, m.small, anchor="w")
+
+    def map_antialias(self):
+        return HAS_PIL and stretch_get(self.main.cfg, self.ON) == (1.0, 1.0)
 
     def draw_local(self, c, base, is_loop, sec, cars, me, gx0, gy0, side, rot, mirror, zones, incidents):
         """Только участок вокруг игрока радиусом map_radius метров; можно крутить так, чтобы «вперёд» было вверх."""
@@ -3121,35 +3212,52 @@ class MapWindow(RelativeWindow):
             if getattr(self, "_hd", None):
                 fx, fz = self._hd
 
-        def proj(x, z):
-            dx, dz = x - px, z - pz
-            if headup:
-                return cx + (dx * fz - dz * fx) * k, cy - (dx * fx + dz * fz) * k
-            (tx, ty), = self.transform([(dx, dz)], rot, mirror)
-            return cx + tx * k, cy + ty * k
+        if headup:
+            ax, az, bx, bz = fz * k, -fx * k, -fx * k, -fz * k
+        else:
+            ca, sa = math.cos(rot * math.pi / 2), math.sin(rot * math.pi / 2)
+            flip = -1 if mirror else 1
+            ax, az, bx, bz = flip * ca * k, -flip * sa * k, -sa * k, -ca * k
+
+        def project(dx, dz):
+            return cx + dx * ax + dz * az, cy + dx * bx + dz * bz
         if is_loop and self.rounded and m.cfg.get("map_bg", True):
             c.create_oval(cx - rr, cy - rr, cx + rr, cy + rr, fill=BG, outline="")             # подложка местной карты — только круг обзора, когда карта готова
         c.create_oval(cx - rr, cy - rr, cx + rr, cy + rr, fill="" if self.rounded else "#0e1218", outline="#2a3140", width=1)
-        sp = [proj(x, z) for x, z in base]
-        dist = [math.hypot(x - px, z - pz) for x, z in base]
-        vis = lambda i: dist[i] <= R * 1.02
+        limit = (R * 1.02) ** 2
+        visible = [False] * len(base)
+        sp = [None] * len(base)
+        for i, (x, z) in enumerate(base):
+            dx, dz = x - px, z - pz
+            if dx * dx + dz * dz <= limit:
+                visible[i] = True
+                sp[i] = project(dx, dz)
+        vis = visible.__getitem__
+        track = TrackRaster(side, scale=2) if self._map_aa and side <= 400 else c
+        self.draw_track(track, sp, is_loop, sec, ok=vis)
         if is_loop:
-            n = len(sp)
-            self.draw_track(c, sp, True, sec, ok=vis)
-            self.draw_marks(c, sp + sp[:2], sec, visible=lambda i: vis(i % n))
-            self.draw_yellow_zones(c, sp, zones, vis)
-        else:
-            run = [sp[i] for i in range(len(sp)) if vis(i)]
-            if len(run) >= 2:
-                flat = [v for p in run for v in p]
-                c.create_line(*flat, fill="#f2f4f8", width=self.tw + 3, capstyle="round", joinstyle="round")
-                c.create_line(*flat, fill="#1b1d22", width=self.tw, capstyle="round", joinstyle="round")
+            self.draw_yellow_zones(track, sp, zones, vis)
+        if track is not c:
+            self._local_track = track.photo(c, self._local_track, fast=True)
+            c.create_image(0, 0, image=self._local_track, anchor="nw")
+        if is_loop:
+            # Для направления отметки нужна следующая точка, даже если она сразу за краем обзора.
+            for i in (0, *(int(f * len(sp)) for f in sec or ())):
+                j = (i + 1) % len(sp)
+                if vis(i) and sp[j] is None:
+                    x, z = base[j]
+                    sp[j] = project(x - px, z - pz)
+            self.draw_marks(c, sp, sec, visible=vis)
         items = []
+        radius_sq = R * R
         for car in cars:
             if car["player"]:
                 items.append((car, cx, cy))
-            elif math.hypot(car["pos"][0] - px, car["pos"][1] - pz) <= R:
-                items.append((car, *proj(*car["pos"])))
+            else:
+                x, z = car["pos"]
+                dx, dz = x - px, z - pz
+                if dx * dx + dz * dz <= radius_sq:
+                    items.append((car, *project(dx, dz)))
         if not is_loop and incidents:
             self.draw_yellow_markers(c, items, incidents)
         self.draw_cars(c, items, gx0, gy0, side)
@@ -3257,6 +3365,26 @@ def glow_image(master, W, H, bg, blobs, step=2):
     return img.zoom(step) if step > 1 else img
 
 
+def radar_glow_image(canvas, size, background, blobs, photo):
+    """Маски свечения в полном разрешении: две одномерные кривые объединяет Pillow."""
+    image = Image.new("RGB", (size, size), background)
+    for x0, x1, y0, y1, color, fx, fy, gain in blobs:
+        xa, xb = max(0, math.floor(x0)), min(size, math.ceil(x1))
+        ya, yb = max(0, math.floor(y0)), min(size, math.ceil(y1))
+        w, h = xb - xa, yb - ya
+        if w <= 0 or h <= 0:
+            continue
+        horizontal = bytes(round(255 * min(1.0, fx(x + 0.5) * gain)) for x in range(xa, xb))
+        vertical = bytes(round(255 * min(1.0, fy(y + 0.5))) for y in range(ya, yb))
+        mx = Image.frombytes("L", (w, 1), horizontal).resize((w, h), Image.Resampling.NEAREST)
+        my = Image.frombytes("L", (1, h), vertical).resize((w, h), Image.Resampling.NEAREST)
+        image.paste(color, (xa, ya, xb, yb), ImageChops.multiply(mx, my))
+    if photo is None or photo.width() != size:
+        return ImageTk.PhotoImage(image, master=canvas)
+    photo.paste(image)
+    return photo
+
+
 def ir_radar_blobs(W, H, cx, cy, ch, cw, items, rng, car_l=4.8):
     """Пятна радара iRacing (общие для оверлея и предпросмотра): красные сбоку, жёлтые спереди/сзади."""
     blobs, lim = [], W / 2 - 8
@@ -3310,7 +3438,8 @@ class RadarWindow(RelativeWindow):
         self.width = self.height = self.diam + 8
         self.canvas.config(width=self.width, height=self.height)
         self._sig = None
-        self._rimg = None
+        self._radar_layers = None
+        self._radar_sprites = collections.OrderedDict()
         self._alpha = 0.0
         self._ws_alpha = None
         self._hist, self._last_h = getattr(self, "_hist", {}), getattr(self, "_last_h", {})
@@ -3426,8 +3555,12 @@ class RadarWindow(RelativeWindow):
             self._ws_alpha = a
             self.top.attributes("-alpha", a)
         if a > 0.0 or self._sig is None:
-            isig = tuple((it["kind"], int(it["dy"]), int(it["d"])) for it in items) if self._ir else int(time.time() * 60)
-            sig = (ver, m.cfg["font"], m.locked, rng, isig, None)
+            if self._ir:
+                isig = tuple((it["kind"], round(it["dy"], 1), round(it["d"], 1)) for it in items)
+            else:
+                isig = tuple((round(it["x"], 2), round(it["y"], 2), round(it["dx"], 2),
+                              round(it["dy"], 2), it["side"]) for it in items if it["d"] <= rng * 1.05)
+            sig = (self._ir, me is not None, m.cfg["font"], m.locked, rng, isig, m.cfg.get("radar_arcs", True))
             if sig != self._sig:
                 self._sig = sig
                 (self.draw_ir if self._ir else self.draw)(me, items)
@@ -3481,7 +3614,11 @@ class RadarWindow(RelativeWindow):
         rng = self.range_m()
         bgc, edge = "#10151d", "#2a3240"
         ch, cw = W * 0.19, W * 0.09                                  # моя машина (рисунок)
-        self._img = glow_image(c, W, W, bgc, ir_radar_blobs(W, W, cx, cy, ch, cw, items, rng, self.CAR_L), 2)
+        blobs = ir_radar_blobs(W, W, cx, cy, ch, cw, items, rng, self.CAR_L)
+        if HAS_PIL:
+            self._img = radar_glow_image(c, W, bgc, blobs, getattr(self, "_img", None))
+        else:
+            self._img = glow_image(c, W, W, bgc, blobs, 2)
         c.create_image(0, 0, image=self._img, anchor="nw")
         c.create_rectangle(2, 2, W - 2, W - 2, fill="", outline=edge, width=2)
         c.create_line(cx, 6, cx, W - 6, fill="#aab4c2", width=1)
@@ -3504,7 +3641,7 @@ class RadarWindow(RelativeWindow):
         return pts
 
     def draw(self, me, items):
-        """Радар рисуем с двойной детализацией и сглаживанием (PIL); нет PIL или ошибка — прежняя отрисовка фигурами."""
+        """Сглаженные слои и машины, с отрисовкой через Tk при отсутствии Pillow."""
         if not getattr(self, "_pil_bad", False):
             try:
                 return self.draw_aa(me, items)
@@ -3519,18 +3656,19 @@ class RadarWindow(RelativeWindow):
         return self.draw_canvas(me, items)
 
     def draw_aa(self, me, items):
-        from PIL import Image, ImageDraw, ImageTk
+        if not HAS_PIL:
+            return self.draw_canvas(me, items)
         c, W = self.canvas, self.width
         locked = bool(self.main.locked)
-        S = 2
+        S = 3
         N = W * S
         cx = cy = N / 2
         rr = self.diam / 2 * S
         rng = self.range_m()
         k = (rr - 6 * S) / rng
         ring, faint = "#7c8696", "#3b4350"
-        bg = getattr(self, "_aa_bg", None)
-        if bg is None or bg[0] != (N, self.diam, locked):              # неподвижный фон (кольца, пунктир) рисуем один раз
+        bg = self._radar_layers
+        if bg is None or bg[0] != (W, locked):
             base = Image.new("RGBA", (N, N), (0, 0, 0, 0))
             d = ImageDraw.Draw(base)
             if not locked:                                              # подложка, чтобы окно можно было схватить мышью
@@ -3551,48 +3689,59 @@ class RadarWindow(RelativeWindow):
             for nm, (a1, a2) in (("L", (142, 218)), ("R", (-38, 38))):      # красные дуги сбоку тоже готовим заранее (толстая дуга считается долго)
                 lay = Image.new("RGBA", (N, N), (0, 0, 0, 0))
                 ImageDraw.Draw(lay).arc(box0, a1, a2, fill="#ff3b30", width=7 * S)
-                arcs[nm] = lay
-            bg = self._aa_bg = ((N, self.diam, locked), base, arcs)
-        im = bg[1].copy()
-        d = ImageDraw.Draw(im)
+                arcs[nm] = ImageTk.PhotoImage(lay.resize((W, W), Image.Resampling.LANCZOS), master=c)
+            photo = ImageTk.PhotoImage(base.resize((W, W), Image.Resampling.LANCZOS), master=c)
+            bg = self._radar_layers = ((W, locked), photo, arcs)
+        c.delete("all")
+        c.create_image(0, 0, image=bg[1], anchor="nw")
         left_busy = any(it["side"] and it["x"] < 0 for it in items)
         right_busy = any(it["side"] and it["x"] > 0 for it in items)
         if left_busy and self.main.cfg.get("radar_arcs", True):
-            im.alpha_composite(bg[2]["L"])
+            c.create_image(0, 0, image=bg[2]["L"], anchor="nw")
         if right_busy and self.main.cfg.get("radar_arcs", True):
-            im.alpha_composite(bg[2]["R"])
+            c.create_image(0, 0, image=bg[2]["R"], anchor="nw")
+        cx = cy = W / 2
+        k /= S
+        sprites = self._radar_sprites
+        if getattr(self, "_sprite_scale", None) != k:
+            sprites.clear()
+            self._sprite_scale = k
         for it in sorted(items, key=lambda t: -t["d"]):
             if it["d"] > rng * 1.05:
                 continue
             sx, sy = cx + it["x"] * k, cy - it["y"] * k
-            t = it["d"] / rng
+            t = round(it["d"] / rng * 48) / 48
             col = _mix("#ff3b30", "#ffd23a", t * 2) if t < 0.5 else _mix("#ffd23a", "#2ee26d", (t - 0.5) * 2)
             hx, hy = it["dx"], it["dy"]
-            n = math.hypot(hx, hy)
-            ux, uy = (hx / n, -hy / n) if n > 0.2 else (0.0, -1.0)
-            pts = self._car_poly(sx, sy, k, ux, uy, self.CAR_L / 2, self.CAR_W / 2)
-            xy = [(pts[i], pts[i + 1]) for i in range(0, 8, 2)]
-            d.polygon(xy, fill=col)
-            d.line(xy + [xy[0]], fill="#0d1117", width=S, joint="curve")
-            d.line((xy[0], xy[1]), fill="#0d1117", width=2 * S)       # передняя кромка
-        pts = self._car_poly(cx, cy, k, 0.0, -1.0, self.CAR_L / 2, self.CAR_W / 2)
-        xy = [(pts[i], pts[i + 1]) for i in range(0, 8, 2)]
-        d.polygon(xy, fill="#ffffff")
-        d.line(xy + [xy[0]], fill=ACCENT, width=2 * S, joint="curve")
-        d.line((xy[0], xy[1]), fill=ACCENT, width=3 * S)
-        small = im.reduce(S)
-        pi = getattr(self, "_rimg", None)
-        if pi is None or pi.width() != W or not c.find_withtag("rimg"):
-            c.delete("all")
-            self._rimg = pi = ImageTk.PhotoImage(small)
-            c.create_image(0, 0, image=pi, anchor="nw", tags="rimg")
-        else:
-            pi.paste(small)                                             # обновляем ту же картинку: заметно быстрее, чем создавать новую
-        c.delete("rtxt")
+            angle = round(math.degrees(math.atan2(hx, hy)) / 3) * 3 if hx * hx + hy * hy > 0.04 else 0
+            c.create_image(sx, sy, image=self.car_sprite(k, angle, col, "#0d1117", False))
+        c.create_image(cx, cy, image=self.car_sprite(k, 0, "#ffffff", ACCENT, True))
         if not locked:
             c.create_text(W / 2, W / 2 - self.diam / 2 * 0.55, text="тяните мышью", fill=DIM, font=self.main.small, tags="rtxt")
         if me is None:
             c.create_text(W / 2, W / 2 + self.diam / 2 * 0.45, text="радар", fill=DIM, font=self.main.small, tags="rtxt")
+
+    def car_sprite(self, k, angle, color, edge, player):
+        sprites = self._radar_sprites
+        key = (angle, color, edge, player)
+        if key in sprites:
+            sprites.move_to_end(key)
+            return sprites[key]
+        s, size = 3, 2 * (math.ceil(k * math.hypot(self.CAR_L, self.CAR_W) / 2) + 4) + 1
+        mid = size * s / 2
+        a = math.radians(angle)
+        pts = self._car_poly(mid, mid, k * s, math.sin(a), -math.cos(a), self.CAR_L / 2, self.CAR_W / 2)
+        xy = list(zip(pts[::2], pts[1::2]))
+        im = Image.new("RGBA", (size * s, size * s))
+        d = ImageDraw.Draw(im)
+        d.polygon(xy, fill=color)
+        d.line(xy + [xy[0]], fill=edge, width=s * (2 if player else 1), joint="curve")
+        d.line(xy[:2], fill=edge, width=s * (3 if player else 2))
+        photo = ImageTk.PhotoImage(im.resize((size, size), Image.Resampling.LANCZOS), master=self.canvas)
+        sprites[key] = photo
+        if len(sprites) > 256:
+            sprites.popitem(last=False)
+        return photo
 
     def draw_canvas(self, me, items):
         c, W = self.canvas, self.width
@@ -8155,7 +8304,8 @@ class Overlay:
             self.canvas.create_text(10, 10, text=f"Ошибка отрисовки: {e}", fill=RED, anchor="nw")
         if self.perf is not None:
             self.perf.tick(time.perf_counter() - t_busy)
-        self.root.after(16, self.tick)          # ~60 раз в секунду (при точном таймере Windows, см. fine_timer)
+        self._next_frame, delay = next_frame_delay(getattr(self, "_next_frame", None), t_busy, time.perf_counter())
+        self.root.after(delay, self.tick)
 
 
 # =========================================================================

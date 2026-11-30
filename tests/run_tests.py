@@ -742,8 +742,13 @@ class LeaderLapsAndVE(unittest.TestCase):
 
     def test_fine_timer_and_60fps(self):
         self.assertFalse(O.fine_timer() if os.name != "nt" else False)
-        src = open(O.__file__, encoding="utf-8").read()
-        self.assertIn("self.root.after(16, self.tick)", src)
+        deadline, delay = O.next_frame_delay(None, 1.0, 1.003)
+        self.assertEqual(delay, 14)
+        later, delay = O.next_frame_delay(deadline, 1.018, 1.021)
+        self.assertAlmostEqual(later, 1 + 2 / 60)
+        self.assertEqual(delay, 12)
+        _, delay = O.next_frame_delay(deadline, 1.018, 1.1)
+        self.assertEqual(delay, 1)
 
     def test_ve_reserve(self):
         fc = O.FuelCalc()
