@@ -38,7 +38,7 @@ Standings Overlay (v5) — таблица результатов поверх Le
     Ctrl+Shift+Y  — вид шин (подробная / компактная / износ)
 Нужен режим игры «Окно без рамки» (Borderless) или «В окне».
 """
-APP_VERSION = "3.11.40"
+APP_VERSION = "3.11.41"
 import argparse
 import bisect
 import collections
@@ -123,6 +123,7 @@ def poller(stop, hz, source=None, game="auto"):
                 if seq != last_seq:                       # данные реально изменились
                     last_seq = seq
                     state["changes"].append(now)
+                    frame["yellow_incidents"] = yellow_incidents(frame)
                     try:
                         ir_svg_apply(frame)
                         mapper.update(frame)
@@ -133,6 +134,8 @@ def poller(stop, hz, source=None, game="auto"):
                         state["history"].append((time.monotonic(), inp["thr"], inp["brk"], inp["clu"], inp["abs"], inp["steer"]))
                     while state["changes"] and now - state["changes"][0] > 2.0:
                         state["changes"].pop(0)
+                else:
+                    frame["yellow_incidents"] = state["frame"]["yellow_incidents"]
                 state.update(frame=frame, frame_ts=now, ok=True, err="")
                 et, pe = frame["elapsed"], frame.get("player_elapsed")
                 if pe and abs(pe - et) < 2.0:       # телеметрия обновляется чаще; берём её, если она в ногу
@@ -162,6 +165,58 @@ def order_cars(cars, timed):
         return sorted(cars, key=lambda c: (c["best"] <= 0, c["best"] if c["best"] > 0 else 0.0,
                                            c["place"] or 999, c["key"]))
     return sorted(cars, key=lambda c: (c["place"] <= 0, c["place"], -c["laps"], c["key"]))
+
+
+INCIDENT_YELLOW = "#ffca3a"
+
+
+def yellow_incidents(frame):
+    """Медленные машины за пределами трассы в зоне действующего локального флага."""
+    if frame.get("game_phase") not in (5, 6):
+        return {}
+    sectors = frame.get("yellow_sectors", ())
+    length = frame.get("track_len", 0.0)
+    if length < 500:
+        return {}
+    cars = frame["cars"]
+    flagged = [c["lap_dist"] for c in cars if c.get("local_yellow") and not c["in_pits"]
+               and not c["garage"] and not c["finish"] and 0 <= c["lap_dist"] <= length]
+    if not sectors and not flagged:
+        return {}
+    incidents = {}
+    for car in cars:
+        speed, distance = car.get("incident_speed"), car["lap_dist"]
+        if (not car.get("off_track") or speed is None or not 0 <= speed <= 15
+                or not 0 <= distance <= length or car["in_pits"] or car["garage"]
+                or car["finish"] or car["cls"] == "PACE"):
+            continue
+        if car["sector"] in sectors or any(abs((distance - d + length / 2) % length - length / 2) <= 350 for d in flagged):
+            incidents[car["key"]] = (distance / length, car["sector"])
+    return incidents
+
+
+def yellow_map_ranges(frame, sec):
+    """Доли круга для участков инцидентов и секторов без известного места."""
+    if not frame or frame.get("game_phase") not in (5, 6):
+        return []
+    incidents = frame.get("yellow_incidents", {})
+    ranges = []
+    if sec:
+        cuts = (0.0, *sec, 1.0)
+        located = {sector for _, sector in incidents.values()}
+        for i, sector in enumerate((1, 2, 0)):
+            if sector in frame.get("yellow_sectors", ()) and sector not in located:
+                ranges.append((cuts[i], cuts[i + 1], "#b19851"))
+    if incidents:
+        half = 75 / frame["track_len"]
+        for fraction, _ in incidents.values():
+            lo, hi = fraction - half, fraction + half
+            ranges.append((max(0, lo), min(1, hi), INCIDENT_YELLOW))
+            if lo < 0:
+                ranges.append((1 + lo, 1, INCIDENT_YELLOW))
+            if hi > 1:
+                ranges.append((0, hi - 1, INCIDENT_YELLOW))
+    return ranges
 
 
 def gap_behind(car, ref):
@@ -2662,10 +2717,10 @@ class MapWindow(RelativeWindow):
             m = self.main._m
             if m.cfg.get(self.ON, True) and self.top.winfo_viewable():
                 with lock:
-                    frame = state["frame"]
+                    frame, ok = state["frame"], state["ok"]
                 if frame is not None or int(t0 * 4) != getattr(self, "_idle_sig", None):
                     self._idle_sig = int(t0 * 4)
-                    self.draw(frame)
+                    self.draw(frame, show_yellows=ok)
                     if self._fresh:
                         self._fresh = False
                         self.stretch_items()
@@ -2895,7 +2950,33 @@ class MapWindow(RelativeWindow):
         return out
 
     # ---------- кадр ----------
-    def draw(self, frame):
+    def draw_yellow_zones(self, c, sp, ranges, visible=None):
+        n = len(sp)
+        for lo, hi, color in ranges:
+            first, last = int(lo * n), min(n, math.ceil(hi * n))
+            step = max(1, (last - first) // 180) if visible is None else 1
+            run = []
+            for i in (*range(first, last, step), last):
+                j = i % n
+                if visible is None or visible(j):
+                    run.extend(sp[j])
+                    continue
+                self.draw_yellow_line(c, run, color)
+                run = []
+            self.draw_yellow_line(c, run, color)
+
+    def draw_yellow_line(self, c, points, color):
+        if len(points) >= 4:
+            for fill, width in (("#382b13", self.tw + 9), (color, self.tw + 5)):
+                c.create_line(*points, fill=fill, width=width, capstyle="round", joinstyle="round")
+
+    def draw_yellow_markers(self, c, items, incidents):
+        for car, x, y in items:
+            if car["key"] in incidents:
+                r = self.car_r(car["player"]) + 5
+                c.create_oval(x - r, y - r, x + r, y + r, outline=INCIDENT_YELLOW, width=3)
+
+    def draw(self, frame, show_yellows=True):
         m, c, W, H = self.main, self.canvas, self.width, self.height
         c.delete("all")
         if not self.rounded:
@@ -2908,13 +2989,15 @@ class MapWindow(RelativeWindow):
                and (m.cfg.get("map_pit", True) or x["player"] or not x["in_pits"])]
         cars = self.smooth(raw) if raw else []
         me = next((x for x in cars if x["player"]), None)
+        incidents = frame.get("yellow_incidents", {}) if frame and show_yellows else {}
+        zones = yellow_map_ranges(frame, sec) if show_yellows else []
         if mode == "linear":
-            self.draw_linear(c, frame, me, sec, W)
+            self.draw_linear(c, frame, me, sec, W, zones)
             return
         side = self.side
         base = loop if loop else partial
         if mode == "local" and len(base) >= 2 and me is not None and me["pos"] != (0.0, 0.0):
-            self.draw_local(c, base, bool(loop), sec, cars, me, 0, 0, side, rot, mirror)
+            self.draw_local(c, base, bool(loop), sec, cars, me, 0, 0, side, rot, mirror, zones, incidents)
         elif len(base) >= 2:
             skey = (side, rot, mirror, bool(loop), len(base), base[0], base[len(base) // 2], base[-1], tuple(sec) if sec else None,
                     m.cfg.get("map_style", "classic"), bool(m.cfg.get("map_bg", True)), bool(m.cfg.get("map_turns", True)), bool(m.cfg.get("map_sectors", True)), m.cfg["font"])
@@ -2929,6 +3012,7 @@ class MapWindow(RelativeWindow):
                 oy = side / 2 - (miny + maxy) / 2 * k
                 self._to_screen = lambda pts, ox=ox, oy=oy, k=k: [(ox + x * k, oy + y * k) for x, y in pts]
                 sp = self._to_screen(tp)
+                self._screen_track = sp
                 rec = _Rec()
                 if loop:
                     if m.cfg.get("map_bg", True) and self.rounded:              # подложка — только внутри готовой карты; прозрачность задаёт «Непрозрачность» окна
@@ -2951,7 +3035,12 @@ class MapWindow(RelativeWindow):
                 self._static, self._static_key = rec, skey
             self._static.play(c)
             cp = self._to_screen(self.transform([x["pos"] for x in cars], rot, mirror)) if cars else []
-            self.draw_cars(c, [(car, sx, sy) for car, (sx, sy) in zip(cars, cp)], 0, 0, side)
+            items = [(car, sx, sy) for car, (sx, sy) in zip(cars, cp)]
+            if loop:
+                self.draw_yellow_zones(c, self._screen_track, zones)
+            elif incidents:
+                self.draw_yellow_markers(c, items, incidents)
+            self.draw_cars(c, items, 0, 0, side)
         else:
             msg = "жду данные игры" if not frame else "проедьте круг — карта нарисуется по вашей траектории"
             self.halo_text(c, side // 2, side // 2, msg, DIM, m.small)
@@ -2960,7 +3049,7 @@ class MapWindow(RelativeWindow):
         if status == "recording":
             self.halo_text(c, 8, side - 10, "запись карты: проедьте круг без боксов", ACCENT, m.small, anchor="w")
 
-    def draw_local(self, c, base, is_loop, sec, cars, me, gx0, gy0, side, rot, mirror):
+    def draw_local(self, c, base, is_loop, sec, cars, me, gx0, gy0, side, rot, mirror, zones, incidents):
         """Только участок вокруг игрока радиусом map_radius метров; можно крутить так, чтобы «вперёд» было вверх."""
         m = self.main
         R = max(100.0, float(m.cfg.get("map_radius", 500)))
@@ -3003,6 +3092,7 @@ class MapWindow(RelativeWindow):
             n = len(sp)
             self.draw_track(c, sp, True, sec, ok=vis)
             self.draw_marks(c, sp + sp[:2], sec, visible=lambda i: vis(i % n))
+            self.draw_yellow_zones(c, sp, zones, vis)
         else:
             run = [sp[i] for i in range(len(sp)) if vis(i)]
             if len(run) >= 2:
@@ -3015,6 +3105,8 @@ class MapWindow(RelativeWindow):
                 items.append((car, cx, cy))
             elif math.hypot(car["pos"][0] - px, car["pos"][1] - pz) <= R:
                 items.append((car, *proj(*car["pos"])))
+        if not is_loop and incidents:
+            self.draw_yellow_markers(c, items, incidents)
         self.draw_cars(c, items, gx0, gy0, side)
         if headup:                                                  # стрелка «вперёд» у игрока
             r0 = self.car_r(True)
@@ -3022,7 +3114,7 @@ class MapWindow(RelativeWindow):
         if m.cfg.get("map_wind", True):
             self.draw_wind(c, side - 30, 30, 21, None, rot, mirror)
 
-    def draw_linear(self, c, frame, me, sec, W):
+    def draw_linear(self, c, frame, me, sec, W, zones):
         """Круг как горизонтальная полоса: сектора, старт/финиш и машины по пройденной доле круга, по полосам классов."""
         m = self.main
         x0, x1 = 22, W - 22
@@ -3038,6 +3130,11 @@ class MapWindow(RelativeWindow):
                 self.halo_text(c, x0 + (x1 - x0) * (cuts[j] + cuts[j + 1]) / 2, by - int(self.rh * 0.38), f"S{j + 1}", SEC_COL[j], self.f_lab)
         for xx in (x0, x1):
             c.create_rectangle(xx - 2, by - 5, xx + 2, by + bh + 5, fill="#ffffff", outline="#05070a")
+        for lo, hi, color in zones:
+            c.create_line(x0 + (x1 - x0) * lo, by + bh / 2, x0 + (x1 - x0) * hi, by + bh / 2,
+                          fill="#382b13", width=bh + 6, capstyle="round")
+            c.create_line(x0 + (x1 - x0) * lo, by + bh / 2, x0 + (x1 - x0) * hi, by + bh / 2,
+                          fill=color, width=bh + 2, capstyle="round")
         lane0 = by + bh + int(self.rh * 0.6)
         for ln in range(3):
             yy = lane0 + ln * self.lane_h + self.lane_h // 2
@@ -7612,6 +7709,7 @@ class Overlay:
             return
 
         cars = frame["cars"] if frame else []
+        incidents = frame.get("yellow_incidents", {}) if frame and ok else {}
         timed = bool(frame and frame["kind"] in TIMED_KINDS)
         ordered = order_cars(cars, timed)
         me = next((x for x in ordered if x["player"]), None)
@@ -7742,6 +7840,8 @@ class Overlay:
                 if key == "pos":
                     pe = pevents.get(car["key"], 0)
                     pcol = GREEN if pe > 0 else RED if pe < 0 else YELLOW if in_battle else ACCENT if leader else "#f2f4f8"
+                    if car["key"] in incidents:
+                        pcol = INCIDENT_YELLOW
                     px2 = self.x_of["pos"] + self.w_of["pos"] - 3
                     sw = min(max(self.bold.measure("00") + 8, rh - 8), self.w_of["pos"] - 3)
                     self.rrect(px2 - sw, cy - (rh - 8) // 2, px2, cy + (rh - 8) // 2, 5, fill=pcol)
@@ -7861,6 +7961,7 @@ class Overlay:
             c.config(height=H)
             self._h = H
         cars = frame["cars"] if frame else []
+        incidents = frame.get("yellow_incidents", {}) if frame and ok else {}
         timed = bool(frame and frame["kind"] in TIMED_KINDS)
         ordered = order_cars(cars, timed)
         me = next((x for x in ordered if x["player"]), None)
@@ -7879,7 +7980,10 @@ class Overlay:
         items = []
         for i, car in enumerate(group):
             ahead_txt = gaps[car["key"]][0] if i > 0 else ("ЛИДЕР" if timed else f"{car.get('laps', 0)} кр.")
-            seg = [("bar", 5, class_color(car["cls"]), None), ("t", fb.measure(f"{i + 1}") + 8, ACCENT if i == 0 else FG, (f"{i + 1}", fb)),
+            has_incident = car["key"] in incidents
+            pos_color = "#10141a" if has_incident else ACCENT if i == 0 else FG
+            seg = [("bar", 5, class_color(car["cls"]), None),
+                   ("yellow_pos" if has_incident else "t", fb.measure(f"{i + 1}") + 8, pos_color, (f"{i + 1}", fb)),
                    ("t", fnt.measure("#" + (car["number"] or "-")) + 10, DIM, ("#" + (car["number"] or "-"), fnt)),
                    ("t", fb.measure(car["driver"].upper()[:14]) + 12, FG, (car["driver"].upper()[:14], fb if car["player"] else fnt)),
                    ("t", fnt.measure(ahead_txt) + 4, ACCENT if car["player"] else DIM, (ahead_txt, fnt))]
@@ -7900,7 +8004,11 @@ class Overlay:
                                 if xx >= capw and xx + w <= W - 12:
                                     c.create_rectangle(xx, 6, xx + 4, H - 7, fill=col, outline="")
                             elif xx >= capw and xx + w <= W - 12:
-                                c.create_text(xx, cy, text=payload[0], fill=col, anchor="w", font=payload[1])
+                                if kind == "yellow_pos":
+                                    self.rrect(xx, 5, xx + w - 2, H - 6, 4, fill=INCIDENT_YELLOW)
+                                    c.create_text(xx + (w - 2) / 2, cy, text=payload[0], fill=col, font=payload[1])
+                                else:
+                                    c.create_text(xx, cy, text=payload[0], fill=col, anchor="w", font=payload[1])
                             xx += w
                     x += wd
                     if x >= W:

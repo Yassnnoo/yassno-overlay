@@ -23,7 +23,7 @@ MAPPING_NAME, MAPPING_SIZE, MAX_VEHICLES = "LMU_Data", 324_820, 104
 HEADER = {"startup_event": 8, "shutdown_event": 12, "session_start": 24,
           "scoring_event": 40, "telemetry_event": 44, "options_location": 96}
 SCORING = {"track": 1_632, "session_type": 1_696, "current_et": 1_700, "end_et": 1_708,
-           "max_laps": 1_716, "num_vehicles": 1_736, "game_phase": 1_740, "yellow_flag": 1_741,
+           "max_laps": 1_716, "num_vehicles": 1_736, "game_phase": 1_740, "yellow_flag": 1_741, "sector_flags": 1_742,
            "start_light": 1_745, "player_name": 1_748, "rain_intensity": 1_852,
            "air_temp": 1_860, "track_temp": 1_868, "wind": 1_876, "wet_min": 1_900, "wet_max": 1_908, "red_lights": 1_746}
 VEHICLE = {"base": 2_192, "stride": 584}
@@ -382,6 +382,7 @@ def parse_rf2(sc, tl, cache=None):
         "elapsed": elapsed, "end_et": _f64(sc, si + rel["end_et"]),
         "max_laps": struct.unpack_from("<i", sc, si + rel["max_laps"])[0],
         "game_phase": sc[si + rel["game_phase"]], "yellow": struct.unpack_from("<b", sc, si + rel["yellow_flag"])[0],
+        "yellow_sectors": _yellow_sectors(sc, si + rel["sector_flags"]),
         "start_light": sc[si + rel["start_light"]], "red_lights": sc[si + rel["red_lights"]],
         "wet": _wet_value(sc, si, rel, "rf2"),
         "player_name": player_name, "tel_count": len(tel),
@@ -575,8 +576,9 @@ class IracingReader:
         if wrapped:
             d += 1.0
         if abs(d) > 0.25 or d < -0.02:                         # телепорт, возврат в боксы, сброс — серия сбивается
-            st.update(p=p, t=t, t0=None, c={})
+            st.update(p=p, t=t, t0=None, c={}, incident_speed=None)
             return st
+        st["incident_speed"] = abs(d) * L / dt if L > 0 and dt <= 1.0 else None
         if d > 0:
             st["v"] = 0.7 * st["v"] + 0.3 * (d * L / dt)
         marks = [(x, x) for x in sec[1:]]
@@ -675,6 +677,7 @@ class IracingReader:
         if start_light:
             phase = 4
         yellow = 1 if flags & (0x4000 | 0x8000) else 0
+        local_yellow = 0x0008 | 0x0100           # irsdk_yellow / irsdk_yellowWaving
         pct = _ir_arr(raw, V, base, "CarIdxLapDistPct")
         lapc = _ir_arr(raw, V, base, "CarIdxLapCompleted") or _ir_arr(raw, V, base, "CarIdxLap")
         surf = _ir_arr(raw, V, base, "CarIdxTrackSurface")
@@ -761,7 +764,10 @@ class IracingReader:
                    "gap_leader": gl, "laps_leader": int(lead) if lead >= 1.0 else 0,
                    "pos": (ox, oz), "ori": ori, "lap_dist": p * L, "est_lap": lapt, "has_tel": c["me"],
                    "front": "", "rear": "", "fuel": 0.0, "fuel_cap": 0.0, "ve": 0.0, "fuel_fraction": 0,
-                   "speed": player_speed if c["me"] else max(0.0, cs["v"])}
+                   "speed": player_speed if c["me"] else max(0.0, cs["v"]),
+                   "off_track": idx < len(surf) and surf[idx] == 0,  # irsdk_OffTrack
+                   "incident_speed": player_speed if c["me"] and "Speed" in V else cs.get("incident_speed"),
+                   "local_yellow": bool((fl | (flags if c["me"] else 0)) & local_yellow)}
             if c["me"]:
                 fuel = float(f("FuelLevel"))
                 fpct = float(f("FuelLevelPct"))
@@ -908,6 +914,7 @@ def parse_session(buf):
         "elapsed": elapsed, "end_et": _f64(buf, SCORING["end_et"]),
         "max_laps": struct.unpack_from("<i", buf, SCORING["max_laps"])[0],
         "game_phase": buf[SCORING["game_phase"]], "yellow": struct.unpack_from("<b", buf, SCORING["yellow_flag"])[0],
+        "yellow_sectors": _yellow_sectors(buf, SCORING["sector_flags"]),
         "start_light": buf[SCORING["start_light"]], "red_lights": buf[SCORING["red_lights"]],
         "wet": _wet_value(buf, 0, SCORING, "lmu"),
         "player_name": _text(buf[SCORING["player_name"]:SCORING["player_name"] + 32]),
@@ -1100,6 +1107,11 @@ def read_inputs(buf, off):
             "abs": brk > 0.10 and (brk - fb) > 0.04}          # тормоз водителя сильнее, чем доходит до колёс
 
 
+def _yellow_sectors(buf, offset):
+    # mSectorFlag идёт по порядку S1, S2, S3; код сектора машины для S3 равен 0.
+    return tuple(sector for sector, flag in zip((1, 2, 0), buf[offset:offset + 3]) if flag == 1)
+
+
 def _parse_vehicle(buf, b, tel, raw_class=False):
     car_id = struct.unpack_from("<i", buf, b)[0]
     driver, vehicle = _text(buf[b + 4:b + 36]), _text(buf[b + 36:b + 100])
@@ -1115,6 +1127,13 @@ def _parse_vehicle(buf, b, tel, raw_class=False):
         if cls == "UNKNOWN" and info.get("class_code") in CLASS_BY_CODE:   # поле есть только в LMU
             cls = CLASS_BY_CODE[info["class_code"]]
     fuel, cap, ve = info.get("fuel", 0.0), info.get("fuel_cap", 0.0), info.get("ve", 0.0)
+    lap_dist, lateral, edge = struct.unpack_from("<3d", buf, b + 104)
+    off_track = 0.5 < abs(edge) < 100 and abs(edge) + 2.5 <= abs(lateral) < 200
+    incident_speed = None
+    if off_track and 0 <= lap_dist < 1e6:
+        incident_speed = info.get("speed")
+        if incident_speed is None:
+            incident_speed = math.hypot(*struct.unpack_from("<3d", buf, b + 288))
     return {
         "key": car_id, "driver": driver, "vehicle": vehicle, "model": info.get("model", ""),
         "number": number_from(vehicle, driver, _text(buf[b + 544:b + 576])), "cls": cls,
@@ -1134,9 +1153,9 @@ def _parse_vehicle(buf, b, tel, raw_class=False):
                 else (_finite(_f64(buf, b + 264)), _finite(_f64(buf, b + 280)))),  # мировые x и z: 50 Гц из телеметрии, иначе 5 Гц
         "ori": (info["ori"] if info.get("ori") else
                 (_f64(buf, b + 336), _f64(buf, b + 352), _f64(buf, b + 384), _f64(buf, b + 400))),   # оси машины в мире (x,z): левая и задняя
-        "lap_dist": _sane(_f64(buf, b + 104), 0.0, 1e6), "est_lap": _sane(_f64(buf, b + 472), 0.0, 1e5),
+        "lap_dist": _sane(lap_dist, 0.0, 1e6), "est_lap": _sane(_f64(buf, b + 472), 0.0, 1e5),
         "has_tel": bool(info), "front": info.get("front", ""), "rear": info.get("rear", ""),
         "fuel": fuel if 0.0 <= fuel <= 500.0 else 0.0, "fuel_cap": cap if 0.0 < cap <= 500.0 else 0.0,
         "ve": ve if 0.0 <= ve <= 1.0 else 0.0, "fuel_fraction": buf[b + 578],
-        "speed": info.get("speed", 0.0),
+        "speed": info.get("speed", 0.0), "off_track": off_track, "incident_speed": incident_speed,
     }
