@@ -38,7 +38,7 @@ Standings Overlay (v5) — таблица результатов поверх Le
     Ctrl+Shift+Y  — вид шин (подробная / компактная / износ)
 Нужен режим игры «Окно без рамки» (Borderless) или «В окне».
 """
-APP_VERSION = "3.11.50"
+APP_VERSION = "3.11.51"
 import argparse
 import bisect
 import collections
@@ -124,11 +124,14 @@ def poller(stop, hz, source=None, game="auto"):
     interval = 1.0 / max(1.0, min(60.0, hz))
     last_seq, last_err, was_ok = None, "", False
     rf2_yellows = Rf2YellowLocations()
+    pit_exit = PitExitProgress(os.path.join(MAP_DIR, "pit", "exits.json"))
     while not stop.is_set():
         wait = interval
         try:
             frame = source() if source else reader.read()
             seq = (frame.get("game"), frame.get("_seq", state["ver"]))
+            if seq != last_seq:
+                frame["pit_exit_progress"] = pit_exit.update(frame)
             now = time.time()
             if not was_ok:
                 print("Подключено к", GAME_NAMES.get(frame.get("game"), "Le Mans Ultimate"), ":",
@@ -155,6 +158,7 @@ def poller(stop, hz, source=None, game="auto"):
                         state["changes"].pop(0)
                 else:
                     frame["yellow_incidents"] = state["frame"]["yellow_incidents"]
+                    frame["pit_exit_progress"] = state["frame"]["pit_exit_progress"]
                     if frame.get("game") == "rf2":
                         frame["yellow_locations"] = state["frame"]["yellow_locations"]
                 state.update(frame=frame, frame_ts=now, ok=True, err="")
@@ -173,6 +177,7 @@ def poller(stop, hz, source=None, game="auto"):
             was_ok = False
             last_seq = None
             rf2_yellows.reset()
+            pit_exit.reset_pass()
             with lock:
                 state.update(ok=False, err=str(e)[:90])
                 state["ver"] += 1
@@ -768,6 +773,87 @@ class TrackMapper:
 
 
 mapper = TrackMapper()
+
+
+class PitExitProgress:
+    """Запоминает точку, где флаг пит-лейна снимается при выезде на трассу."""
+
+    def __init__(self, path):
+        self.path = path
+        self.exits = None
+        self.session = None
+        self.reset_pass()
+
+    def reset_pass(self):
+        self.last = None
+        self.travelled = self.progress = 0.0
+        self.total = None
+
+    def load(self):
+        try:
+            with open(self.path, encoding="utf-8") as f:
+                saved = json.load(f)
+            self.exits = saved if isinstance(saved, dict) else {}
+        except (OSError, ValueError):
+            self.exits = {}
+
+    def remember(self, key, distance, length):
+        self.exits[key] = distance / length
+        try:
+            os.makedirs(os.path.dirname(self.path), exist_ok=True)
+            tmp = self.path + ".tmp"
+            with open(tmp, "w", encoding="utf-8") as f:
+                json.dump(self.exits, f, ensure_ascii=False)
+            os.replace(tmp, self.path)
+        except OSError:
+            pass
+
+    def update(self, frame):
+        track, length = frame.get("track"), frame.get("track_len", 0.0)
+        me = next((car for car in frame["cars"] if car["player"]), None)
+        if (not track or track == "DEMO TRACK" or length < 500 or not me
+                or frame.get("in_realtime") is False or me["garage"]):
+            self.reset_pass()
+            return None
+        distance = me.get("lap_dist")
+        if distance is None or not 0 <= distance <= length:
+            self.reset_pass()
+            return None
+        key = f"{frame.get('game', 'lmu')}:{track.casefold()}:{round(length / 10)}"
+        session = (key, frame.get("session_start"))
+        if session != self.session:
+            self.session = session
+            self.reset_pass()
+        if not me["in_pits"] and self.last is None:
+            return None
+        if self.exits is None:
+            self.load()
+        if self.last is None:
+            self.last = distance
+            mark = self.exits.get(key)
+            if isinstance(mark, (int, float)) and 0 <= mark <= 1:
+                remaining = (mark * length - distance) % length
+                if 2 <= remaining <= min(2500, length * 0.7):
+                    self.total = remaining
+        else:
+            step = (distance - self.last + length / 2) % length - length / 2
+            if abs(step) > 90:
+                self.reset_pass()
+                return None
+            self.travelled += step
+            self.last = distance
+            if not me["in_pits"]:
+                if self.travelled >= 12 and me["speed"] >= 2:
+                    old = self.exits.get(key)
+                    if (not isinstance(old, (int, float)) or not 0 <= old <= 1
+                            or abs((distance - old * length + length / 2) % length - length / 2) >= 3):
+                        self.remember(key, distance, length)
+                self.reset_pass()
+                return None
+        if self.total:
+            self.progress = min(1.0, max(self.progress, self.travelled / self.total))
+            return self.progress
+        return None
 
 
 class FuelCalc:
@@ -5432,7 +5518,7 @@ class SpeedoWindow(SimpleWindow):
         if not m.locked:
             mx = 8500.0
             return {"spd": 255.0 if not mph else 158.0, "gear": "5", "rpm": 6900.0, "max": mx, "thr": 0.8, "brk": 0.0,
-                    "fuel": 16.6, "mph": mph, "live": True}
+                    "fuel": 16.6, "mph": mph, "live": True, "pit_progress": 0.55}
         inp = frame.get("inputs") if frame else None
         me = self.me(frame)
         d = None
@@ -5446,7 +5532,8 @@ class SpeedoWindow(SimpleWindow):
                 "gear": "-" if not inp else "R" if g < 0 else "N" if g == 0 else str(g),
                 "rpm": inp["rpm"] if inp else 0.0, "max": (inp["max_rpm"] if inp else 0.0) or 1.0,
                 "thr": inp["thr"] if inp else 0.0, "brk": inp["brk"] if inp else 0.0,
-                "fuel": d["fuel"] if d else None, "mph": mph, "live": bool(inp)}
+                "fuel": d["fuel"] if d else None, "mph": mph, "live": bool(inp),
+                "pit_progress": frame.get("pit_exit_progress") if frame else None}
 
     def pt(self, cx, cy, r, ang):
         a = math.radians(ang)
@@ -5619,6 +5706,11 @@ class SpeedoWindow(SimpleWindow):
             c.create_rectangle(bx - 5, H * 0.4, bx + 5, H - 8, fill=self.LTRACK, outline="")
             hh = (H - 8 - H * 0.4) * max(0.0, min(1.0, val))
             c.create_rectangle(bx - 5, H - 8 - hh, bx + 5, H - 8, fill=col, outline="")
+        progress = v.get("pit_progress")
+        if progress is not None:
+            c.create_rectangle(x0, H - 7, x1, H - 4, fill=self.LTRACK, outline="")
+            if progress > 0:
+                c.create_rectangle(x0, H - 7, x0 + (x1 - x0) * progress, H - 4, fill=ACCENT, outline="")
 
     # ---------- цифровой ----------
     def draw_digital(self, c, v):

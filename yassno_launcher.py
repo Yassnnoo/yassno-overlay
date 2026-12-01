@@ -84,7 +84,7 @@ def _preload_pil():
 
 threading.Thread(target=_preload_pil, daemon=True).start()
 
-APP_VERSION = "3.11.50"
+APP_VERSION = "3.11.51"
 HERE = os.path.dirname(os.path.abspath(__file__))
 OVERLAY = os.path.join(HERE, "yassno_overlay.py")
 PROFILES = os.path.join(HERE, "profiles")
@@ -7176,6 +7176,8 @@ class ProfilePanel(ttk.Frame):
             c.create_text(x + w * 0.5 + 32, y + h * 0.8, text="KPH", fill=INK2, anchor="w", font=self.f_t)
             c.create_rectangle(x + w - 28, y + h * 0.45, x + w - 18, y + h - 8, fill=G, outline="")
             c.create_rectangle(x + w - 14, y + h * 0.8, x + w - 6, y + h - 8, fill=R_, outline="")
+            c.create_rectangle(x + 10, y + h - 7, x + w - 10, y + h - 4, fill=D, outline="")
+            c.create_rectangle(x + 10, y + h - 7, x + 10 + (w - 20) * 0.55, y + h - 4, fill=acc, outline="")
         elif v == "digital":
             self.panel(x, y, w, h, fill=LB)
             self.canvas.create_rectangle(x + 8, y + 8, x + w * 0.28, y + h * 0.6, fill=acc, outline="")
