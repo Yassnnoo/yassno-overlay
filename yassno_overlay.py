@@ -38,7 +38,7 @@ Standings Overlay (v5) — таблица результатов поверх Le
     Ctrl+Shift+Y  — вид шин (подробная / компактная / износ)
 Нужен режим игры «Окно без рамки» (Borderless) или «В окне».
 """
-APP_VERSION = "3.11.47"
+APP_VERSION = "3.11.48"
 import argparse
 import bisect
 import collections
@@ -55,6 +55,7 @@ import threading
 import time
 import tkinter as tk
 import tkinter.font as tkfont
+from yassno_driver_tags import driver_identity, tag_badge, tag_kind
 try:
     from PIL import Image, ImageChops, ImageDraw, ImageTk
     HAS_PIL = True
@@ -194,11 +195,9 @@ def taggable_drivers(cars):
     entries = {}
     duplicates = set()
     for car in cars:
-        name = " ".join(car["driver"].split())
-        if not name or car["cls"] == "PACE":
+        key, name = driver_identity(car["driver"], car.get("driver_id"))
+        if not key or car["cls"] == "PACE":
             continue
-        account = car.get("driver_id", "")
-        key = "id:" + account if account.isdecimal() and int(account) > 0 else "name:" + name.casefold()
         if key in entries:
             duplicates.add(key)
         else:
@@ -213,10 +212,14 @@ def standings_tags(frame, cfg):
     if not frame or not isinstance(saved, dict) or not saved:
         return {}
     result = {}
-    for key, (car, _) in taggable_drivers(frame["cars"]).items():
+    names = collections.Counter(driver_identity(car["driver"])[0] for car in frame["cars"])
+    for key, (car, name) in taggable_drivers(frame["cars"]).items():
         entry = saved.get(key)
-        if isinstance(entry, dict) and isinstance(entry.get("tag"), str):
-            result[car["key"]] = entry["tag"][:12].strip()
+        name_key, _ = driver_identity(name)
+        if entry is None and names[name_key] == 1:
+            entry = saved.get(name_key)
+        if isinstance(entry, dict) and isinstance(entry.get("tag"), str) and entry["tag"].strip():
+            result[car["key"]] = tag_badge(entry["tag"][:12].strip(), tag_kind(entry))
     return result
 
 
@@ -1036,7 +1039,8 @@ class SessionRecorder:
         cars = order_cars(frame["cars"], frame["kind"] in TIMED_KINDS)
         for i, c in enumerate(cars):
             r = self.res.setdefault(c["key"], {})
-            r.update({"key": c["key"], "driver": c.get("driver", ""), "number": c.get("number", ""), "cls": c.get("cls", ""),
+            r.update({"key": c["key"], "driver": c.get("driver", ""), "driver_id": c.get("driver_id", ""),
+                      "number": c.get("number", ""), "cls": c.get("cls", ""),
                       "car": c.get("vehicle", ""), "pos": i + 1, "laps": c.get("laps", 0),
                       "best": c.get("best") or None, "last": c.get("last") or None, "present": True,
                       "player": bool(c.get("player")), "pit": bool(c.get("in_pits") or c.get("garage"))})
@@ -1070,7 +1074,8 @@ class SessionRecorder:
             if st is None or laps < st["laps"] or laps > st["laps"] + 1:
                 st = self.dstate[k] = {"laps": laps, "last": c.get("last", 0.0), "pit": False, "pend": None}
             ent = drv.setdefault(k, {"laps": []})
-            ent.update(driver=c.get("driver", ""), number=c.get("number", ""), cls=c.get("cls", ""), car=c.get("vehicle", ""))
+            ent.update(driver=c.get("driver", ""), driver_id=c.get("driver_id", ""), number=c.get("number", ""),
+                       cls=c.get("cls", ""), car=c.get("vehicle", ""))
             if c.get("in_pits"):
                 st["pit"] = True
             if st["pend"] is not None:
@@ -6583,6 +6588,7 @@ class Overlay:
         self.bold = tkfont.Font(family=fam, size=sz, weight="bold")
         self.small = tkfont.Font(family=fam, size=max(7, sz - 3))
         self.chipf = tkfont.Font(family=fam, size=max(8, sz - 2), weight="bold")
+        self.tagf = tkfont.Font(family="Segoe UI Symbol", size=max(8, sz))
         self.big = tkfont.Font(family=fam, size=sz + 5, weight="bold")
         self.cw = self.font.measure("0")
         self.rh = self.font.metrics("linespace") + 14
@@ -8041,7 +8047,8 @@ class Overlay:
                 elif key == "name":
                     pi = pit_log.info(car["key"]) if (show_pit and frame.get("kind") == "RACE") else None
                     nm = car["driver"].upper()
-                    tag = tags.get(car["key"], "")
+                    tag, mark = tags.get(car["key"], ("", None))
+                    tag_font = self.tagf if mark else self.chipf
                     name_font = self.bold if is_me else self.font
                     radio = car.get("radio") and self.cfg.get("st_radio", True)
                     room = self.w_of["name"]
@@ -8065,10 +8072,10 @@ class Overlay:
                     if tag:
                         reserve = 25 if radio else 0
                         max_tag = max(0, room - name_font.measure("AA…") - reserve - 18)
-                        while tag and self.chipf.measure(tag) > max_tag:
+                        while tag and tag_font.measure(tag) > max_tag:
                             tag = tag[:-1]
                         if tag:
-                            tw = self.chipf.measure(tag) + 10
+                            tw = tag_font.measure(tag) + (4 if mark else 10)
                             limit = room - reserve - tw - 8
                             if name_font.measure(nm) > limit:
                                 while nm and name_font.measure(nm + "…") > limit:
@@ -8076,8 +8083,9 @@ class Overlay:
                                 nm += "…"
                             tx = self.x_of["name"] + name_font.measure(nm) + 6
                             hh = self.chipf.metrics("linespace") // 2 + 1
-                            self.rrect(tx, cy - hh, tx + tw, cy + hh, 4, outline=ACCENT)
-                            c.create_text(tx + tw / 2, cy, text=tag, fill=ACCENT, font=self.chipf)
+                            if not mark:
+                                self.rrect(tx, cy - hh, tx + tw, cy + hh, 4, outline=ACCENT)
+                            c.create_text(tx + tw / 2, cy, text=tag, fill=mark or ACCENT, font=tag_font)
                     self.text("name", cy, nm, FG, name_font)
                     if radio:
                         rx = self.x_of["name"] + name_font.measure(nm) + 9 + (tw + 6 if tag else 0)
@@ -8177,9 +8185,11 @@ class Overlay:
                    ("t", fnt.measure("#" + (car["number"] or "-")) + 10, DIM, ("#" + (car["number"] or "-"), fnt)),
                    ("t", fb.measure(car["driver"].upper()[:14]) + 12, FG, (car["driver"].upper()[:14], fb if car["player"] else fnt)),
                    ("t", fnt.measure(ahead_txt) + 4, ACCENT if car["player"] else DIM, (ahead_txt, fnt))]
-            tag = tags.get(car["key"])
+            tag, mark = tags.get(car["key"], ("", None))
             if tag:
-                seg.insert(-1, ("tag", self.chipf.measure(tag) + 14, ACCENT, (tag, self.chipf)))
+                font = self.tagf if mark else self.chipf
+                seg.insert(-1, ("tag_icon" if mark else "tag", font.measure(tag) + (8 if mark else 14),
+                                mark or ACCENT, (tag, font)))
             items.append((car, seg, sum(w for _, w, *_ in seg) + int(self.cw * 4)))
         if items:
             total = sum(w for _, _, w in items)
@@ -8200,8 +8210,9 @@ class Overlay:
                                 if kind == "yellow_pos":
                                     self.rrect(xx, 5, xx + w - 2, H - 6, 4, fill=INCIDENT_YELLOW)
                                     c.create_text(xx + (w - 2) / 2, cy, text=payload[0], fill=col, font=payload[1])
-                                elif kind == "tag":
-                                    self.rrect(xx, 5, xx + w - 4, H - 6, 4, outline=col)
+                                elif kind in ("tag", "tag_icon"):
+                                    if kind == "tag":
+                                        self.rrect(xx, 5, xx + w - 4, H - 6, 4, outline=col)
                                     c.create_text(xx + (w - 4) / 2, cy, text=payload[0], fill=col, font=payload[1])
                                 else:
                                     c.create_text(xx, cy, text=payload[0], fill=col, anchor="w", font=payload[1])

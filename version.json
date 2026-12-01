@@ -1,6 +1,6 @@
 {
- "version": "3.11.47",
- "notes": "Теги пилотов из текущей сессии рядом с именами в стендинге",
+ "version": "3.11.48",
+ "notes": "Значки тегов пилотов, метки «Опасный» и «Читер», выбор пилотов из прошлых сессий",
  "files": [
   "README.txt",
   "diagnose.cmd",
@@ -59,6 +59,7 @@
   "run-launcher-debug.cmd",
   "run-launcher.cmd",
   "run.cmd",
+  "yassno_driver_tags.py",
   "yassno_ets2.py",
   "yassno_ets2_save.py",
   "yassno_ets2_stats.py",

@@ -30,6 +30,7 @@ import weakref
 import webbrowser
 import tkinter as tk
 import tkinter.font as tkfont
+from yassno_driver_tags import PRESETS as DRIVER_TAG_PRESETS, driver_identity, tag_kind
 from tkinter import colorchooser, filedialog, messagebox, ttk
 try:
     import yassno_ets2 as ETS2
@@ -83,7 +84,7 @@ def _preload_pil():
 
 threading.Thread(target=_preload_pil, daemon=True).start()
 
-APP_VERSION = "3.11.47"
+APP_VERSION = "3.11.48"
 HERE = os.path.dirname(os.path.abspath(__file__))
 OVERLAY = os.path.join(HERE, "yassno_overlay.py")
 PROFILES = os.path.join(HERE, "profiles")
@@ -229,7 +230,7 @@ MODES = {"stand_mode": [("table", "Таблица"), ("compact", "Компакт
          "tyres_view": [("table", "Подробная"), ("compact", "Компактная: шины рисунком"),
                        ("wear", "Износ: остаток и за круг")]}
 MAP_RADII = [200, 300, 500, 800, 1200]
-UPDATE_FILES = ("yassno_overlay.py", "yassno_launcher.py", "yassno_svgmap.py", "yassno_readers.py", "yassno_ets2.py", "yassno_ets2_save.py", "yassno_ets2_stats.py", "yassno_route.py", "ets2_roads.txt", "ets2_cities.txt", "README.txt")
+UPDATE_FILES = ("yassno_overlay.py", "yassno_launcher.py", "yassno_svgmap.py", "yassno_readers.py", "yassno_driver_tags.py", "yassno_ets2.py", "yassno_ets2_save.py", "yassno_ets2_stats.py", "yassno_route.py", "ets2_roads.txt", "ets2_cities.txt", "README.txt")
 BACKUP_DIR = os.path.join(HERE, "backup")
 UPDATE_REPO, UPDATE_BRANCH = "Yassnnoo/yassno-overlay", "main"        # откуда лаунчер сам берёт обновления
 UPDATE_EXT = (".py", ".txt", ".png", ".cmd")
@@ -703,6 +704,28 @@ def session_tag_drivers(game):
     drivers = state.get("drivers")
     return [entry for entry in drivers if isinstance(entry, dict) and isinstance(entry.get("id"), str)
             and isinstance(entry.get("name"), str)] if isinstance(drivers, list) else []
+
+
+def archived_tag_drivers(session):
+    results = session.get("results")
+    results = results if isinstance(results, list) else []
+    drivers = session.get("drivers")
+    drivers = drivers if isinstance(drivers, dict) else {}
+    rows = {str(r.get("key", i)): r for i, r in enumerate(results) if isinstance(r, dict)}
+    for key, driver in drivers.items():
+        if isinstance(driver, dict):
+            rows[key] = {**rows.get(key, {}), **driver}
+    entries, seen, ambiguous = {}, {}, set()
+    for row in rows.values():
+        key, name = driver_identity(row.get("driver"), row.get("driver_id"))
+        if not key or row.get("cls") == "PACE":
+            continue
+        name_key, _ = driver_identity(name)
+        seen[name_key] = seen.get(name_key, 0) + 1
+        if not key.startswith("id:"):
+            ambiguous.add(name_key)
+        entries[key] = {"id": key, "name": name, "number": row.get("number", "")}
+    return [entry for key, entry in entries.items() if key not in ambiguous or seen[key] == 1]
 
 
 def default_launcher():
@@ -1490,8 +1513,11 @@ EN.update({
     "Белая трасса": "White track",
     "Теги пилотов": "Driver tags", "Тег": "Tag",
     "Друг": "Friend", "Соперник": "Rival",
+    "Опасный": "Dangerous", "Читер": "Cheater", "Сессия": "Session",
+    "Текущая сессия": "Current session", "Сохранённые теги": "Saved tags",
+    "Выбери прошлую сессию из статистики.": "Select a saved session from your statistics.",
+    "Пилотов в этой сессии нет.": "No drivers in this session.",
     "Сохранить тег": "Save tag", "Удалить тег": "Remove tag",
-    "Список пилотов появляется, когда оверлей подключён к игре.": "Session drivers appear when the overlay is connected to the game.",
     "Тег сохранён.": "Tag saved.", "Тег удалён.": "Tag removed.",
     "Выбери пилота из списка.": "Choose a driver from the list.",
     "Введи тег до 12 символов.": "Enter a tag up to 12 characters.",
@@ -4317,24 +4343,45 @@ class ProfilePanel(ttk.Frame):
     def driver_tags_card(self, parent):
         box = self.card("Теги пилотов", parent)
         name, tag, status = tk.StringVar(), tk.StringVar(), tk.StringVar()
+        current, stored = tr("Текущая сессия"), tr("Сохранённые теги")
+        source = tk.StringVar(value=current)
+        sessions = {}
         choices = {}
+        labels = {key: f"{glyph}  {tr(ru)}" for key, (ru, _, glyph, _) in DRIVER_TAG_PRESETS.items()}
+        r = self.lab(box, None, "Сессия")
+        session_box = ttk.Combobox(box, textvariable=source, values=(current, stored), state="readonly")
+        session_box.grid(row=r, column=1, columnspan=2, sticky="ew", pady=2)
         r = self.lab(box, None, "Пилот")
         pilots = ttk.Combobox(box, textvariable=name, state="readonly")
         pilots.grid(row=r, column=1, columnspan=2, sticky="ew", pady=2)
         r = self.lab(box, None, "Тег")
-        ttk.Combobox(box, textvariable=tag, values=[tr(label) for label in ("Друг", "Команда", "Соперник")]).grid(
+        ttk.Combobox(box, textvariable=tag, values=list(labels.values())).grid(
             row=r, column=1, columnspan=2, sticky="ew", pady=2)
         box.columnconfigure(1, weight=1)
 
-        def refresh():
-            saved = saved_driver_tags(self.game)
-            roster = session_tag_drivers(self.game)
+        def refresh_sessions():
+            sessions.clear()
+            for path, data in load_sessions():
+                if data.get("game") != self.game:
+                    continue
+                label = f"{data.get('started') or os.path.basename(path)} · {data.get('track') or '—'} · {data.get('label') or data.get('kind', '')}"
+                if label in sessions:
+                    label = f"{label} · {os.path.basename(path)}"
+                sessions[label] = data
+            session_box.configure(values=(current, stored, *sessions))
+
+        def refresh(_event=None):
+            selected_source = source.get()
+            if selected_source == current:
+                roster = session_tag_drivers(self.game)
+            elif selected_source == stored:
+                roster = [dict(entry, id=key) for key, entry in saved_driver_tags(self.game).items()]
+            else:
+                roster = archived_tag_drivers(sessions.get(selected_source, {}))
             current_id = choices.get(name.get(), {}).get("id")
-            entries = {entry["id"]: entry for entry in roster}
-            entries.update({key: dict(entry, id=key) for key, entry in saved.items() if key not in entries})
             choices.clear()
             selected = ""
-            for entry in sorted(entries.values(), key=lambda item: item["name"].casefold()):
+            for entry in sorted(roster, key=lambda item: item["name"].casefold()):
                 number = entry.get("number")
                 label = f"{entry['name']}  ·  #{number}" if number else entry["name"]
                 label_base, suffix = label, 2
@@ -4348,12 +4395,25 @@ class ProfilePanel(ttk.Frame):
             name.set(selected)
             if not selected:
                 tag.set("")
-            status.set("" if roster else tr("Список пилотов появляется, когда оверлей подключён к игре."))
+            status.set("" if roster else tr("Выбери прошлую сессию из статистики." if selected_source == current
+                                            else "Пилотов в этой сессии нет."))
+
+        def tag_key(entry, tags):
+            key = entry["id"]
+            if key in tags:
+                return key
+            by_name, _ = driver_identity(entry["name"])
+            if by_name in tags and sum(driver_identity(x["name"])[0] == by_name for x in choices.values()) == 1:
+                return by_name
+            return key
 
         def select(_event):
-            entry = choices.get(name.get(), {})
-            saved = saved_driver_tags(self.game).get(entry.get("id"), {})
-            tag.set(saved.get("tag", ""))
+            entry = choices.get(name.get())
+            if entry is None:
+                return
+            tags = saved_driver_tags(self.game)
+            saved = tags.get(tag_key(entry, tags), {})
+            tag.set(labels.get(tag_kind(saved), saved.get("tag", "")))
             status.set("")
 
         def save(remove=False):
@@ -4361,7 +4421,9 @@ class ProfilePanel(ttk.Frame):
             if entry is None:
                 status.set(tr("Выбери пилота из списка."))
                 return
-            value = " ".join(tag.get().split())
+            raw = tag.get()
+            kind = next((key for key, label in labels.items() if raw == label), "custom")
+            value = DRIVER_TAG_PRESETS[kind][0] if kind in DRIVER_TAG_PRESETS else " ".join(raw.split())
             if not remove and not 1 <= len(value) <= 12:
                 status.set(tr("Введи тег до 12 символов."))
                 return
@@ -4370,10 +4432,9 @@ class ProfilePanel(ttk.Frame):
             tags = data.get("driver_tags")
             if not isinstance(tags, dict):
                 tags = {}
-            if remove:
-                tags.pop(entry["id"], None)
-            else:
-                tags[entry["id"]] = {"name": entry["name"], "tag": value}
+            tags.pop(tag_key(entry, tags), None)
+            if not remove:
+                tags[entry["id"]] = {"name": entry["name"], "tag": value, "kind": kind}
             data["driver_tags"] = tags
             try:
                 write_json(path, data)
@@ -4384,6 +4445,8 @@ class ProfilePanel(ttk.Frame):
                 tag.set("")
             status.set(tr("Тег удалён." if remove else "Тег сохранён."))
 
+        session_box.configure(postcommand=refresh_sessions)
+        session_box.bind("<<ComboboxSelected>>", refresh)
         pilots.configure(postcommand=refresh)
         pilots.bind("<<ComboboxSelected>>", select)
         r = self.nr(box)
