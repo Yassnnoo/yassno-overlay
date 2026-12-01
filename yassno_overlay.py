@@ -38,7 +38,7 @@ Standings Overlay (v5) — таблица результатов поверх Le
     Ctrl+Shift+Y  — вид шин (подробная / компактная / износ)
 Нужен режим игры «Окно без рамки» (Borderless) или «В окне».
 """
-APP_VERSION = "3.11.48"
+APP_VERSION = "3.11.49"
 import argparse
 import bisect
 import collections
@@ -8574,7 +8574,7 @@ def main():
                      daemon=True).start()
     if not a.selftest and not single_instance():
         print("Оверлей уже запущен (второй экземпляр рисовал бы окна поверх первого — отсюда «двоение» и мерцание). Закрываюсь.")
-        sys.exit(0)
+        sys.exit(1)
     global PROFILE, PROFILE_GAME
     PROFILE, PROFILE_GAME = bool(a.profile), a.game
     ov = Overlay(cfg, logo_dir)

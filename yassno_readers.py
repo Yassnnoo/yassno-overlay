@@ -273,6 +273,9 @@ class LmuReader:
         if self._last_raw is not None and raw == self._last_raw:
             return self._last_frame
         frame = parse_session(raw)
+        if not frame["cars"]:
+            self.close()
+            raise NotRunning("LMU: жду загрузку сессии")
         self._seq += 1
         frame["_seq"] = self._seq
         self._last_raw, self._last_frame = raw, frame
@@ -433,6 +436,9 @@ class Rf2Reader:
         if self._last_raw is not None and (sc, tl) == self._last_raw:
             return self._last_frame
         frame = parse_rf2(sc, tl, self._cache)
+        if not frame["cars"]:
+            self.close()
+            raise NotRunning("rFactor 2: жду загрузку сессии")
         key = (frame["track"], frame["session_type"])
         if key != self._sess_key or frame["elapsed"] < self._last_et - 5.0:
             self._sess_key, self._sess = key, self._sess + 1

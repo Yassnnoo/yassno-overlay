@@ -84,7 +84,7 @@ def _preload_pil():
 
 threading.Thread(target=_preload_pil, daemon=True).start()
 
-APP_VERSION = "3.11.48"
+APP_VERSION = "3.11.49"
 HERE = os.path.dirname(os.path.abspath(__file__))
 OVERLAY = os.path.join(HERE, "yassno_overlay.py")
 PROFILES = os.path.join(HERE, "profiles")
@@ -765,26 +765,31 @@ def load_launcher():
 # ---------------------------------------------------------------------------
 # определение запущенной игры (только по имени процесса)
 # ---------------------------------------------------------------------------
-def process_names():
+def process_names(strict=False):
     """Имена запущенных процессов (в нижнем регистре). Только Windows."""
     if os.name != "nt":
         return set()
     try:
-        out = subprocess.run(["tasklist", "/FO", "CSV", "/NH"], capture_output=True, timeout=8,
-                             creationflags=NO_WINDOW).stdout.decode("latin-1", "ignore")
-    except Exception:
+        result = subprocess.run(["tasklist", "/FO", "CSV", "/NH"], capture_output=True, timeout=8,
+                                creationflags=NO_WINDOW, check=True)
+        out = result.stdout.decode("latin-1", "ignore")
+    except (OSError, subprocess.SubprocessError):
+        if strict:
+            raise
         return set()
     names = set()
     for line in out.splitlines():
         line = line.strip()
         if line.startswith('"'):
             names.add(line[1:].split('"')[0].lower())
+    if strict and not names:
+        raise OSError("tasklist не вернул список процессов")
     return names
 
 
 def detect_game(procs):
     """('lmu' | 'rf2' | None, имя найденного процесса)."""
-    names = process_names()
+    names = process_names(strict=True)
     for game in ("lmu", "rf2", "iracing"):
         wanted = [p.strip().lower() for p in procs.get(game, "").split(",") if p.strip()]
         for w in wanted:
@@ -874,6 +879,9 @@ class Runner:
     def running(self):
         return self.proc is not None and self.proc.poll() is None
 
+    def exited_normally(self):
+        return self.proc is not None and self.proc.poll() == 0
+
     def stray_pids(self):
         """pid оверлеев, оставшихся от прошлого экземпляра лаунчера (по state-файлам профилей), кроме нашего процесса."""
         out = []
@@ -907,7 +915,7 @@ class Runner:
         if exe.lower().endswith("python.exe"):
             w = exe[:-10] + "pythonw.exe"
             exe = w if os.path.isfile(w) else exe
-        cmd = [exe, OVERLAY, "--game", game, "--config", profile_path(game)]
+        cmd = [exe, "-u", OVERLAY, "--game", game, "--config", profile_path(game)]
         if mode == "demo":
             cmd.append("--demo")
         elif mode == "unlock":
@@ -12750,7 +12758,8 @@ class App:
                 pass
         self.runner = Runner()
         self.detected, self.found_proc = None, ""
-        self.last_auto_game = None
+        self._auto_stopped_game = None
+        self._auto_retry_at = 0.0
         self._busy = False
         self.selected = self.cfg.get("last_game") if self.cfg.get("last_game") in GAMES else next(iter(GAMES))
         self.view = self.selected                          # игра или "settings"
@@ -13457,9 +13466,15 @@ class App:
             procs = dict(self.cfg["procs"])
 
             def work():
-                game, proc = detect_game(procs)
                 try:
-                    self.root.after(0, lambda: self.on_detect(game, proc))
+                    found = detect_game(procs)
+                except (OSError, subprocess.SubprocessError):
+                    found = None
+                try:
+                    if found is None:
+                        self.root.after(0, lambda: setattr(self, "_busy", False))
+                    else:
+                        self.root.after(0, lambda: self.on_detect(*found))
                 except RuntimeError:
                     pass
             threading.Thread(target=work, daemon=True).start()
@@ -13468,18 +13483,28 @@ class App:
 
     def on_detect(self, game, proc=""):
         self._busy = False
-        changed = game != self.detected
+        previous = self.detected
+        changed = game != previous
         self.detected, self.found_proc = game, proc
         r = self.runner
+        if changed:
+            self._auto_stopped_game = None
+            self._auto_retry_at = 0.0
+        elif game and r.game == game and r.exited_normally():
+            self._auto_stopped_game = game
         if self.auto_var.get():
-            if game and game != self.last_auto_game:
-                if not (r.running() and (not r.auto or r.game == game)):      # вручную запущенный или уже идущий оверлей не трогаем
-                    r.start(game, "", auto=True)
-                self.last_auto_game = game
-            elif not game and self.last_auto_game:
-                self.last_auto_game = None
-                if self.close_var.get() and r.running() and r.auto:
-                    r.stop()
+            if game and game != self._auto_stopped_game:
+                running = r.running()
+                needs_start = not running or (r.auto and r.game != game) or (changed and r.mode == "demo")
+                now = time.monotonic()
+                if needs_start and now >= self._auto_retry_at:
+                    self._auto_retry_at = now + 8.0
+                    try:
+                        r.start(game, "", auto=True)
+                    except OSError as e:
+                        self.say(f"Не удалось запустить оверлей {GAMES[game]}: {e}")
+            elif not game and previous and self.close_var.get() and r.running() and r.auto:
+                r.stop()
         if game and changed and self.view not in ("settings", "stats", "ac", "ets2"):
             self.select_game(game)
         self.refresh_status()
@@ -13561,7 +13586,7 @@ class App:
 
     def stop_overlay(self):
         self.runner.stop()
-        self.last_auto_game = self.detected                # чтобы не запускать сразу заново
+        self._auto_stopped_game = self.detected             # ручная остановка действует до выхода из игры
         self.refresh_status()
 
     # ---------- трей и закрытие ----------
