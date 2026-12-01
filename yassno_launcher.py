@@ -83,7 +83,7 @@ def _preload_pil():
 
 threading.Thread(target=_preload_pil, daemon=True).start()
 
-APP_VERSION = "3.11.46"
+APP_VERSION = "3.11.47"
 HERE = os.path.dirname(os.path.abspath(__file__))
 OVERLAY = os.path.join(HERE, "yassno_overlay.py")
 PROFILES = os.path.join(HERE, "profiles")
@@ -684,6 +684,25 @@ def reset_positions(game):
     data.pop("screen_last", None)
     data["ver"] = CFG_VERSION
     write_json(profile_path(game), data)
+
+
+def saved_driver_tags(game):
+    raw = read_json(profile_path(game)).get("driver_tags")
+    if not isinstance(raw, dict):
+        return {}
+    return {key: entry for key, entry in raw.items() if isinstance(entry, dict)
+            and isinstance(entry.get("name"), str) and isinstance(entry.get("tag"), str)}
+
+
+def session_tag_drivers(game):
+    path = os.path.splitext(profile_path(game))[0] + ".state"
+    state = read_json(path)
+    ts = state.get("ts")
+    if not state.get("connected") or not isinstance(ts, (int, float)) or abs(time.time() - ts) > 5:
+        return []
+    drivers = state.get("drivers")
+    return [entry for entry in drivers if isinstance(entry, dict) and isinstance(entry.get("id"), str)
+            and isinstance(entry.get("name"), str)] if isinstance(drivers, list) else []
 
 
 def default_launcher():
@@ -1469,6 +1488,13 @@ EN.update({
     "лаунчер": "launcher", "оверлей": "overlay",
     "Режим прозрачности": "Opacity mode", "Только фон": "Background only", "Вся панель": "Entire panel",
     "Белая трасса": "White track",
+    "Теги пилотов": "Driver tags", "Тег": "Tag",
+    "Друг": "Friend", "Соперник": "Rival",
+    "Сохранить тег": "Save tag", "Удалить тег": "Remove tag",
+    "Список пилотов появляется, когда оверлей подключён к игре.": "Session drivers appear when the overlay is connected to the game.",
+    "Тег сохранён.": "Tag saved.", "Тег удалён.": "Tag removed.",
+    "Выбери пилота из списка.": "Choose a driver from the list.",
+    "Введи тег до 12 символов.": "Enter a tag up to 12 characters.",
     "В режиме «Только фон» у закреплённых панелей текст и значки остаются чёткими. При перемещении меняется непрозрачность всей панели.":
         "Background only keeps text and icons fully opaque when panels are locked. While moving panels, opacity applies to the entire panel.",
     "Раскладки окон": "Window layouts", "Одна для всех": "One for everything",
@@ -4288,6 +4314,85 @@ class ProfilePanel(ttk.Frame):
                      width=14).grid(row=r, column=1, columnspan=2, sticky="ew", pady=2)
         parent.columnconfigure(1, weight=1)
 
+    def driver_tags_card(self, parent):
+        box = self.card("Теги пилотов", parent)
+        name, tag, status = tk.StringVar(), tk.StringVar(), tk.StringVar()
+        choices = {}
+        r = self.lab(box, None, "Пилот")
+        pilots = ttk.Combobox(box, textvariable=name, state="readonly")
+        pilots.grid(row=r, column=1, columnspan=2, sticky="ew", pady=2)
+        r = self.lab(box, None, "Тег")
+        ttk.Combobox(box, textvariable=tag, values=[tr(label) for label in ("Друг", "Команда", "Соперник")]).grid(
+            row=r, column=1, columnspan=2, sticky="ew", pady=2)
+        box.columnconfigure(1, weight=1)
+
+        def refresh():
+            saved = saved_driver_tags(self.game)
+            roster = session_tag_drivers(self.game)
+            current_id = choices.get(name.get(), {}).get("id")
+            entries = {entry["id"]: entry for entry in roster}
+            entries.update({key: dict(entry, id=key) for key, entry in saved.items() if key not in entries})
+            choices.clear()
+            selected = ""
+            for entry in sorted(entries.values(), key=lambda item: item["name"].casefold()):
+                number = entry.get("number")
+                label = f"{entry['name']}  ·  #{number}" if number else entry["name"]
+                label_base, suffix = label, 2
+                while label in choices:
+                    label = f"{label_base} ({suffix})"
+                    suffix += 1
+                choices[label] = entry
+                if entry["id"] == current_id:
+                    selected = label
+            pilots.configure(values=list(choices))
+            name.set(selected)
+            if not selected:
+                tag.set("")
+            status.set("" if roster else tr("Список пилотов появляется, когда оверлей подключён к игре."))
+
+        def select(_event):
+            entry = choices.get(name.get(), {})
+            saved = saved_driver_tags(self.game).get(entry.get("id"), {})
+            tag.set(saved.get("tag", ""))
+            status.set("")
+
+        def save(remove=False):
+            entry = choices.get(name.get())
+            if entry is None:
+                status.set(tr("Выбери пилота из списка."))
+                return
+            value = " ".join(tag.get().split())
+            if not remove and not 1 <= len(value) <= 12:
+                status.set(tr("Введи тег до 12 символов."))
+                return
+            path = profile_path(self.game)
+            data = read_json(path)
+            tags = data.get("driver_tags")
+            if not isinstance(tags, dict):
+                tags = {}
+            if remove:
+                tags.pop(entry["id"], None)
+            else:
+                tags[entry["id"]] = {"name": entry["name"], "tag": value}
+            data["driver_tags"] = tags
+            try:
+                write_json(path, data)
+            except OSError as e:
+                mb_error("Не удалось сохранить", str(e))
+                return
+            if remove:
+                tag.set("")
+            status.set(tr("Тег удалён." if remove else "Тег сохранён."))
+
+        pilots.configure(postcommand=refresh)
+        pilots.bind("<<ComboboxSelected>>", select)
+        r = self.nr(box)
+        ttk.Button(box, text=tr("Сохранить тег"), command=save).grid(row=r, column=1, sticky="w", pady=4)
+        ttk.Button(box, text=tr("Удалить тег"), command=lambda: save(True)).grid(row=r, column=2, sticky="w", padx=(6, 0), pady=4)
+        ttk.Label(box, textvariable=status, style="Dim.TLabel", wraplength=390).grid(
+            row=self.nr(box), column=0, columnspan=3, sticky="w")
+        refresh()
+
     def toggles(self, box, items, vars_, ncols=2):
         """Сетка переключателей внутри карточки."""
         ncols = min(ncols, 2)
@@ -4392,6 +4497,7 @@ class ProfilePanel(ttk.Frame):
             g = self.card("Бегущая строка", L)
             self.spin(g, None, "Ширина, пикселей", "ticker_w", 400, 3000)
             self.spin(g, None, "Скорость, пикселей в секунду", "ticker_speed", 20, 300)
+            self.driver_tags_card(L)
             self.toggles(self.card("Колонки таблицы", R), [(k, n) for k, n, _ in STAND_COLS if (k != "irat" or self.game == "iracing") and not (self.game == "iracing" and k in ("fuel", "ve"))], self.cols, ncols=3)
             self.toggles(self.card("Шапка таблицы", R), [("st_session", "Название сессии"), ("st_timer", "Таймер: круг / осталось"),
                                                          ("st_clock", "Локальное время")], self.v, ncols=1)

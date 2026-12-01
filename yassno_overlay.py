@@ -38,7 +38,7 @@ Standings Overlay (v5) — таблица результатов поверх Le
     Ctrl+Shift+Y  — вид шин (подробная / компактная / износ)
 Нужен режим игры «Окно без рамки» (Borderless) или «В окне».
 """
-APP_VERSION = "3.11.46"
+APP_VERSION = "3.11.47"
 import argparse
 import bisect
 import collections
@@ -187,6 +187,37 @@ def order_cars(cars, timed):
         return sorted(cars, key=lambda c: (c["best"] <= 0, c["best"] if c["best"] > 0 else 0.0,
                                            c["place"] or 999, c["key"]))
     return sorted(cars, key=lambda c: (c["place"] <= 0, c["place"], -c["laps"], c["key"]))
+
+
+def taggable_drivers(cars):
+    """Сопоставляем пилота по аккаунту или, если игра его не передала, по имени без дублей."""
+    entries = {}
+    duplicates = set()
+    for car in cars:
+        name = " ".join(car["driver"].split())
+        if not name or car["cls"] == "PACE":
+            continue
+        account = car.get("driver_id", "")
+        key = "id:" + account if account.isdecimal() and int(account) > 0 else "name:" + name.casefold()
+        if key in entries:
+            duplicates.add(key)
+        else:
+            entries[key] = (car, name)
+    for key in duplicates:
+        del entries[key]
+    return entries
+
+
+def standings_tags(frame, cfg):
+    saved = cfg.get("driver_tags")
+    if not frame or not isinstance(saved, dict) or not saved:
+        return {}
+    result = {}
+    for key, (car, _) in taggable_drivers(frame["cars"]).items():
+        entry = saved.get(key)
+        if isinstance(entry, dict) and isinstance(entry.get("tag"), str):
+            result[car["key"]] = entry["tag"][:12].strip()
+    return result
 
 
 INCIDENT_YELLOW = "#ffca3a"
@@ -7099,8 +7130,12 @@ class Overlay:
     def write_state(self):
         """Сообщаем лаунчеру, включён ли режим перемещения (файл рядом с профилем). 3.1: и где стоят окна, и живые числа."""
         try:
-            self._state_conn = bool(state["ok"])
+            with lock:
+                self._state_conn, frame = bool(state["ok"]), state["frame"]
+            drivers = taggable_drivers(frame["cars"]) if frame and self._state_conn else {}
             data = {"locked": bool(self.locked), "pid": os.getpid(), "ts": time.time(), "connected": self._state_conn,
+                    "drivers": [{"id": key, "name": name, "number": car["number"]}
+                                for key, (car, name) in drivers.items()],
                     "sig": getattr(self, "screen_sig", ""), "b": list(getattr(self, "screen_b", ()) or ()),
                     "wins": self.win_rects(), "live": self.live_snapshot(), "mons": [list(r) for r in monitor_rects(self.root)]}
             tmp = os.path.splitext(CFG_PATH)[0] + ".state.tmp"
@@ -7841,6 +7876,7 @@ class Overlay:
             return
 
         cars = frame["cars"] if frame else []
+        tags = standings_tags(frame, self.cfg)
         incidents = frame.get("yellow_incidents", {}) if frame and ok else {}
         timed = bool(frame and frame["kind"] in TIMED_KINDS)
         ordered = order_cars(cars, timed)
@@ -8005,12 +8041,16 @@ class Overlay:
                 elif key == "name":
                     pi = pit_log.info(car["key"]) if (show_pit and frame.get("kind") == "RACE") else None
                     nm = car["driver"].upper()
+                    tag = tags.get(car["key"], "")
+                    name_font = self.bold if is_me else self.font
+                    radio = car.get("radio") and self.cfg.get("st_radio", True)
+                    room = self.w_of["name"]
                     if pi:
                         t1, t2 = pit_chip_text(pi[0], pi[1])
                         cl, cr, fl, fr = PIT_CHIP[bool(pi[2])]
                         w1, w2 = self.chipf.measure(t1) + 10, self.chipf.measure(t2) + 12
                         pw_ = w1 + w2
-                        room = max(40, self.w_of["name"] - pw_ - 4)
+                        room = max(40, room - pw_ - 4)
                         while len(nm) > 4 and (self.bold if is_me else self.font).measure(nm) > room:
                             nm = nm[:-1]
                         rx2 = self.x_of["name"] + self.w_of["name"]
@@ -8021,9 +8061,26 @@ class Overlay:
                         c.create_rectangle(x0_ + w1 - 5, cy - hh_, x0_ + w1, cy + hh_ + 1, fill=cl, outline="")
                         c.create_text(x0_ + w1 // 2, cy, text=t1, font=self.chipf, fill=fl)
                         c.create_text(x0_ + w1 + w2 // 2, cy, text=t2, font=self.chipf, fill=fr)
-                    self.text("name", cy, nm[:22], FG, self.bold if is_me else self.font)
-                    if car.get("radio") and self.cfg.get("st_radio", True):
-                        rx = self.x_of["name"] + (self.bold if is_me else self.font).measure(nm[:22]) + 9
+                    nm = nm[:22]
+                    if tag:
+                        reserve = 25 if radio else 0
+                        max_tag = max(0, room - name_font.measure("AA…") - reserve - 18)
+                        while tag and self.chipf.measure(tag) > max_tag:
+                            tag = tag[:-1]
+                        if tag:
+                            tw = self.chipf.measure(tag) + 10
+                            limit = room - reserve - tw - 8
+                            if name_font.measure(nm) > limit:
+                                while nm and name_font.measure(nm + "…") > limit:
+                                    nm = nm[:-1]
+                                nm += "…"
+                            tx = self.x_of["name"] + name_font.measure(nm) + 6
+                            hh = self.chipf.metrics("linespace") // 2 + 1
+                            self.rrect(tx, cy - hh, tx + tw, cy + hh, 4, outline=ACCENT)
+                            c.create_text(tx + tw / 2, cy, text=tag, fill=ACCENT, font=self.chipf)
+                    self.text("name", cy, nm, FG, name_font)
+                    if radio:
+                        rx = self.x_of["name"] + name_font.measure(nm) + 9 + (tw + 6 if tag else 0)
                         draw_radio_icon(c, rx, cy, ACCENT)
                 elif key == "irat":
                     draw_irat(c, car, self.x_of["irat"] + self.w_of["irat"], cy, self.small, rh,
@@ -8093,6 +8150,7 @@ class Overlay:
             c.config(height=H)
             self._h = H
         cars = frame["cars"] if frame else []
+        tags = standings_tags(frame, self.cfg)
         incidents = frame.get("yellow_incidents", {}) if frame and ok else {}
         timed = bool(frame and frame["kind"] in TIMED_KINDS)
         ordered = order_cars(cars, timed)
@@ -8119,6 +8177,9 @@ class Overlay:
                    ("t", fnt.measure("#" + (car["number"] or "-")) + 10, DIM, ("#" + (car["number"] or "-"), fnt)),
                    ("t", fb.measure(car["driver"].upper()[:14]) + 12, FG, (car["driver"].upper()[:14], fb if car["player"] else fnt)),
                    ("t", fnt.measure(ahead_txt) + 4, ACCENT if car["player"] else DIM, (ahead_txt, fnt))]
+            tag = tags.get(car["key"])
+            if tag:
+                seg.insert(-1, ("tag", self.chipf.measure(tag) + 14, ACCENT, (tag, self.chipf)))
             items.append((car, seg, sum(w for _, w, *_ in seg) + int(self.cw * 4)))
         if items:
             total = sum(w for _, _, w in items)
@@ -8139,6 +8200,9 @@ class Overlay:
                                 if kind == "yellow_pos":
                                     self.rrect(xx, 5, xx + w - 2, H - 6, 4, fill=INCIDENT_YELLOW)
                                     c.create_text(xx + (w - 2) / 2, cy, text=payload[0], fill=col, font=payload[1])
+                                elif kind == "tag":
+                                    self.rrect(xx, 5, xx + w - 4, H - 6, 4, outline=col)
+                                    c.create_text(xx + (w - 4) / 2, cy, text=payload[0], fill=col, font=payload[1])
                                 else:
                                     c.create_text(xx, cy, text=payload[0], fill=col, anchor="w", font=payload[1])
                             xx += w

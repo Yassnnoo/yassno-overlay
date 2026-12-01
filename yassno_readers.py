@@ -514,7 +514,7 @@ def parse_ir_session(text):
             idx = int(head.strip())
         except ValueError:
             continue
-        drivers[idx] = {"name": _yget(rest, "UserName"), "number": _yget(rest, "CarNumber"),
+        drivers[idx] = {"name": _yget(rest, "UserName"), "driver_id": _yget(rest, "UserID"), "number": _yget(rest, "CarNumber"),
                         "cls": _yget(rest, "CarClassShortName"), "clsid": _yget(rest, "CarClassID"),
                         "car": _yget(rest, "CarScreenName"), "short": _yget(rest, "CarScreenNameShort"),
                         "irating": int(_yfloat(rest, "IRating", 0.0)), "lic": _yget(rest, "LicString"),
@@ -750,7 +750,8 @@ class IracingReader:
                 self._fin[idx] = fin
             else:
                 fin = self._fin.get(idx, 5 if c["gone"] else 0)                           # выбыл (пропал из мира)
-            car = {"key": idx, "driver": d["name"].upper(), "vehicle": f"{d['car']} #{d['number']}", "model": d["short"] or d["car"],
+            car = {"key": idx, "driver": d["name"].upper(), "driver_id": d.get("driver_id", ""),
+                   "vehicle": f"{d['car']} #{d['number']}", "model": d["short"] or d["car"],
                    "number": d["number"], "cls": (d["cls"] or "CLASS").upper()[:18], "laps": c["laps"], "finish": fin,
                    "irating": d.get("irating", 0), "lic": d.get("lic", ""), "lic_col": d.get("lic_col", ""),
                    "best": b, "last": ls, "last_s1": cs["s1"], "last_s2": cs["s2"], "tyre_wear": None, "wheels": None,
@@ -1135,7 +1136,8 @@ def _parse_vehicle(buf, b, tel, raw_class=False):
         if incident_speed is None:
             incident_speed = math.hypot(*struct.unpack_from("<3d", buf, b + 288))
     return {
-        "key": car_id, "driver": driver, "vehicle": vehicle, "model": info.get("model", ""),
+        "key": car_id, "driver": driver, "driver_id": "" if raw_class else str(struct.unpack_from("<Q", buf, b + 536)[0]),
+        "vehicle": vehicle, "model": info.get("model", ""),
         "number": number_from(vehicle, driver, _text(buf[b + 544:b + 576])), "cls": cls,
         "laps": max(struct.unpack_from("<h", buf, b + 100)[0], 0), "finish": buf[b + 103],
         "best": best if 0.0 < best < 3600.0 else 0.0, "last": last if 0.0 < last < 3600.0 else 0.0,
