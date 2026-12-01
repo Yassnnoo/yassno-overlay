@@ -83,7 +83,7 @@ def _preload_pil():
 
 threading.Thread(target=_preload_pil, daemon=True).start()
 
-APP_VERSION = "3.11.44"
+APP_VERSION = "3.11.45"
 HERE = os.path.dirname(os.path.abspath(__file__))
 OVERLAY = os.path.join(HERE, "yassno_overlay.py")
 PROFILES = os.path.join(HERE, "profiles")
@@ -220,7 +220,8 @@ MODES = {"stand_mode": [("table", "Таблица"), ("compact", "Компакт
          "win_style": [("classic", "Классика: красная метка"), ("square", "Строгий: прямые углы"),
                        ("soft", "Мягкий: сильно скруглённые"), ("minimal", "Минимализм: без цветной метки"),
                        ("accent", "Акцент: метка и рамка цвета акцента")],
-         "map_style": [("classic", "Минимализм: тёмная лента"), ("black", "Чёрная, как в RaceLab")],
+         "map_style": [("classic", "Минимализм: тёмная лента"), ("black", "Чёрная, как в RaceLab"),
+                       ("white", "Белая трасса")],
          "speedo_view": [("arc", "Дуга оборотов и скорость"), ("dial", "Круглый циферблат со стрелкой"),
                          ("tacho", "Тахометр со стрелкой"), ("led", "Лента светодиодов и передача"),
                          ("digital", "Цифровой: скорость и полоски"), ("minimal", "Минимальный: передача, скорость")],
@@ -1467,6 +1468,7 @@ EN.update({
     "Остаток шин": "Tyres left", "Износ за круг": "Wear per lap",
     "лаунчер": "launcher", "оверлей": "overlay",
     "Режим прозрачности": "Opacity mode", "Только фон": "Background only", "Вся панель": "Entire panel",
+    "Белая трасса": "White track",
     "В режиме «Только фон» у закреплённых панелей текст и значки остаются чёткими. При перемещении меняется непрозрачность всей панели.":
         "Background only keeps text and icons fully opaque when panels are locked. While moving panels, opacity applies to the entire panel.",
     "Раскладки окон": "Window layouts", "Одна для всех": "One for everything",
@@ -6557,23 +6559,24 @@ class ProfilePanel(ttk.Frame):
             for i in range(60):
                 a = 2 * math.pi * i / 60
                 pts += list(tf(ccx + 50 * math.cos(a) + 14 * math.cos(2 * a + .7), ccy + 38 * math.sin(a) + 12 * math.sin(2 * a)))
-        blk = self.mode_val("map_style") == "black"
+        style = self.mode_val("map_style")
+        blk, white = style == "black", style == "white"
         sec_on = bool(self.v["map_sectors"].get())
         nums = bool(self.v["map_nums"].get())
         cols = ("#ffd400", "#3da9ff", "#ff5ad1")
         if self.v["map_bg"].get():                                            # подложка только внутри нарисованной карты
             c.create_polygon(*pts, fill=self.pv_plate_col(), outline="", smooth=True)
         tw = max(6.0, min(w, h) * 0.055)                                       # лента трассы, как в оверлее
-        ew = 3 if not blk else 5
+        ew = 4 if white else 5 if blk else 3
         closed = pts + pts[:2]
         kw = dict(smooth=True, capstyle="round", joinstyle="round")
-        if sec_on and not blk:
+        if sec_on and not (blk or white):
             for j, (i0, i1) in enumerate(((0, 20), (20, 40), (40, 60))):
                 seg = pts[i0 * 2:i1 * 2 + 2] if j < 2 else pts[i0 * 2:] + pts[:2]
                 c.create_line(*seg, fill=cols[j], width=tw + ew, **kw)
         else:
-            c.create_line(*closed, fill="#f2f4f8", width=tw + ew, **kw)
-        c.create_line(*closed, fill="#050607" if blk else "#1b1d22", width=tw, **kw)
+            c.create_line(*closed, fill="#1b1d22" if white else "#f2f4f8", width=tw + ew, **kw)
+        c.create_line(*closed, fill="#ffffff" if white else "#050607" if blk else "#1b1d22", width=tw, **kw)
 
         def tang(idx):
             ax_, ay_ = pts[((idx - 1) % 60) * 2], pts[((idx - 1) % 60) * 2 + 1]
@@ -6591,7 +6594,7 @@ class ProfilePanel(ttk.Frame):
         ux_, uy_ = tang(0)
         for off in (-1.8, 1.8):
             qx, qy = px + ux_ * off, py + uy_ * off
-            c.create_line(qx + uy_ * half, qy - ux_ * half, qx - uy_ * half, qy + ux_ * half, fill="#ffffff", width=1.5)
+            c.create_line(qx + uy_ * half, qy - ux_ * half, qx - uy_ * half, qy + ux_ * half, fill="#05070a" if white else "#ffffff", width=1.5)
 
         def outward(idx, dist):                                # точка снаружи от трассы в вершине idx
             px, py = pts[idx * 2], pts[idx * 2 + 1]
@@ -6615,18 +6618,23 @@ class ProfilePanel(ttk.Frame):
     def d_map_linear(self, x, y, w, h):
         c, th = self.canvas, self.th
         cols = ("#ffd400", "#3da9ff", "#ff5ad1")
+        style = self.mode_val("map_style")
+        white = style == "white"
+        sectors = self.v["map_sectors"].get()
         x0, x1, by = x + 12, x + w - 12, y + 22
-        c.create_rectangle(x0 - 1, by - 1, x1 + 1, by + 6, fill="#f2f4f8", outline="")
+        c.create_rectangle(x0 - 1, by - 1, x1 + 1, by + 6, fill="#1b1d22" if white else "#f2f4f8", outline="")
         for j, (a, b) in enumerate(((0, .31), (.31, .67), (.67, 1))):
-            if self.v["map_sectors"].get():
-                c.create_rectangle(x0 + (x1 - x0) * a, by, x0 + (x1 - x0) * b, by + 5, fill=cols[j], outline="")
+            col = "#ffffff" if white else cols[j] if sectors else "#1b1d22"
+            c.create_rectangle(x0 + (x1 - x0) * a, by, x0 + (x1 - x0) * b, by + 5, fill=col, outline="")
+            if sectors:
                 c.create_text(x0 + (x1 - x0) * (a + b) / 2, by - 8, text=f"S{j + 1}", fill=cols[j], font=self.f_t)
-            else:
-                c.create_rectangle(x0 + (x1 - x0) * a, by, x0 + (x1 - x0) * b, by + 5, fill="#1b1d22", outline="")
+                if white and j:
+                    xx = x0 + (x1 - x0) * a
+                    c.create_line(xx, by - 2, xx, by + 7, fill=cols[j], width=2)
         for xx in (x0, x1):
-            c.create_rectangle(xx - 1, by - 4, xx + 1, by + 9, fill="#ffffff", outline="")
+            c.create_rectangle(xx - 1, by - 4, xx + 1, by + 9, fill="#05070a" if white else "#ffffff", outline="")
         nums = bool(self.v["map_nums"].get())
-        blk = self.mode_val("map_style") == "black"
+        blk = style == "black"
         r, rp = self.pv_sizes(nums)
         for ln, items in enumerate((((.40, 1, "#ff4d4d"), (.43, 2, "#ff4d4d")), ((.55, 5, "#3a8dff"), (.30, 6, "#3a8dff")),
                                     ((.50, 4, "#2fd27e"), (.80, 7, "#2fd27e")))):
@@ -6644,12 +6652,14 @@ class ProfilePanel(ttk.Frame):
         r = min(w, h) / 2 - 8
         c.create_oval(cx - r, cy - r, cx + r, cy + r, fill=self.pv_plate_col() if self.v["map_bg"].get() else "", outline="#2a3140", width=1)
         pts = [cx - 4, cy + r - 4, cx - 2, cy + r * .5, cx, cy, cx + r * .2, cy - r * .35, cx + r * .55, cy - r * .55, cx + r * .8, cy - r * .5]
-        blk = self.mode_val("map_style") == "black"
+        style = self.mode_val("map_style")
+        blk, white = style == "black", style == "white"
         tw = max(6.0, min(w, h) * 0.055)
         kw = dict(smooth=True, capstyle="round", joinstyle="round")
         sec_on = bool(self.v["map_sectors"].get())
-        c.create_line(*pts, fill="#f2f4f8" if (blk or not sec_on) else "#ffd400", width=tw + (5 if blk else 3), **kw)
-        c.create_line(*pts, fill="#050607" if blk else "#1b1d22", width=tw, **kw)
+        edge = "#1b1d22" if white else "#f2f4f8" if (blk or not sec_on) else "#ffd400"
+        c.create_line(*pts, fill=edge, width=tw + (4 if white else 5 if blk else 3), **kw)
+        c.create_line(*pts, fill="#ffffff" if white else "#050607" if blk else "#1b1d22", width=tw, **kw)
         if sec_on:
             half = tw / 2 + 3.5
             px, py = cx + r * .2, cy - r * .35

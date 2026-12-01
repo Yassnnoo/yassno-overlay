@@ -1,6 +1,6 @@
 {
- "version": "3.11.44",
- "notes": "Один режим прозрачности вместо трёх переключателей: только фон или вся панель",
+ "version": "3.11.45",
+ "notes": "Белая трасса в настройках карты для Le Mans Ultimate, rFactor 2 и iRacing",
  "files": [
   "README.txt",
   "diagnose.cmd",

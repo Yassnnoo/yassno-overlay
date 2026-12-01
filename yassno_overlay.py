@@ -38,7 +38,7 @@ Standings Overlay (v5) — таблица результатов поверх Le
     Ctrl+Shift+Y  — вид шин (подробная / компактная / износ)
 Нужен режим игры «Окно без рамки» (Borderless) или «В окне».
 """
-APP_VERSION = "3.11.44"
+APP_VERSION = "3.11.45"
 import argparse
 import bisect
 import collections
@@ -2783,6 +2783,9 @@ class MapWindow(RelativeWindow):
     def black(self):
         return self.main.cfg.get("map_style", "classic") == "black"
 
+    def white(self):
+        return self.main.cfg.get("map_style") == "white"
+
     def car_col(self, car):
         if self.black():
             return "#ffffff"
@@ -2836,7 +2839,7 @@ class MapWindow(RelativeWindow):
 
     # ---------- неизменный слой ----------
     def draw_track(self, c, sp, closed, sec, ok=None):
-        """Лента: тёмное полотно с тонкой светлой кромкой; при включённых секторах кромка окрашена по секторам."""
+        """Лента трассы с контрастной кромкой."""
         n = len(sp)
         ok = ok or (lambda i: True)
         tw, black = self.tw, self.black()
@@ -2868,14 +2871,15 @@ class MapWindow(RelativeWindow):
         full = runs(0, hi_all)
         if not full:
             return
-        edge_w = 3 if not black else 5
-        if closed and sec and self.main.cfg.get("map_sectors", True) and not black:
+        white = self.white()
+        edge_w = 4 if white else 5 if black else 3
+        if closed and sec and self.main.cfg.get("map_sectors", True) and not (white or black):
             cuts = [0, int(sec[0] * n), int(sec[1] * n), hi_all]
             for j in range(3):
                 draw(runs(cuts[j], cuts[j + 1]), SEC_COL[j], tw + edge_w)
         else:
-            draw(full, "#f2f4f8", tw + edge_w)
-        draw(full, "#050607" if black else "#1b1d22", tw)
+            draw(full, "#1b1d22" if white else "#f2f4f8", tw + edge_w)
+        draw(full, "#ffffff" if white else "#050607" if black else "#1b1d22", tw)
 
     def draw_marks(self, c, sp, sec, visible=None):
         """Старт/финиш двойной белой чертой, границы секторов — цветной чертой с подписью S2/S3."""
@@ -2902,7 +2906,8 @@ class MapWindow(RelativeWindow):
             for off in (-2.5, 2.5):                                   # двойная линия старта/финиша
                 px, py = x0 + ux * off, y0 + uy * off
                 c.create_line(px + uy * half, py - ux * half, px - uy * half, py + ux * half, fill="#05070a", width=4)
-                c.create_line(px + uy * half, py - ux * half, px - uy * half, py + ux * half, fill="#ffffff", width=2)
+                if not self.white():
+                    c.create_line(px + uy * half, py - ux * half, px - uy * half, py + ux * half, fill="#ffffff", width=2)
 
     def draw_turns(self, c, sp, loop, gx0, gy0, side):
         """Номера поворотов: аккуратная цифра снаружи от вершины поворота."""
@@ -3085,6 +3090,8 @@ class MapWindow(RelativeWindow):
                     self.draw_marks(rec, sp, sec)
                     if m.cfg.get("map_turns", True):
                         self.draw_turns(rec, sp, loop, 0, 0, side)
+                elif self.white():
+                    self.draw_track(track, sp, False, None)
                 else:
                     step = max(1, len(sp) // 700)
                     pts_ = [v for p in sp[::step] for v in p]
@@ -3202,16 +3209,21 @@ class MapWindow(RelativeWindow):
         by = int(self.rh * 0.7)
         bh = max(6, int(self.rh * 0.3))
         cuts = [0.0] + (list(sec) if sec and m.cfg.get("map_sectors", True) else []) + [1.0]
-        c.create_rectangle(x0 - 1, by - 1, x1 + 1, by + bh + 1, fill="#f2f4f8", outline="")
+        white = self.white()
+        c.create_rectangle(x0 - 1, by - 1, x1 + 1, by + bh + 1, fill="#1b1d22" if white else "#f2f4f8", outline="")
         for j in range(len(cuts) - 1):
-            col = SEC_COL[j] if len(cuts) == 4 else "#1b1d22"
+            col = "#ffffff" if white else SEC_COL[j] if len(cuts) == 4 else "#1b1d22"
             c.create_rectangle(x0 + (x1 - x0) * cuts[j], by, x0 + (x1 - x0) * cuts[j + 1], by + bh, fill=col, outline="")
             if len(cuts) == 4 and not yellow_caption:
                 self.halo_text(c, x0 + (x1 - x0) * (cuts[j] + cuts[j + 1]) / 2, by - int(self.rh * 0.38), f"S{j + 1}", SEC_COL[j], self.f_lab)
+        if white and len(cuts) == 4:
+            for cut, color in zip(cuts[1:-1], SEC_COL[1:]):
+                x = x0 + (x1 - x0) * cut
+                c.create_line(x, by - 2, x, by + bh + 2, fill=color, width=2)
         if yellow_caption:
             self.halo_text(c, W / 2, by - int(self.rh * 0.38), yellow_caption, INCIDENT_YELLOW, self.f_lab)
         for xx in (x0, x1):
-            c.create_rectangle(xx - 2, by - 5, xx + 2, by + bh + 5, fill="#ffffff", outline="#05070a")
+            c.create_rectangle(xx - 2, by - 5, xx + 2, by + bh + 5, fill="#05070a" if white else "#ffffff", outline="#05070a")
         for lo, hi, color in zones:
             c.create_line(x0 + (x1 - x0) * lo, by + bh / 2, x0 + (x1 - x0) * hi, by + bh / 2,
                           fill="#382b13", width=bh + 6, capstyle="round")
