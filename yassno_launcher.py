@@ -84,7 +84,7 @@ def _preload_pil():
 
 threading.Thread(target=_preload_pil, daemon=True).start()
 
-APP_VERSION = "3.11.49"
+APP_VERSION = "3.11.50"
 HERE = os.path.dirname(os.path.abspath(__file__))
 OVERLAY = os.path.join(HERE, "yassno_overlay.py")
 PROFILES = os.path.join(HERE, "profiles")
@@ -10636,8 +10636,8 @@ def _catmull(pts, n=14):
     return out
 
 
-def hero_image(master, w, h, acc, panel, border, outer, r=18):
-    """Фон карточки игры на «Главной» (Pillow): скругление, свечение цвета игры справа, контур трассы. Нет Pillow — None."""
+def hero_image(master, w, h, acc, panel, border, outer, r=18, *, show_track=True, border_width=1):
+    """Скруглённый фон карточки на «Главной» со свечением цвета игры."""
     try:
         from PIL import Image, ImageDraw, ImageTk
     except Exception:                                    # noqa: BLE001
@@ -10661,13 +10661,13 @@ def hero_image(master, w, h, acc, panel, border, outer, r=18):
         ImageDraw.Draw(mask).rounded_rectangle((0, 0, W - 1, H - 1), radius=r * S, fill=255)
         img.paste(g, (0, 0), mask)
         d = ImageDraw.Draw(img)
-        d.rounded_rectangle((0, 0, W - 1, H - 1), radius=r * S, outline=border, width=S)
+        d.rounded_rectangle((0, 0, W - 1, H - 1), radius=r * S, outline=border, width=border_width * S)
         # трасса — справа, по высоте карточки
         th = h * 0.78
         sc = th / 316.0
         sc = min(sc, w * 0.42 / 560)
         ox, oy = w - 560 * sc - w * 0.04, (h - 316 * sc) / 2
-        if ox > w * 0.42:
+        if show_track and ox > w * 0.42:
             pts = [((ox + x * sc) * S, (oy + y * sc) * S) for x, y in _catmull(TRACK_SHAPE)]
             pts.append(pts[0])
             d.line(pts, fill=acc, width=int(10 * sc * S) or 2, joint="curve")
@@ -10691,6 +10691,7 @@ class GameCard(tk.Canvas):
         super().__init__(parent, height=self.H, bg=UI_BG, highlightthickness=0, borderwidth=0, cursor="hand2")
         self.game, self.name, self.command = game, name, command
         self.sub, self.selected, self.hot, self.ok = "", False, False, True
+        self._gradient_key = self._gradient = None
         self.f1 = tkfont.Font(family="Segoe UI Semibold", size=11)
         self.f2 = tkfont.Font(family="Segoe UI", size=9)
         self._no_tint = True
@@ -10719,7 +10720,16 @@ class GameCard(tk.Canvas):
             r, x0, y0, x1, y1 = 12, 1, 1, w - 2, H - 2
             pts = [x0 + r, y0, x1 - r, y0, x1, y0, x1, y0 + r, x1, y1 - r, x1, y1, x1 - r, y1, x0 + r, y1,
                    x0, y1, x0, y1 - r, x0, y0 + r, x0, y0]
-            self.create_polygon(pts, smooth=True, fill=fill, outline=edge, width=2 if self.selected else 1)
+            if self.selected:
+                key = (w, H, acc, UI_PANEL, UI_BG)
+                if key != self._gradient_key:
+                    self._gradient_key = key
+                    self._gradient = hero_image(self, w - 2, H - 2, acc, UI_PANEL, edge, UI_BG,
+                                                r=r, show_track=False, border_width=2)
+            if self.selected and self._gradient is not None:
+                self.create_image(1, 1, image=self._gradient, anchor="nw")
+            else:
+                self.create_polygon(pts, smooth=True, fill=fill, outline=edge, width=2 if self.selected else 1)
             self.create_text(16, 24, text=tr(self.name), anchor="w", font=self.f1, fill=UI_FG)
             self.create_text(16, 46, text=self.sub, anchor="w", font=self.f2, fill=UI_DIM if self.ok else mix(UI_DIM, UI_BG, 0.3))
             dot = acc if self.selected else (UI_GREEN if self.sub == tr("Запущена") else UI_OFF)
