@@ -84,7 +84,7 @@ def _preload_pil():
 
 threading.Thread(target=_preload_pil, daemon=True).start()
 
-APP_VERSION = "3.11.51"
+APP_VERSION = "3.11.52"
 HERE = os.path.dirname(os.path.abspath(__file__))
 OVERLAY = os.path.join(HERE, "yassno_overlay.py")
 PROFILES = os.path.join(HERE, "profiles")
@@ -543,7 +543,7 @@ DEFAULTS.update({"map_ir_svg": True, "weather_view": "cards", "map_style": "clas
                  **{"hg_" + k: True for k, _ in ELEMENTS if k not in ("standings", "shiftlight")}})
 DEFAULTS.update({"tyres": False, "pitplan": False, "gaps": False, "engine": False, "engine_view": "table", "delta_sec_bar": True,
                  "sesstime": False, "clock": False, "speedo": False, "laplog": False, "micro": False, "bestlap": False, "bestlap_hold": 6, "bestlap_class": False, "bestlap_plate": False, "micro_n": 20, "laplog_count": 5, "laplog_best": True, "laplog_delta": True, "laplog_temp": True,
-                 "laplog_ref": "prev", "laplog_newest": True, "speedo_view": "arc", "speedo_max": 340, "clock_seconds": True, "st_session": True, "st_timer": True, "st_clock": True, "st_poscol": True, "st_battle": True, "st_pitinfo": True, "st_radio": True,
+                 "laplog_ref": "prev", "laplog_newest": True, "laplog_record": True, "speedo_view": "arc", "speedo_max": 340, "clock_seconds": True, "st_session": True, "st_timer": True, "st_clock": True, "st_poscol": True, "st_battle": True, "st_pitinfo": True, "st_radio": True,
                  "win_style": "classic", "theme_mode": "dark", "opacity_mode": "background", "op_all": 0.94, "lmu_menu_hide": True})        # эти панели по умолчанию выключены
 POS_KEYS = ["x", "y", "rel_x", "rel_y", "ped_x", "ped_y", "map_x", "map_y", "radar_x", "radar_y",
             "wx_x", "wx_y", "lights_x", "lights_y", "lim_x", "lim_y", "fuel_x", "fuel_y",
@@ -1519,6 +1519,7 @@ EN.update({
     "лаунчер": "launcher", "оверлей": "overlay",
     "Режим прозрачности": "Opacity mode", "Только фон": "Background only", "Вся панель": "Entire panel",
     "Белая трасса": "White track",
+    "Рекорд машины на этой трассе": "Car record on this track",
     "Теги пилотов": "Driver tags", "Тег": "Tag",
     "Друг": "Friend", "Соперник": "Rival",
     "Опасный": "Dangerous", "Читер": "Cheater", "Сессия": "Session",
@@ -4681,6 +4682,7 @@ class ProfilePanel(ttk.Frame):
                 self.tg(f, None, "Показывать дельту", self.v["laplog_delta"])
                 self.tg(f, None, "Показывать температуру трассы", self.v["laplog_temp"])
                 self.tg(f, None, "Показывать строку «Лучший круг»", self.v["laplog_best"])
+                self.tg(f, None, "Рекорд машины на этой трассе", self.v["laplog_record"])
                 self.tg(f, None, "Новые круги сверху", self.v["laplog_newest"])
             if key == "bestlap":
                 self.spin(f, None, "Показывать, секунд", "bestlap_hold", 2, 15)
@@ -7196,10 +7198,11 @@ class ProfilePanel(ttk.Frame):
 
     def laplog_size(self, cp=False):
         n = max(1, min(12, int(self.num("laplog_count", 5))))
+        footer = 18 if self.v["laplog_record"].get() else 0
         if cp:                                                  # общий предпросмотр: три строки крупным планом, без температуры
-            return (int(28 + (15 + (9.5 if self.v["laplog_delta"].get() else 0)) * 13), int(66 + min(n, 3) * 34 + (34 if self.v["laplog_best"].get() else 8)))
+            return (int(28 + (15 + (9.5 if self.v["laplog_delta"].get() else 0)) * 13), int(66 + min(n, 3) * 34 + (34 if self.v["laplog_best"].get() else 8) + footer))
         cols = 5.5 + 9.5 + (9.5 if self.v["laplog_delta"].get() else 0) + (8.5 if self.v["laplog_temp"].get() else 0)
-        return (int(28 + cols * 7.2), int(52 + n * 21 + (28 if self.v["laplog_best"].get() else 6)))
+        return (int(28 + cols * 7.2), int(52 + n * 21 + (28 if self.v["laplog_best"].get() else 6) + footer))
 
     def d_laplog(self, x, y, w, h):
         c, th = self.canvas, self.th
@@ -7237,11 +7240,17 @@ class ProfilePanel(ttk.Frame):
                 c.create_text(xs["d"][1] - 6, mid, text="—" if d is None else f"{d:+.3f}", fill=th["dim"] if d is None else "#2ee26d" if d < 0 else "#ff5a4f", anchor="e", font=self.f_b)
             if show_t:
                 c.create_text(xs["tmp"][1] - 6, mid, text="23.4 °C", fill=th["text"], anchor="e", font=self.f_t)
-        if show_b:
+        show_record = self.v["laplog_record"].get()
+        if show_b or show_record:
             yb = ytop + n * rh_ + 4
             c.create_line(x + 14, yb, x + w - 14, yb, fill=th["border"])
+        if show_b:
             c.create_text(x + 14, yb + 12, text="ЛУЧШИЙ  (круг 11)", fill="#c77dff", anchor="w", font=self.f_t)
             c.create_text(x + w - 14, yb + 12, text=f"{int(base // 60)}:{base - 60 * int(base // 60):06.3f}", fill="#c77dff", anchor="e", font=self.f_b)
+        if show_record:
+            yy = yb + (30 if show_b else 12)
+            c.create_text(x + 14, yy, text="РЕКОРД", fill=th["accent"], anchor="w", font=self.f_t)
+            c.create_text(x + w - 14, yy, text="2:15.820", fill=th["accent"], anchor="e", font=self.f_b)
 
     def d_sesstime(self, x, y, w, h):
         c, th = self.canvas, self.th

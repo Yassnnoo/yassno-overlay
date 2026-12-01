@@ -38,7 +38,7 @@ Standings Overlay (v5) — таблица результатов поверх Le
     Ctrl+Shift+Y  — вид шин (подробная / компактная / износ)
 Нужен режим игры «Окно без рамки» (Borderless) или «В окне».
 """
-APP_VERSION = "3.11.51"
+APP_VERSION = "3.11.52"
 import argparse
 import bisect
 import collections
@@ -125,6 +125,7 @@ def poller(stop, hz, source=None, game="auto"):
     last_seq, last_err, was_ok = None, "", False
     rf2_yellows = Rf2YellowLocations()
     pit_exit = PitExitProgress(os.path.join(MAP_DIR, "pit", "exits.json"))
+    lap_records = LapRecordBook(os.path.join(HERE, "lap-records.json"), STATS_DIR)
     while not stop.is_set():
         wait = interval
         try:
@@ -132,6 +133,7 @@ def poller(stop, hz, source=None, game="auto"):
             seq = (frame.get("game"), frame.get("_seq", state["ver"]))
             if seq != last_seq:
                 frame["pit_exit_progress"] = pit_exit.update(frame)
+                frame["lap_record"] = lap_records.update(frame)
             now = time.time()
             if not was_ok:
                 print("Подключено к", GAME_NAMES.get(frame.get("game"), "Le Mans Ultimate"), ":",
@@ -159,6 +161,7 @@ def poller(stop, hz, source=None, game="auto"):
                 else:
                     frame["yellow_incidents"] = state["frame"]["yellow_incidents"]
                     frame["pit_exit_progress"] = state["frame"]["pit_exit_progress"]
+                    frame["lap_record"] = state["frame"]["lap_record"]
                     if frame.get("game") == "rf2":
                         frame["yellow_locations"] = state["frame"]["yellow_locations"]
                 state.update(frame=frame, frame_ts=now, ok=True, err="")
@@ -955,6 +958,108 @@ fuel_calc = FuelCalc()
 
 
 STATS_DIR = os.path.join(HERE, "stats")
+
+
+class LapRecordBook:
+    """Лучшее время по игре, конфигурации трассы и модели машины."""
+
+    def __init__(self, path, stats_dir):
+        self.path, self.stats_dir = path, stats_dir
+        self.records = None
+        self.archive = None
+        self.dirty = False
+        self.retry_save = 0.0
+
+    @staticmethod
+    def key(game, track, length, model, vehicle, cls):
+        def norm(value):
+            return " ".join(value.split()).casefold() if isinstance(value, str) else ""
+        track, model, vehicle = norm(track), norm(model), norm(vehicle)
+        if game not in GAME_NAMES or not track or track == "demo track" or not (model or vehicle):
+            return None
+        layout = round(length / 10) if isinstance(length, (int, float)) and 0 < length < 100_000 else 0
+        # LMU/iRacing отдают модель отдельно от номера и ливреи. В rF2 имя машины нередко единственный идентификатор.
+        return json.dumps([game, track, layout, model or vehicle, "" if model else norm(cls)], ensure_ascii=False)
+
+    @staticmethod
+    def valid(value):
+        return type(value) in (float, int) and 0 < value < 3600
+
+    def archive_records(self):
+        best = {}
+        try:
+            files = os.listdir(self.stats_dir)
+        except OSError:
+            files = []
+        for name in files:
+            if not name.lower().endswith(".json"):
+                continue
+            try:
+                with open(os.path.join(self.stats_dir, name), encoding="utf-8") as f:
+                    session = json.load(f)
+            except (OSError, ValueError):
+                continue
+            if not isinstance(session, dict):
+                continue
+            key = self.key(session.get("game"), session.get("track"), session.get("track_len"),
+                           session.get("model"), session.get("car"), session.get("cls"))
+            if not key:
+                continue
+            results, laps = session.get("results"), session.get("laps")
+            official = [row["best"] for row in results if isinstance(row, dict) and row.get("player")
+                        and self.valid(row.get("best"))] if isinstance(results, list) else []
+            times = official or ([row["time"] for row in laps if isinstance(row, dict) and not row.get("pit")
+                                  and row.get("valid") is not False and self.valid(row.get("time")) and row["time"] > 20]
+                                 if isinstance(laps, list) else [])
+            if times:
+                best[key] = min(best.get(key, 3600), min(times))
+        return best
+
+    def load_archive(self):
+        self.archive = self.archive_records()
+
+    def update(self, frame):
+        me = next((car for car in frame["cars"] if car["player"]), None)
+        if not me:
+            return None
+        key = self.key(frame.get("game"), frame.get("track"), frame.get("track_len"),
+                       me.get("model"), me.get("vehicle"), me.get("cls"))
+        if not key:
+            return None
+        if self.records is None:
+            try:
+                with open(self.path, encoding="utf-8") as f:
+                    saved = json.load(f)
+                self.records = {k: v for k, v in saved.items() if self.valid(v)} if isinstance(saved, dict) else {}
+            except (OSError, ValueError):
+                self.records = {}
+            threading.Thread(target=self.load_archive, daemon=True).start()
+        changed = False
+        if self.archive is not None:
+            for identity, value in self.archive.items():
+                if value < self.records.get(identity, 3600):
+                    self.records[identity] = value
+                    changed = True
+            self.archive = None
+        best = me.get("best")
+        if self.valid(best) and best < self.records.get(key, 3600):
+            self.records[key] = best
+            changed = True
+        self.dirty |= changed
+        if self.dirty and time.monotonic() >= self.retry_save:
+            self.dirty = not self.save()
+            self.retry_save = time.monotonic() + 10 if self.dirty else 0
+        return self.records.get(key)
+
+    def save(self):
+        try:
+            tmp = self.path + ".tmp"
+            with open(tmp, "w", encoding="utf-8") as f:
+                json.dump(self.records, f, ensure_ascii=False)
+            os.replace(tmp, self.path)
+        except OSError:
+            return False
+        return True
 STATS_DEMO = False                                      # в демо статистику не пишем (включается только для проверки)
 
 
@@ -5754,19 +5859,20 @@ class LapLogWindow(SimpleWindow):
         except (TypeError, ValueError):
             n = 5
         return (n, bool(cf.get("laplog_best", True)), bool(cf.get("laplog_delta", True)), bool(cf.get("laplog_temp", True)),
-                "best" if cf.get("laplog_ref") == "best" else "prev", bool(cf.get("laplog_newest", True)))
+                "best" if cf.get("laplog_ref") == "best" else "prev", bool(cf.get("laplog_newest", True)),
+                bool(cf.get("laplog_record", True)))
 
     def view(self):
         return "|".join(map(str, self.opts()))
 
     def cols(self):
-        _, _, sd, st, _, _ = self.opts()
+        _, _, sd, st, _, _, _ = self.opts()
         return [c for c in self.COLS if (c[0] != "d" or sd) and (c[0] != "tmp" or st)]
 
     def dims(self, view):
         n, sb = self.opts()[:2]
         w = (2 * 14 + self.u() * sum(c[2] for c in self.cols())) / self.cw
-        return w, 1.9 + 1.5 + n * 1.5 + (1.9 if sb else 0.3)
+        return w, 1.9 + 1.5 + n * 1.5 + (1.9 if sb else 0.3) + (1.05 if self.opts()[-1] else 0)
 
     @staticmethod
     def fmt(t):
@@ -5783,12 +5889,14 @@ class LapLogWindow(SimpleWindow):
 
     def draw(self, frame):
         m, rh, W, cw = self.main, self.rh, self.width, self.cw
-        n, show_best, show_d, show_t, ref, newest = self.opts()
+        n, show_best, show_d, show_t, ref, newest, show_record = self.opts()
         rows = lap_log.rows(n, ref)
         best = lap_log.best()
+        record = frame.get("lap_record") if frame else None
         c, cy = _card(self, "ЖУРНАЛ КРУГОВ", "")
         if not rows and not m.locked:
             rows, best = self.sample(n)
+            record = 135.820 if record is None else record
         cols = self.cols()
         u = self.u()
         xs, x = {}, 14
@@ -5821,12 +5929,17 @@ class LapLogWindow(SimpleWindow):
                 c.create_text(xs["d"] + int(u * 9.5) - 8, yy, text=txt, fill=col, anchor="e", font=m.bold)
             if show_t:
                 c.create_text(xs["tmp"] + int(u * 8.5) - 8, yy, text=f"{r['temp']:.1f} °C" if r["temp"] is not None else "—", fill=DIM if r["temp"] is None else FG, anchor="e", font=m.font)
-        if show_best:
+        if show_best or show_record:
             yb = y0 + n * step + int(rh * 0.3)
             c.create_line(14, yb - int(rh * 0.15), W - 14, yb - int(rh * 0.15), fill=BORDER)
             yy = yb + int(rh * 0.8)
+        if show_best:
             c.create_text(14, yy, text="ЛУЧШИЙ" + (f"  (круг {best[1]})" if best[1] else ""), fill=PURPLE, anchor="w", font=m.small)
             c.create_text(W - 14, yy, text=self.fmt(bt) if bt else "—", fill=PURPLE, anchor="e", font=m.bold)
+        if show_record:
+            yy += int(rh * 1.05) if show_best else 0
+            c.create_text(14, yy, text="РЕКОРД", fill=ACCENT, anchor="w", font=m.small)
+            c.create_text(W - 14, yy, text=self.fmt(record), fill=ACCENT if record else DIM, anchor="e", font=m.bold)
 
 
 class AlertsWindow(SimpleWindow):
