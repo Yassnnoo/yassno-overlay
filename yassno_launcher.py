@@ -84,7 +84,7 @@ def _preload_pil():
 
 threading.Thread(target=_preload_pil, daemon=True).start()
 
-APP_VERSION = "3.11.52"
+APP_VERSION = "3.11.53"
 HERE = os.path.dirname(os.path.abspath(__file__))
 OVERLAY = os.path.join(HERE, "yassno_overlay.py")
 PROFILES = os.path.join(HERE, "profiles")
@@ -5586,7 +5586,7 @@ class ProfilePanel(ttk.Frame):
                "radar": self.d_radar, "weather": self.d_weather, "lights": self.d_lights, "limiter": self.d_limiter,
                "fuel": self.d_fuel, "delta": self.d_delta, "micro": self.d_micro, "bestlap": self.d_bestlap, "alerts": self.d_alerts, "tyres": self.d_tyres,
                "pitplan": self.d_pitplan, "gaps": self.d_gaps, "engine": self.d_engine, "sesstime": self.d_sesstime,
-               "clock": self.d_clock, "speedo": self.d_speedo, "laplog": self.d_laplog}
+               "clock": self.d_clock, "speedo": self.d_speedo, "laplog": self.d_laplog_compact}
         names = {e: t for _, t, e in self.pages() if e}
         out = []
         for e in self.ELEM_POS:
@@ -6236,7 +6236,7 @@ class ProfilePanel(ttk.Frame):
                "gaps": (270, 130), "engine": {"compact": (360, 34), "gauges": (170, 200)}.get(self.mode_val("engine_view"), (230, 200)),
                "alerts": (240, 120), "sesstime": (190, 52), "clock": (170, 52), "speedo": self.speedo_size(), "laplog": self.laplog_size(True)}
         fns = {"tyres": self.d_tyres, "pitplan": self.d_pitplan, "gaps": self.d_gaps, "engine": self.d_engine, "alerts": self.d_alerts,
-               "sesstime": self.d_sesstime, "clock": self.d_clock, "speedo": self.d_speedo, "laplog": self.d_laplog}
+               "sesstime": self.d_sesstime, "clock": self.d_clock, "speedo": self.d_speedo, "laplog": self.d_laplog_compact}
         rows = [(("tyres", "pitplan", "gaps", "engine"), 0.656), (("alerts", "sesstime", "clock", "speedo", "laplog"), 0.52)]
         for keys, k in rows:
             x = 10
@@ -7198,18 +7198,44 @@ class ProfilePanel(ttk.Frame):
 
     def laplog_size(self, cp=False):
         n = max(1, min(12, int(self.num("laplog_count", 5))))
-        footer = 18 if self.v["laplog_record"].get() else 0
+        show_record = self.v["laplog_record"].get()
+        show_best = self.v["laplog_best"].get()
+        footer = 18 if show_record else 0
         if cp:                                                  # общий предпросмотр: три строки крупным планом, без температуры
-            return (int(28 + (15 + (9.5 if self.v["laplog_delta"].get() else 0)) * 13), int(66 + min(n, 3) * 34 + (34 if self.v["laplog_best"].get() else 8) + footer))
+            return (int(28 + (15 + (9.5 if self.v["laplog_delta"].get() else 0)) * 13), 66 + min(n, 3) * 34 + (34 if show_best else 8) + footer)
         cols = 5.5 + 9.5 + (9.5 if self.v["laplog_delta"].get() else 0) + (8.5 if self.v["laplog_temp"].get() else 0)
-        return (int(28 + cols * 7.2), int(52 + n * 21 + (28 if self.v["laplog_best"].get() else 6) + footer))
+        return (int(28 + cols * 7.2), 52 + n * 21 + (28 if show_best else 10 if show_record else 6) + footer)
 
-    def d_laplog(self, x, y, w, h):
+    def d_laplog_compact(self, x, y, w, h):
+        self.d_laplog(x, y, w, h, cp=True)
+
+    def d_laplog(self, x, y, w, h, cp=False):
         c, th = self.canvas, self.th
         self.panel(x, y, w, h)
         self.mark(c, x + 6, y + 8, x + 9, y + 24)
-        c.create_text(x + 16, y + (14 if self.__dict__.get("_pk", 1.0) and (getattr(self, "_pk", None) or 1.0) < 0.9 else 16), text="ЖУРНАЛ КРУГОВ", fill=th["text"], anchor="w", font=self.f_b)
-        cp = (getattr(self, "_pk", None) or 1.0) < 0.9
+        scale = self._pk
+        fitted = {}
+
+        def draw_text(px, py, value, fill, font, width, height, anchor="w"):
+            # Canvas.scale moves the anchor, while fonts are already in screen pixels.
+            width, height = width * scale - 4, height * scale - 2
+            key = (value, str(font), width, height)
+            if key not in fitted:
+                actual = font.actual()
+                size = actual["size"]
+                if font.measure(value) > width or font.metrics("linespace") > height:
+                    size = max(1, round(float(c.winfo_fpixels(f"{size}p")))) if size > 0 else -size
+                    probe = font.copy()
+                    while size > 1:
+                        size -= 1
+                        probe.configure(size=-size)
+                        if probe.measure(value) <= width and probe.metrics("linespace") <= height:
+                            break
+                    size = -size
+                fitted[key] = (actual["family"], size, actual["weight"])
+            c.create_text(px, py, text=value, fill=fill, anchor=anchor, font=fitted[key])
+
+        draw_text(x + 16, y + 16, "ЖУРНАЛ КРУГОВ", th["text"], self.f_b, w - 24, 24)
         n = max(1, min(12 if not cp else 3, int(self.num("laplog_count", 5))))
         show_d, show_t, show_b = self.v["laplog_delta"].get(), self.v["laplog_temp"].get() and not cp, self.v["laplog_best"].get()
         cols = [("n", "КРУГ", 5.5), ("t", "ВРЕМЯ", 9.5)] + ([("d", "ДЕЛЬТА", 9.5)] if show_d else []) + ([("tmp", "ТРАССА", 8.5)] if show_t else [])
@@ -7217,7 +7243,7 @@ class ProfilePanel(ttk.Frame):
         xs, cx = {}, x + 14
         for k, title, cw_ in cols:
             xs[k] = (cx, cx + cw_ * u)
-            c.create_text(cx + 4 if k == "n" else cx + cw_ * u - 6, y + (48 if cp else 42), text=title, fill=th["accent"], anchor="w" if k == "n" else "e", font=self.f_t)
+            draw_text(cx + 4 if k == "n" else cx + cw_ * u - 6, y + (48 if cp else 42), title, th["accent"], self.f_t, cw_ * u - 10, 20, "w" if k == "n" else "e")
             cx += cw_ * u
         rows = [(20 - n + i, 136.9 + (0.2, 0.55, -0.15, 0.3, 0.45, -0.1, 0.25, 0.6, 0.05, 0.35, 0.4, 0.15)[i % 12]) for i in range(n)]
         base = 136.75
@@ -7234,23 +7260,31 @@ class ProfilePanel(ttk.Frame):
             ref = (min(r[1] for r in rows[:idx]) if idx else None) if by_ref else (rows[idx - 1][1] if idx else None)
             d = None if ref is None else t - ref
             mid = yy + rh_ / 2
-            c.create_text(xs["n"][0] + 4, mid, text=str(lap), fill=th["text"], anchor="w", font=self.f_b)
-            c.create_text(xs["t"][1] - 6, mid, text=f"{int(t // 60)}:{t - 60 * int(t // 60):06.3f}", fill="#c77dff" if t <= base else th["text"], anchor="e", font=self.f_b)
-            if show_d:
-                c.create_text(xs["d"][1] - 6, mid, text="—" if d is None else f"{d:+.3f}", fill=th["dim"] if d is None else "#2ee26d" if d < 0 else "#ff5a4f", anchor="e", font=self.f_b)
-            if show_t:
-                c.create_text(xs["tmp"][1] - 6, mid, text="23.4 °C", fill=th["text"], anchor="e", font=self.f_t)
+            for key, value, color, font in (
+                ("n", str(lap), th["text"], self.f_b),
+                ("t", f"{int(t // 60)}:{t % 60:06.3f}", "#c77dff" if t <= base else th["text"], self.f_b),
+                ("d", "—" if d is None else f"{d:+.3f}", th["dim"] if d is None else "#2ee26d" if d < 0 else "#ff5a4f", self.f_b),
+                ("tmp", "23.4 °C", th["text"], self.f_t),
+            ):
+                if key in xs:
+                    left, right = xs[key]
+                    draw_text(left + 4 if key == "n" else right - 6, mid, value, color, font,
+                              right - left - 10, rh_, "w" if key == "n" else "e")
         show_record = self.v["laplog_record"].get()
         if show_b or show_record:
             yb = ytop + n * rh_ + 4
             c.create_line(x + 14, yb, x + w - 14, yb, fill=th["border"])
-        if show_b:
-            c.create_text(x + 14, yb + 12, text="ЛУЧШИЙ  (круг 11)", fill="#c77dff", anchor="w", font=self.f_t)
-            c.create_text(x + w - 14, yb + 12, text=f"{int(base // 60)}:{base - 60 * int(base // 60):06.3f}", fill="#c77dff", anchor="e", font=self.f_b)
-        if show_record:
-            yy = yb + (30 if show_b else 12)
-            c.create_text(x + 14, yy, text="РЕКОРД", fill=th["accent"], anchor="w", font=self.f_t)
-            c.create_text(x + w - 14, yy, text="2:15.820", fill=th["accent"], anchor="e", font=self.f_b)
+            time_width = (w - 36) * 0.48
+            label_width = w - 36 - time_width
+            summaries = []
+            if show_b:
+                summaries.append(("ЛУЧШИЙ  (круг 11)", f"{int(base // 60)}:{base % 60:06.3f}", "#c77dff"))
+            if show_record:
+                summaries.append(("РЕКОРД", "2:15.820", th["accent"]))
+            for i, (label, value, color) in enumerate(summaries):
+                yy = yb + 12 + i * 18
+                draw_text(x + 14, yy, label, color, self.f_t, label_width, 18)
+                draw_text(x + w - 14, yy, value, color, self.f_b, time_width, 18, "e")
 
     def d_sesstime(self, x, y, w, h):
         c, th = self.canvas, self.th
