@@ -1,6 +1,6 @@
 {
- "version": "3.11.45",
- "notes": "Белая трасса в настройках карты для Le Mans Ultimate, rFactor 2 и iRacing",
+ "version": "3.11.46",
+ "notes": "Исправлено наложение сглаженных краёв карты на игру",
  "files": [
   "README.txt",
   "diagnose.cmd",

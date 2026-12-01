@@ -38,7 +38,7 @@ Standings Overlay (v5) — таблица результатов поверх Le
     Ctrl+Shift+Y  — вид шин (подробная / компактная / износ)
 Нужен режим игры «Окно без рамки» (Borderless) или «В окне».
 """
-APP_VERSION = "3.11.45"
+APP_VERSION = "3.11.46"
 import argparse
 import bisect
 import collections
@@ -2661,6 +2661,14 @@ class _Rec:
             getattr(c, n)(*a, **k)
 
 
+def map_keyed_image(image, keyed):
+    """На окне с цветовым ключом полупрозрачные пиксели смешиваются с KEY.
+    Убираем этот ореол по силуэту, сохраняя сглаживание цветов внутри карты."""
+    if keyed:
+        image.putalpha(image.getchannel("A").point([0] * 128 + [255] * 128))
+    return image
+
+
 class TrackRaster:
     """Рисует ленту в повышенном разрешении. На холсте это одна картинка."""
 
@@ -2679,9 +2687,10 @@ class TrackRaster:
         for x, y in (pts[0], pts[-1]):
             self.draw.ellipse((x - r, y - r, x + r, y + r), fill=fill)
 
-    def photo(self, canvas, previous=None, fast=False):
+    def photo(self, canvas, previous=None, fast=False, keyed=False):
         small = self.image.reduce(self.scale) if fast else self.image.resize(
             (self.side, self.side), Image.Resampling.LANCZOS)
+        map_keyed_image(small, keyed)
         if previous is not None and previous.width() == self.side:
             previous.paste(small)
             return previous
@@ -2970,7 +2979,8 @@ class MapWindow(RelativeWindow):
                 d.ellipse((mid - r, mid - r, mid + r, mid + r), outline=outer, width=s)
             r = radius * s
             d.ellipse((mid - r, mid - r, mid + r, mid + r), fill=fill, outline=ring, width=width * s)
-            self._dots[key] = ImageTk.PhotoImage(image.resize((size, size), Image.Resampling.LANCZOS), master=canvas)
+            small = map_keyed_image(image.resize((size, size), Image.Resampling.LANCZOS), self.rounded)
+            self._dots[key] = ImageTk.PhotoImage(small, master=canvas)
         return self._dots[key]
 
     def draw_cars(self, c, items, gx0, gy0, side, clip=None):
@@ -3086,7 +3096,7 @@ class MapWindow(RelativeWindow):
                             rec.create_polygon(*[v for q in poly for v in q], fill=BG, outline="")
                     self.draw_track(track, sp, True, sec)
                     if track is not rec:
-                        rec.create_image(0, 0, image=track.photo(c), anchor="nw")
+                        rec.create_image(0, 0, image=track.photo(c, keyed=self.rounded), anchor="nw")
                     self.draw_marks(rec, sp, sec)
                     if m.cfg.get("map_turns", True):
                         self.draw_turns(rec, sp, loop, 0, 0, side)
@@ -3172,7 +3182,7 @@ class MapWindow(RelativeWindow):
         if is_loop:
             self.draw_yellow_zones(track, sp, zones, vis)
         if track is not c:
-            self._local_track = track.photo(c, self._local_track, fast=True)
+            self._local_track = track.photo(c, self._local_track, fast=True, keyed=self.rounded)
             c.create_image(0, 0, image=self._local_track, anchor="nw")
         if is_loop:
             # Для направления отметки нужна следующая точка, даже если она сразу за краем обзора.
