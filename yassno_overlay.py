@@ -38,7 +38,7 @@ Standings Overlay (v5) — таблица результатов поверх Le
     Ctrl+Shift+Y  — вид шин (подробная / компактная / износ)
 Нужен режим игры «Окно без рамки» (Borderless) или «В окне».
 """
-APP_VERSION = "3.11.53"
+APP_VERSION = "3.11.54"
 import argparse
 import bisect
 import collections
@@ -56,6 +56,7 @@ import time
 import tkinter as tk
 import tkinter.font as tkfont
 from yassno_driver_tags import driver_identity, tag_badge, tag_kind
+from yassno_native_map import NativeMap
 try:
     from PIL import Image, ImageChops, ImageDraw, ImageTk
     HAS_PIL = True
@@ -2988,17 +2989,84 @@ class MapWindow(RelativeWindow):
                     frame, ok = state["frame"], state["ok"]
                 if frame is not None or int(t0 * 4) != getattr(self, "_idle_sig", None):
                     self._idle_sig = int(t0 * 4)
-                    self.draw(frame, show_yellows=ok)
-                    if self._fresh:
-                        self._fresh = False
-                        self.stretch_items()
-                    move_decor(self.canvas, m.locked, self.R, lambda: m.close_window(self.ON))
+                    if not self.draw_native(frame, ok):
+                        self.draw(frame, show_yellows=ok)
+                        if self._fresh:
+                            self._fresh = False
+                            self.stretch_items()
+                        move_decor(self.canvas, m.locked, self.R, lambda: m.close_window(self.ON))
+            else:
+                self.release_native()
         except Exception as e:
             if not getattr(self, "_err", False):
                 self._err = True
                 print("Карта: ошибка отрисовки:", repr(e))
         self._next_frame, delay = next_frame_delay(getattr(self, "_next_frame", None), t0, time.perf_counter())
         self.top.after(delay, self._frame_loop)
+
+    def release_native(self):
+        native = getattr(self, "_native", None)
+        if native is not None:
+            native.hide()
+        if getattr(self, "_native_active", False):
+            self._native_active = False
+            m = self.main._m
+            m.apply_op(self.top, self.canvas, m.hid(self.ON) or not m.cfg.get(self.ON, True),
+                       m.op(self.ON, m.cfg["alpha"]))
+
+    def draw_native(self, frame, ok):
+        m = self.main._m
+        wanted = m.cfg.get("map_renderer") == "rust"
+        if not wanted:
+            self._native_failed = False
+            native = getattr(self, "_native", None)
+            if native is not None:
+                self.release_native()
+                native.close()
+                self._native = None
+        if (not wanted or not m.locked or self._mode != "full" or not ok or m.hid(self.ON)
+                or self.side > 1800 or getattr(self, "_native_failed", False)
+                or stretch_get(m.cfg, self.ON) != (1.0, 1.0)):
+            self.release_native()
+            return False
+        snapshot = mapper.snapshot()
+        if not snapshot[0]:
+            self.release_native()
+            return False
+        now = time.monotonic()
+        native = getattr(self, "_native", None)
+        try:
+            if native is None:
+                if os.name != "nt":
+                    raise OSError("требуется Windows")
+                self._native = native = NativeMap(os.path.join(HERE, "yassno-map-rust.exe"))
+            if native.hidden:
+                self._native_since = now
+            if not native.alive() or now - max(self._native_since, native.last_frame) > 3:
+                raise OSError("нет кадров от Rust")
+            rec = _Rec()
+            self.draw(frame, show_yellows=ok, native=rec, snapshot=snapshot)
+            op = m.op(self.ON, m.cfg["alpha"])
+            mode = m.cfg.get("opacity_mode", "background" if m.cfg.get("op_bg_only", True) else "window")
+            full_alpha = 255 if mode == "background" else round(op * 255)
+            bg_alpha = round(min(1.0, op / .94) * 255) if mode == "background" else 255
+            native.submit((self.top.winfo_rootx(), self.top.winfo_rooty()), self.side, full_alpha, self._static, rec, BG, bg_alpha)
+            if not native.ready:
+                return False
+            if not getattr(self, "_native_active", False) or self.top.attributes("-alpha") != 0:
+                self.canvas.back_want = False
+                self.canvas.back_vis(False)
+                self.top.attributes("-alpha", 0.0)
+                self._native_active = True
+            return True
+        except (OSError, ValueError, RuntimeError, tk.TclError) as e:
+            print(f"Карта Rust недоступна, возвращаю обычную карту: {e}")
+            self.release_native()
+            if native is not None:
+                native.close()
+            self._native = None
+            self._native_failed = True
+            return False
 
     # ---------- мелочи ----------
     def font_for(self, r, k=1.12):
@@ -3271,14 +3339,17 @@ class MapWindow(RelativeWindow):
                 r = self.car_r(car["player"]) + 5
                 c.create_oval(x - r, y - r, x + r, y + r, outline=INCIDENT_YELLOW, width=3)
 
-    def draw(self, frame, show_yellows=True):
+    def draw(self, frame, show_yellows=True, native=None, snapshot=None):
         m, c, W, H = self.main, self.canvas, self.width, self.height
-        c.delete("all")
-        if not self.rounded:
+        if native is not None:
+            c = native
+        else:
+            c.delete("all")
+        if not self.rounded and native is None:
             c.create_rectangle(0, 0, W, H, fill=BG, outline="")
         RUNTIME["ir_svg"] = bool(m.cfg.get("map_ir_svg", True))
-        loop, partial, status, laps, track_name, sec = mapper.snapshot()
-        self._map_aa = self.map_antialias()
+        loop, partial, status, laps, track_name, sec = snapshot or mapper.snapshot()
+        self._map_aa = native is None and self.map_antialias()
         rot, mirror = int(m.cfg.get("map_rot", 0)) % 4, bool(m.cfg.get("map_mirror", False))
         mode = self._mode
         raw = [x for x in (frame["cars"] if frame else []) if not x["garage"] and x["pos"] != (0.0, 0.0)
@@ -3313,7 +3384,7 @@ class MapWindow(RelativeWindow):
                 rec = _Rec()
                 track = TrackRaster(side) if loop and self._map_aa else rec
                 if loop:
-                    if m.cfg.get("map_bg", True) and self.rounded:              # подложка — только внутри готовой карты; прозрачность задаёт «Непрозрачность» окна
+                    if m.cfg.get("map_bg", True) and (self.rounded or native is not None):
                         poly, last = [], None
                         for q in sp:
                             if last is None or abs(q[0] - last[0]) + abs(q[1] - last[1]) >= 2.0:
@@ -3335,7 +3406,8 @@ class MapWindow(RelativeWindow):
                     track.create_line(*pts_, fill="#f2f4f8", width=self.tw + 3, capstyle="round", joinstyle="round")
                     track.create_line(*pts_, fill="#1b1d22", width=self.tw, capstyle="round", joinstyle="round")
                 self._static, self._static_key = rec, skey
-            self._static.play(c)
+            if native is None:
+                self._static.play(c)
             cp = self._to_screen(self.transform([x["pos"] for x in cars], rot, mirror)) if cars else []
             items = [(car, sx, sy) for car, (sx, sy) in zip(cars, cp)]
             if loop:
@@ -7883,6 +7955,9 @@ class Overlay:
 
     def close(self):
         self.save()
+        native = getattr(self.map, "_native", None)
+        if native is not None:
+            native.close()
         try:
             recorder.flush()
             os.remove(os.path.splitext(CFG_PATH)[0] + ".state")

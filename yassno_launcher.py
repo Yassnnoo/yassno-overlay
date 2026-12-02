@@ -84,7 +84,7 @@ def _preload_pil():
 
 threading.Thread(target=_preload_pil, daemon=True).start()
 
-APP_VERSION = "3.11.53"
+APP_VERSION = "3.11.54"
 HERE = os.path.dirname(os.path.abspath(__file__))
 OVERLAY = os.path.join(HERE, "yassno_overlay.py")
 PROFILES = os.path.join(HERE, "profiles")
@@ -203,6 +203,7 @@ PAGE_NOTES = {
 }
 MODES = {"stand_mode": [("table", "Таблица"), ("compact", "Компактная: топ-3 и соседи"), ("ticker", "Бегущая строка")],
          "map_mode": [("full", "Полная карта"), ("linear", "Линейная: круг полосой"), ("local", "Местная: вокруг машины")],
+         "map_renderer": [("python", "Обычная (Python)"), ("rust", "Экспериментальная (Rust)")],
          "delta_ref": [("best", "К лучшему кругу"), ("last", "К прошлому кругу")],
          "layout_mode": [("off", "Одна для всех"), ("session", "По сессии: практика, квалификация, гонка"),
                          ("class", "По классу машины")],
@@ -230,7 +231,7 @@ MODES = {"stand_mode": [("table", "Таблица"), ("compact", "Компакт
          "tyres_view": [("table", "Подробная"), ("compact", "Компактная: шины рисунком"),
                        ("wear", "Износ: остаток и за круг")]}
 MAP_RADII = [200, 300, 500, 800, 1200]
-UPDATE_FILES = ("yassno_overlay.py", "yassno_launcher.py", "yassno_svgmap.py", "yassno_readers.py", "yassno_driver_tags.py", "yassno_ets2.py", "yassno_ets2_save.py", "yassno_ets2_stats.py", "yassno_route.py", "ets2_roads.txt", "ets2_cities.txt", "README.txt")
+UPDATE_FILES = ("yassno_overlay.py", "yassno_launcher.py", "yassno_svgmap.py", "yassno_readers.py", "yassno_driver_tags.py", "yassno_native_map.py", "yassno-map-rust.exe", "yassno_ets2.py", "yassno_ets2_save.py", "yassno_ets2_stats.py", "yassno_route.py", "ets2_roads.txt", "ets2_cities.txt", "README.txt")
 BACKUP_DIR = os.path.join(HERE, "backup")
 UPDATE_REPO, UPDATE_BRANCH = "Yassnnoo/yassno-overlay", "main"        # откуда лаунчер сам берёт обновления
 UPDATE_EXT = (".py", ".txt", ".png", ".cmd")
@@ -537,7 +538,7 @@ DEFAULTS = {**{k: True for k, _ in ELEMENTS}, "font": 13, "family": "", "rows": 
             "radar_arcs": True, "radar_fade": True, "lights_hold": 4,
             "map_nums": True, "map_pit": True, "map_turns": True, "map_sectors": True, "fuel_ve": True,
             "app_racelab": False, "app_simhub": False, "app_crewchief": False, "app_tradingpaints": False, "stats": True,
-            "stand_mode": "table", "ticker_w": 1000, "ticker_speed": 70, "map_mode": "full", "map_radius": 500,
+            "stand_mode": "table", "ticker_w": 1000, "ticker_speed": 70, "map_mode": "full", "map_renderer": "python", "map_radius": 500,
             "map_headup": True, "delta_ref": "best", "delta_range": 1.0, "delta_view": "full", "delta_theme": "full", "delta_show_session": True, "delta_show_mine": True, "delta_show_pred": True, "tyres_view": "table", "layout_mode": "off", "wheel_style": "round"}
 DEFAULTS.update({"map_ir_svg": True, "weather_view": "cards", "map_style": "classic", "map_one_color": False, "map_bg": True,
                  **{"hg_" + k: True for k, _ in ELEMENTS if k not in ("standings", "shiftlight")}})
@@ -1519,6 +1520,9 @@ EN.update({
     "лаунчер": "launcher", "оверлей": "overlay",
     "Режим прозрачности": "Opacity mode", "Только фон": "Background only", "Вся панель": "Entire panel",
     "Белая трасса": "White track",
+    "Отрисовка карты": "Map renderer", "Обычная (Python)": "Standard (Python)", "Экспериментальная (Rust)": "Experimental (Rust)",
+    "Rust используется в закреплённой полной карте, когда схема трассы готова.":
+        "Rust is used for the locked full map once the track layout is ready.",
     "Рекорд машины на этой трассе": "Car record on this track",
     "Теги пилотов": "Driver tags", "Тег": "Tag",
     "Друг": "Friend", "Соперник": "Rival",
@@ -2128,6 +2132,7 @@ class Tip:
 
 
 TIPS = {
+    "Отрисовка карты": "Rust используется в закреплённой полной карте, когда схема трассы готова.",
     "Шрифт": "Шрифт всех панелей оверлея. «(авто)» — Bahnschrift или Segoe UI.",
     "Размер шрифта": "Базовый размер текста. Остальные размеры панелей считаются от него.",
     "Скрывать оверлей, когда машина в гараже": "Оверлей пропадает в гараже и в меню и возвращается на трассе.",
@@ -4597,6 +4602,7 @@ class ProfilePanel(ttk.Frame):
         elif key == "trackmap":
             f = main_card()
             self.mcombo(f, "Вид карты", "map_mode", width=26)
+            self.mcombo(f, "Отрисовка карты", "map_renderer")
             self.slider(f, None, "Размер карты", self.v["map_scale"], 0.5, 3.0, mult)
             self.spin(f, None, "Размер машин соперников", "map_dot", 4, 20)
             self.spin(f, None, "Размер вашей машины", "map_pdot", 6, 30)

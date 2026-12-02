@@ -1,6 +1,6 @@
 {
- "version": "3.11.53",
- "notes": "Исправлено наложение текста в предпросмотре журнала кругов",
+ "version": "3.11.54",
+ "notes": "Экспериментальная отрисовка полной карты на Rust с переключением в лаунчере",
  "files": [
   "README.txt",
   "diagnose.cmd",
@@ -59,11 +59,13 @@
   "run-launcher-debug.cmd",
   "run-launcher.cmd",
   "run.cmd",
+  "yassno-map-rust.exe",
   "yassno_driver_tags.py",
   "yassno_ets2.py",
   "yassno_ets2_save.py",
   "yassno_ets2_stats.py",
   "yassno_launcher.py",
+  "yassno_native_map.py",
   "yassno_overlay.py",
   "yassno_readers.py",
   "yassno_rf2_cars.py",
