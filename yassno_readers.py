@@ -1137,7 +1137,7 @@ def _parse_vehicle(buf, b, tel, raw_class=False):
     lap_dist, lateral, edge = struct.unpack_from("<3d", buf, b + 104)
     off_track = 0.5 < abs(edge) < 100 and abs(edge) + 2.5 <= abs(lateral) < 200
     incident_speed = None
-    if off_track and 0 <= lap_dist < 1e6:
+    if (off_track or raw_class) and 0 <= lap_dist < 1e6:
         incident_speed = info.get("speed")
         if incident_speed is None:
             incident_speed = math.hypot(*struct.unpack_from("<3d", buf, b + 288))

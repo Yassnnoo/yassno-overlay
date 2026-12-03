@@ -1,6 +1,6 @@
 {
- "version": "3.11.55",
- "notes": "Добавлено 29 сетапов Road Atlanta для Ferrari 296, Lamborghini Huracán и Mercedes-AMG LMGT3",
+ "version": "3.11.56",
+ "notes": "Белая трасса чуть тоньше, машина игрока зелёная. Улучшена подсветка локальных жёлтых зон rFactor 2, обновлён предпросмотр карты.",
  "files": [
   "README.txt",
   "diagnose.cmd",

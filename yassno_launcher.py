@@ -84,7 +84,7 @@ def _preload_pil():
 
 threading.Thread(target=_preload_pil, daemon=True).start()
 
-APP_VERSION = "3.11.55"
+APP_VERSION = "3.11.56"
 HERE = os.path.dirname(os.path.abspath(__file__))
 OVERLAY = os.path.join(HERE, "yassno_overlay.py")
 PROFILES = os.path.join(HERE, "profiles")
@@ -6671,15 +6671,14 @@ class ProfilePanel(ttk.Frame):
                 c.create_rectangle(bx, y + h - 5 - (y + h - 7 - top) * lvl, bx + 6, y + h - 5, fill=col, outline="")
 
     def pv_car(self, px, py, r, col, pl, nums, player=False, blk=False):
-        """Круг машины как в оверлее: цветной круг с номером; своя машина — белая с жёлтым кольцом.
-        Чёрный стиль карты: своя машина зелёная, соперники жёлтые, цифры чёрные и крупнее."""
-        c, th = self.canvas, self.th
+        """Цветная метка с номером. Своя машина отмечена зелёным и внешним кольцом."""
+        c = self.canvas
         font = self.f_t
         if blk:
             font = self.pv_num_font()
         if player:
-            c.create_oval(px - r - 2.5, py - r - 2.5, px + r + 2.5, py + r + 2.5, outline="#22c55e" if blk else th["accent"], width=1)
-            c.create_oval(px - r, py - r, px + r, py + r, fill="#22c55e" if blk else "#ffffff", outline="#15803d" if blk else th["accent"], width=2)
+            c.create_oval(px - r - 2.5, py - r - 2.5, px + r + 2.5, py + r + 2.5, outline="#22c55e", width=1)
+            c.create_oval(px - r, py - r, px + r, py + r, fill="#22c55e", outline="#15803d", width=2)
             tc = "#000000"
         else:
             if blk:
@@ -6752,7 +6751,9 @@ class ProfilePanel(ttk.Frame):
         if self.v["map_bg"].get():                                            # подложка только внутри нарисованной карты
             c.create_polygon(*pts, fill=self.pv_plate_col(), outline="", smooth=True)
         tw = max(6.0, min(w, h) * 0.055)                                       # лента трассы, как в оверлее
-        ew = 4 if white else 5 if blk else 3
+        if white:
+            tw *= .85
+        ew = 5 if blk else 3
         closed = pts + pts[:2]
         kw = dict(smooth=True, capstyle="round", joinstyle="round")
         if sec_on and not (blk or white):
@@ -6762,6 +6763,7 @@ class ProfilePanel(ttk.Frame):
         else:
             c.create_line(*closed, fill="#1b1d22" if white else "#f2f4f8", width=tw + ew, **kw)
         c.create_line(*closed, fill="#ffffff" if white else "#050607" if blk else "#1b1d22", width=tw, **kw)
+        self.pv_yellow_zone(pts[100:108], tw, smooth=True)
 
         def tang(idx):
             ax_, ay_ = pts[((idx - 1) % 60) * 2], pts[((idx - 1) % 60) * 2 + 1]
@@ -6800,22 +6802,30 @@ class ProfilePanel(ttk.Frame):
         if self.v["map_wind"].get():
             self.pv_wind(x, y, w)
 
+    def pv_yellow_zone(self, points, width, smooth=False):
+        for color, extra in (("#382b13", 6), ("#ffca3a", 3)):
+            self.canvas.create_line(*points, fill=color, width=width + extra, smooth=smooth,
+                                    capstyle="round", joinstyle="round")
+
     def d_map_linear(self, x, y, w, h):
-        c, th = self.canvas, self.th
+        c = self.canvas
         cols = ("#ffd400", "#3da9ff", "#ff5ad1")
         style = self.mode_val("map_style")
         white = style == "white"
         sectors = self.v["map_sectors"].get()
         x0, x1, by = x + 12, x + w - 12, y + 22
-        c.create_rectangle(x0 - 1, by - 1, x1 + 1, by + 6, fill="#1b1d22" if white else "#f2f4f8", outline="")
+        bh = 4 if white else 5
+        c.create_rectangle(x0 - 1, by - 1, x1 + 1, by + bh + 1, fill="#1b1d22" if white else "#f2f4f8", outline="")
         for j, (a, b) in enumerate(((0, .31), (.31, .67), (.67, 1))):
             col = "#ffffff" if white else cols[j] if sectors else "#1b1d22"
-            c.create_rectangle(x0 + (x1 - x0) * a, by, x0 + (x1 - x0) * b, by + 5, fill=col, outline="")
+            c.create_rectangle(x0 + (x1 - x0) * a, by, x0 + (x1 - x0) * b, by + bh, fill=col, outline="")
             if sectors:
                 c.create_text(x0 + (x1 - x0) * (a + b) / 2, by - 8, text=f"S{j + 1}", fill=cols[j], font=self.f_t)
                 if white and j:
                     xx = x0 + (x1 - x0) * a
                     c.create_line(xx, by - 2, xx, by + 7, fill=cols[j], width=2)
+        mid = by + bh / 2
+        self.pv_yellow_zone((x0 + (x1 - x0) * .71, mid, x0 + (x1 - x0) * .76, mid), bh)
         for xx in (x0, x1):
             c.create_rectangle(xx - 1, by - 4, xx + 1, by + 9, fill="#05070a" if white else "#ffffff", outline="")
         nums = bool(self.v["map_nums"].get())
@@ -6828,11 +6838,11 @@ class ProfilePanel(ttk.Frame):
             for f, pl, col in items:
                 self.pv_car(x0 + (x1 - x0) * f, yy, r, "#ffffff" if self.v["map_one_color"].get() else col, pl, nums, blk=blk)
         px = x0 + (x1 - x0) * 0.5
-        c.create_line(px, by + 8, px, by + 92, fill=th["accent"])
+        c.create_line(px, by + 8, px, by + 92, fill="#22c55e")
         self.pv_car(px, by + 66, rp, "#ffffff", 3, nums, player=True, blk=blk)
 
     def d_map_local(self, x, y, w, h):
-        c, th = self.canvas, self.th
+        c = self.canvas
         cx, cy = x + w / 2, y + h / 2
         r = min(w, h) / 2 - 8
         c.create_oval(cx - r, cy - r, cx + r, cy + r, fill=self.pv_plate_col() if self.v["map_bg"].get() else "", outline="#2a3140", width=1)
@@ -6840,11 +6850,14 @@ class ProfilePanel(ttk.Frame):
         style = self.mode_val("map_style")
         blk, white = style == "black", style == "white"
         tw = max(6.0, min(w, h) * 0.055)
+        if white:
+            tw *= .85
         kw = dict(smooth=True, capstyle="round", joinstyle="round")
         sec_on = bool(self.v["map_sectors"].get())
         edge = "#1b1d22" if white else "#f2f4f8" if (blk or not sec_on) else "#ffd400"
-        c.create_line(*pts, fill=edge, width=tw + (4 if white else 5 if blk else 3), **kw)
+        c.create_line(*pts, fill=edge, width=tw + (5 if blk else 3), **kw)
         c.create_line(*pts, fill="#ffffff" if white else "#050607" if blk else "#1b1d22", width=tw, **kw)
+        self.pv_yellow_zone(pts[-4:], tw)
         if sec_on:
             half = tw / 2 + 3.5
             px, py = cx + r * .2, cy - r * .35
@@ -6855,7 +6868,7 @@ class ProfilePanel(ttk.Frame):
             self.pv_car(px, py, rr, "#ffffff" if (blk or self.v["map_one_color"].get()) else col, pl, nums, blk=blk)
         self.pv_car(cx, cy, rp, "#ffffff", 3, nums, player=True, blk=blk)
         if self.v["map_headup"].get():
-            c.create_polygon(cx, cy - rp - 11, cx - 4, cy - rp - 4, cx + 4, cy - rp - 4, fill=th["accent"], outline="")
+            c.create_polygon(cx, cy - rp - 11, cx - 4, cy - rp - 4, cx + 4, cy - rp - 4, fill="#22c55e", outline="")
         if self.v["map_wind"].get():
             self.pv_wind(x, y, w)
 

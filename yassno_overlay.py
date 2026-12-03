@@ -38,7 +38,7 @@ Standings Overlay (v5) — таблица результатов поверх Le
     Ctrl+Shift+Y  — вид шин (подробная / компактная / износ)
 Нужен режим игры «Окно без рамки» (Borderless) или «В окне».
 """
-APP_VERSION = "3.11.55"
+APP_VERSION = "3.11.56"
 import argparse
 import bisect
 import collections
@@ -233,6 +233,7 @@ def standings_tags(frame, cfg):
 
 
 INCIDENT_YELLOW = "#ffca3a"
+MAP_PLAYER = "#22c55e"
 
 
 def yellow_incidents(frame):
@@ -269,6 +270,7 @@ class Rf2YellowLocations:
     def reset(self):
         self.session = None
         self.locations = {}
+        self.estimated = {}
 
     def update(self, frame):
         session = (frame["track"], frame["session_start"])
@@ -278,16 +280,40 @@ class Rf2YellowLocations:
         active = frame.get("yellow_sectors", ()) if frame["game_phase"] in (5, 6) else ()
         locations = {key: data for key, data in self.locations.items() if data[1] in active}
         locations.update(frame["yellow_incidents"])
+        length = frame.get("track_len", 0.0)
+        located = {sector for _, sector in locations.values()}
+        estimated = {key: data for key, data in self.estimated.items()
+                     if data[1] in active and data[1] not in located}
+        if active and length >= 500:
+            located.update(sector for _, sector in estimated.values())
+            for sector in active:
+                if sector in located:
+                    continue
+                stopped = [
+                    car for car in frame["cars"]
+                    if car["sector"] == sector and not car["in_pits"] and not car["garage"]
+                    and not car["finish"] and car["cls"] != "PACE"
+                    and car["pos"] != (0.0, 0.0) and 0 <= car["lap_dist"] <= length
+                    and car.get("incident_speed") is not None and 0 <= car["incident_speed"] <= 2.5
+                ]
+                if len(stopped) == 1:
+                    car = stopped[0]
+                    estimated[car["key"]] = (car["lap_dist"] / length, sector)
         self.locations = locations
-        return locations
+        self.estimated = estimated
+        return {**estimated, **locations}
+
+
+def rf2_unlocated_yellows(frame):
+    if not frame or frame.get("game") != "rf2" or frame.get("game_phase") not in (5, 6):
+        return ()
+    locations = frame.get("yellow_locations", frame.get("yellow_incidents", {}))
+    located = {sector for _, sector in locations.values()}
+    return tuple(sector for sector in frame.get("yellow_sectors", ()) if sector not in located)
 
 
 def rf2_yellow_caption(frame):
-    if not frame or frame.get("game") != "rf2" or frame.get("game_phase") not in (5, 6):
-        return ""
-    locations = frame.get("yellow_locations", frame.get("yellow_incidents", {}))
-    located = {sector for _, sector in locations.values()}
-    unknown = [f"S{sector or 3}" for sector in frame.get("yellow_sectors", ()) if sector not in located]
+    unknown = [f"S{sector or 3}" for sector in rf2_unlocated_yellows(frame)]
     return "Жёлтый флаг · " + " / ".join(unknown) if unknown else ""
 
 
@@ -3146,7 +3172,8 @@ class MapWindow(RelativeWindow):
         """Лента трассы с контрастной кромкой."""
         n = len(sp)
         ok = ok or (lambda i: True)
-        tw, black = self.tw, self.black()
+        white, black = self.white(), self.black()
+        tw = self.tw * .85 if white else self.tw
         hi_all = n if closed else n - 1
 
         def runs(lo, hi):
@@ -3175,8 +3202,7 @@ class MapWindow(RelativeWindow):
         full = runs(0, hi_all)
         if not full:
             return
-        white = self.white()
-        edge_w = 4 if white else 5 if black else 3
+        edge_w = 5 if black else 3
         if closed and sec and self.main.cfg.get("map_sectors", True) and not (white or black):
             cuts = [0, int(sec[0] * n), int(sec[1] * n), hi_all]
             for j in range(3):
@@ -3239,9 +3265,7 @@ class MapWindow(RelativeWindow):
         pl = car["place"] if car["place"] > 0 else None
         if car["player"]:
             r = self.car_r(True)
-            ring = "#15803d" if blk else ACCENT
-            fill = "#22c55e" if blk else "#ffffff"                 # в чёрном стиле своя машина зелёная
-            outer = "#22c55e" if blk else ACCENT
+            ring, fill, outer = "#15803d", MAP_PLAYER, MAP_PLAYER
             width, tc = max(2, r // 4), "#000000"
         else:
             r = self.car_r(False)
@@ -3330,7 +3354,8 @@ class MapWindow(RelativeWindow):
 
     def draw_yellow_line(self, c, points, color):
         if len(points) >= 4:
-            for fill, width in (("#382b13", self.tw + 9), (color, self.tw + 5)):
+            tw = self.tw * .85 if self.white() else self.tw
+            for fill, width in (("#382b13", tw + 9), (color, tw + 5)):
                 c.create_line(*points, fill=fill, width=width, capstyle="round", joinstyle="round")
 
     def draw_yellow_markers(self, c, items, incidents):
@@ -3356,7 +3381,7 @@ class MapWindow(RelativeWindow):
                and (m.cfg.get("map_pit", True) or x["player"] or not x["in_pits"])]
         cars = self.smooth(raw) if raw else []
         me = next((x for x in cars if x["player"]), None)
-        incidents = frame.get("yellow_incidents", {}) if frame and show_yellows else {}
+        incidents = frame.get("yellow_locations", frame.get("yellow_incidents", {})) if frame and show_yellows else {}
         zones = yellow_map_ranges(frame, sec) if show_yellows else []
         yellow_caption = rf2_yellow_caption(frame) if show_yellows else ""
         if mode == "linear":
@@ -3415,6 +3440,13 @@ class MapWindow(RelativeWindow):
             elif incidents:
                 self.draw_yellow_markers(c, items, incidents)
             self.draw_cars(c, items, 0, 0, side)
+            if loop and sec and yellow_caption:
+                cuts = (0.0, *sec, 1.0)
+                for sector in rf2_unlocated_yellows(frame):
+                    i = (sector or 3) - 1
+                    fraction = (cuts[i] + cuts[i + 1]) / 2
+                    sx, sy = self._screen_track[int(fraction * len(loop))]
+                    self.halo_text(c, sx, sy, f"S{i + 1} ⚑", INCIDENT_YELLOW, self.f_lab)
         else:
             msg = "жду данные игры" if not frame else "проедьте круг — карта нарисуется по вашей траектории"
             self.halo_text(c, side // 2, side // 2, msg, DIM, m.small)
@@ -3506,7 +3538,7 @@ class MapWindow(RelativeWindow):
         self.draw_cars(c, items, gx0, gy0, side)
         if headup:                                                  # стрелка «вперёд» у игрока
             r0 = self.car_r(True)
-            c.create_polygon(cx, cy - r0 - 16, cx - 6, cy - r0 - 6, cx + 6, cy - r0 - 6, fill=ACCENT, outline="")
+            c.create_polygon(cx, cy - r0 - 16, cx - 6, cy - r0 - 6, cx + 6, cy - r0 - 6, fill=MAP_PLAYER, outline="")
         if m.cfg.get("map_wind", True):
             self.draw_wind(c, side - 30, 30, 21, None, rot, mirror)
 
@@ -3516,9 +3548,9 @@ class MapWindow(RelativeWindow):
         x0, x1 = 22, W - 22
         L = frame.get("track_len", 0.0) if frame else 0.0
         by = int(self.rh * 0.7)
-        bh = max(6, int(self.rh * 0.3))
-        cuts = [0.0] + (list(sec) if sec and m.cfg.get("map_sectors", True) else []) + [1.0]
         white = self.white()
+        bh = max(5 if white else 6, int(self.rh * (0.255 if white else 0.3)))
+        cuts = [0.0] + (list(sec) if sec and m.cfg.get("map_sectors", True) else []) + [1.0]
         c.create_rectangle(x0 - 1, by - 1, x1 + 1, by + bh + 1, fill="#1b1d22" if white else "#f2f4f8", outline="")
         for j in range(len(cuts) - 1):
             col = "#ffffff" if white else SEC_COL[j] if len(cuts) == 4 else "#1b1d22"
@@ -3568,7 +3600,7 @@ class MapWindow(RelativeWindow):
             sx = x0 + (x1 - x0) * f
             sy = lane0 + lane_of(car) * self.lane_h + self.lane_h // 2 + jit.get(car["key"], 0)
             if car["player"]:
-                c.create_line(sx, by + bh + 2, sx, lane0 + 3 * self.lane_h, fill=ACCENT, width=1)
+                c.create_line(sx, by + bh + 2, sx, lane0 + 3 * self.lane_h, fill=MAP_PLAYER, width=1)
             self.draw_car(c, sx, sy, car, nums)
 
 
