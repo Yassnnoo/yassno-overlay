@@ -84,7 +84,7 @@ def _preload_pil():
 
 threading.Thread(target=_preload_pil, daemon=True).start()
 
-APP_VERSION = "3.11.56"
+APP_VERSION = "3.11.57"
 HERE = os.path.dirname(os.path.abspath(__file__))
 OVERLAY = os.path.join(HERE, "yassno_overlay.py")
 PROFILES = os.path.join(HERE, "profiles")
@@ -1698,7 +1698,7 @@ EN.update({
     "Шапка таблицы": "Table header", "Название сессии": "Session name", "Таймер: круг / осталось": "Timer: lap / time left",
     "Показывать секунды": "Show seconds", "Классика: красная метка": "Classic: rounded, red mark",
     "Строгий: прямые углы": "Strict: square corners", "Мягкий: сильно скруглённые": "Soft: heavily rounded",
-    "Минимализм: без цветной метки": "Minimal: no colour mark", "Акцент: метка и рамка цвета акцента": "Accent: mark and border in accent colour", "Компас ветра в углу": "Wind compass in the corner", "Зеркально отразить карту": "Mirror the map",
+    "Минимализм: без цветной метки": "Minimal: no colour mark", "Акцент: метка и рамка цвета акцента": "Accent: mark and border in accent colour", "Показывать ветер на карте": "Show wind on the map", "Зеркально отразить карту": "Mirror the map",
     "Поворот карты": "Map rotation", "Размер радара": "Radar size", "Дальность, м": "Range, m",
     "Красные дуги, когда машина сбоку": "Red arcs when a car is alongside", "Плавное проявление при приближении": "Fade in as cars approach",
     "ВИРТ. ЭНЕРГИЯ": "VIRT. ENERGY", "Дельта": "Delta", "Предупреждения": "Alerts", "Шины и тормоза": "Tyres and brakes",
@@ -4603,6 +4603,7 @@ class ProfilePanel(ttk.Frame):
             f = main_card()
             self.mcombo(f, "Вид карты", "map_mode", width=26)
             self.mcombo(f, "Отрисовка карты", "map_renderer")
+            self.tg(f, None, "Показывать ветер на карте", self.v["map_wind"])
             self.slider(f, None, "Размер карты", self.v["map_scale"], 0.5, 3.0, mult)
             self.spin(f, None, "Размер машин соперников", "map_dot", 4, 20)
             self.spin(f, None, "Размер вашей машины", "map_pdot", 6, 30)
@@ -4618,7 +4619,6 @@ class ProfilePanel(ttk.Frame):
             self.tg(g, None, "Номера поворотов (полная карта)", self.v["map_turns"])
             self.tg(g, None, "Машины на пит-лейне", self.v["map_pit"])
             self.tg(g, None, "Разделение по секторам и линия старта", self.v["map_sectors"])
-            self.tg(g, None, "Компас ветра в углу", self.v["map_wind"])
             self.tg(g, None, "Зеркально отразить карту", self.v["map_mirror"])
             if self.game == "iracing":
                 self.tg(g, None, "Схема трассы с сайта iRacing (скачивается сама; нет схемы — карта по вашей траектории)", self.v["map_ir_svg"])

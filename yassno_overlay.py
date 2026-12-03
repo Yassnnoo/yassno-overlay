@@ -38,7 +38,7 @@ Standings Overlay (v5) — таблица результатов поверх Le
     Ctrl+Shift+Y  — вид шин (подробная / компактная / износ)
 Нужен режим игры «Окно без рамки» (Borderless) или «В окне».
 """
-APP_VERSION = "3.11.56"
+APP_VERSION = "3.11.57"
 import argparse
 import bisect
 import collections
@@ -3539,8 +3539,6 @@ class MapWindow(RelativeWindow):
         if headup:                                                  # стрелка «вперёд» у игрока
             r0 = self.car_r(True)
             c.create_polygon(cx, cy - r0 - 16, cx - 6, cy - r0 - 6, cx + 6, cy - r0 - 6, fill=MAP_PLAYER, outline="")
-        if m.cfg.get("map_wind", True):
-            self.draw_wind(c, side - 30, 30, 21, None, rot, mirror)
 
     def draw_linear(self, c, frame, me, sec, W, zones, yellow_caption):
         """Круг как горизонтальная полоса: сектора, старт/финиш и машины по пройденной доле круга, по полосам классов."""
