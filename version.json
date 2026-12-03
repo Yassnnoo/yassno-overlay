@@ -1,6 +1,6 @@
 {
- "version": "3.11.54",
- "notes": "Экспериментальная отрисовка полной карты на Rust с переключением в лаунчере",
+ "version": "3.11.55",
+ "notes": "Добавлено 29 сетапов Road Atlanta для Ferrari 296, Lamborghini Huracán и Mercedes-AMG LMGT3",
  "files": [
   "README.txt",
   "diagnose.cmd",

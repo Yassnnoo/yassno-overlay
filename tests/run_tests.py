@@ -814,7 +814,7 @@ class SetupHubPack(unittest.TestCase):
     def test_index_matches_files(self):
         import yassno_setups as S
         base = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "setups")
-        self.assertEqual(len(S.PACK_INDEX), 117)
+        self.assertEqual(len(S.PACK_INDEX), 146)
         for ref, key in S.PACK_INDEX.items():
             p = os.path.join(base, *ref.split("/"))
             self.assertTrue(os.path.isfile(p), ref)
