@@ -84,7 +84,7 @@ def _preload_pil():
 
 threading.Thread(target=_preload_pil, daemon=True).start()
 
-APP_VERSION = "3.11.57"
+APP_VERSION = "3.11.58"
 HERE = os.path.dirname(os.path.abspath(__file__))
 OVERLAY = os.path.join(HERE, "yassno_overlay.py")
 PROFILES = os.path.join(HERE, "profiles")
@@ -1526,7 +1526,7 @@ EN.update({
     "Рекорд машины на этой трассе": "Car record on this track",
     "Теги пилотов": "Driver tags", "Тег": "Tag",
     "Друг": "Friend", "Соперник": "Rival",
-    "Опасный": "Dangerous", "Читер": "Cheater", "Сессия": "Session",
+    "Опасный": "Dangerous", "Читер": "Cheater", "Чистый": "Clean", "Котлета": "Ace", "Сессия": "Session",
     "Текущая сессия": "Current session", "Сохранённые теги": "Saved tags",
     "Выбери прошлую сессию из статистики.": "Select a saved session from your statistics.",
     "Пилотов в этой сессии нет.": "No drivers in this session.",
@@ -6405,6 +6405,7 @@ class ProfilePanel(ttk.Frame):
                     c.create_oval(kx + 3, mid - 5, kx + 13, mid + 5, outline=tyres[i % 3], width=2)
                 elif k == "name":
                     c.create_text(kx + 2, mid, text=name, fill=th["text"], anchor="w", font=self.f_t)
+                    name_end = self.pv_stand_tag(kx + 2 + self.f_t.measure(name), mid, i)
                     if self.game == "iracing" and self.v["st_radio"].get() and i == 7:
                         rx = kx + 2 + self.f_t.measure(name.upper()) + 22
                         c.create_rectangle(rx - 2, mid - 6, rx + 2, mid + 1, fill=th["accent"], outline="")
@@ -6419,10 +6420,10 @@ class ProfilePanel(ttk.Frame):
                         cl, cr, fl, fr = (("#f2c230", "#8c7a26", "#15130a", "#ffffff") if i == 4 else ("#b9952b", "#4d4520", "#15130a", "#f0d060"))
                         w1, w2 = self.f_t.measure(t1) + 10, self.f_t.measure(t2) + 12
                         right = min(kx + cw - 2, x + w - 8)
-                        if right - w1 - w2 <= kx + 2 + self.f_t.measure(name) + 4:
+                        if right - w1 - w2 <= name_end + 4:
                             t2, w2 = "", 0                                 # не влезает целиком — только номер круга
                         pw_ = w1 + w2
-                        if right - pw_ > kx + 2 + self.f_t.measure(name) + 4:
+                        if right - pw_ > name_end + 4:
                             hh_ = max(rh * 0.30, min(rh / 2 - 0.5, self.f_t.metrics("linespace") / 2 + 1))
                             x0_ = right - pw_
                             if t2:
@@ -6451,6 +6452,13 @@ class ProfilePanel(ttk.Frame):
                     c.create_rectangle(kx + 2, mid - 2, kx + 2 + bw, mid + 2, fill="#262d38", outline="")
                     c.create_rectangle(kx + 2, mid - 2, kx + 2 + bw * ve, mid + 2, fill="#4a90ff", outline="")
                     c.create_text(kx + cw - 2, mid, text="%.1f%%" % (ve * 100), fill="#4a90ff", anchor="e", font=self.f_t)
+
+    def pv_stand_tag(self, x, y, i):
+        if i not in (0, 1):
+            return x
+        _, _, glyph, color = DRIVER_TAG_PRESETS["clean" if i == 0 else "ace"]
+        self.canvas.create_text(x + 4, y, text=glyph, fill=color, anchor="w", font=self.f_t)
+        return x + 4 + self.f_t.measure(glyph)
 
     LIC = (("A 4.12", "#0153db", "#ffffff"), ("B 3.40", "#00c702", "#ffffff"), ("C 2.75", "#feec04", "#10151c"),
            ("D 2.10", "#fc8a27", "#ffffff"), ("R 0.95", "#fc0706", "#ffffff"))
@@ -6485,12 +6493,17 @@ class ProfilePanel(ttk.Frame):
                 break
             col = self.CLS[i % len(self.CLS)]
             me = i == 3
+            name = f"{i + 1}  #{7 + i * 3}  {self.NAMES[i % len(self.NAMES)][:9]}"
+            gap = f"+{i * 1.1:.1f}"
+            text_color = th["text"] if me else th["dim"]
             if me:
                 c.create_rectangle(xx - 4, y + 4, xx + 112, y + h - 4, fill=mix(th["background"], th["me"], 0.3), outline=th["me"])
             c.create_rectangle(xx, y + 7, xx + 3, y + h - 7, fill=col, outline="")
-            c.create_text(xx + 8, y + h / 2, text=f"{i + 1}  #{7 + i * 3}  {self.NAMES[i % len(self.NAMES)][:9]}  +{i * 1.1:.1f}",
-                          fill=th["text"] if me else th["dim"], anchor="w", font=self.f_t)
-            xx += 128
+            mid = y + h / 2
+            c.create_text(xx + 8, mid, text=name, fill=text_color, anchor="w", font=self.f_t)
+            end = self.pv_stand_tag(xx + 8 + self.f_t.measure(name), mid, i)
+            c.create_text(end + 8, mid, text=gap, fill=text_color, anchor="w", font=self.f_t)
+            xx = max(xx + 128, end + 16 + self.f_t.measure(gap))
         c.create_text(x + w - 6, y + h - 5, text="→ едет справа налево", fill=th["dim"], anchor="se", font=self.f_t)
 
     def d_relative(self, x, y, w, h):

@@ -6,6 +6,8 @@ PRESETS = {
     "rival": ("Соперник", "Rival", "⚔", "#c084fc"),
     "dangerous": ("Опасный", "Dangerous", "⚠", "#fbbf24"),
     "cheater": ("Читер", "Cheater", "⊘", "#f87171"),
+    "clean": ("Чистый", "Clean", "✓", "#4ade80"),
+    "ace": ("Котлета", "Ace", "★", "#fbbf24"),
 }
 
 
