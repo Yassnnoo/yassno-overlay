@@ -38,7 +38,7 @@ Standings Overlay (v5) — таблица результатов поверх Le
     Ctrl+Shift+Y  — вид шин (подробная / компактная / износ)
 Нужен режим игры «Окно без рамки» (Borderless) или «В окне».
 """
-APP_VERSION = "3.11.58"
+APP_VERSION = "3.11.59"
 import argparse
 import bisect
 import collections
@@ -56,6 +56,7 @@ import time
 import tkinter as tk
 import tkinter.font as tkfont
 from yassno_driver_tags import driver_identity, tag_badge, tag_kind
+from yassno_tyre_panel import draw_tyre_zones
 from yassno_native_map import NativeMap
 try:
     from PIL import Image, ImageChops, ImageDraw, ImageTk
@@ -6094,13 +6095,15 @@ class TyresWindow(SimpleWindow):
     POS, ON = ("tyres_x", "tyres_y"), "tyres"
     WIDTH, HEIGHT, HZ = 38.0, 12.0, 4
     VIEW_KEY = "tyres_view"
+    VIEWS = (("table", "подробная"), ("compact", "компактная (шины рисунком)"),
+             ("wear", "износ: остаток и за круг"), ("zones", "три зоны: температура и остаток"))
 
     def view(self):
         v = self.main.cfg.get("tyres_view", "table")
-        return v if v in ("compact", "wear") else "table"
+        return v if v in ("compact", "wear", "zones") else "table"
 
     def dims(self, view):
-        return {"compact": (19.5, 12.4), "wear": (40.0, 6.0)}.get(view, (38.0, 12.0))
+        return {"compact": (19.5, 12.4), "wear": (40.0, 6.0), "zones": (36.0, 10.5)}.get(view, (38.0, 12.0))
 
     def draw_wear(self, c, wh, W, H, rh):
         """Остаток протектора каждого колеса (число и полоса) и износ за круг справа от него."""
@@ -6169,7 +6172,7 @@ class TyresWindow(SimpleWindow):
         me = self.me(frame)
         wh = me.get("wheels") if me else None
         comp = f"{compound_letter(me['front'])}/{compound_letter(me['rear'])}" if me and me.get("front") else ""
-        c, cy = _card(self, {"compact": "ШИНЫ", "wear": "ИЗНОС ШИН"}.get(self._view, "ШИНЫ И ТОРМОЗА"), comp)
+        c, cy = _card(self, {"compact": "ШИНЫ", "wear": "ИЗНОС ШИН", "zones": "ТЕМПЕРАТУРА И ОСТАТОК"}.get(self._view, "ШИНЫ И ТОРМОЗА"), comp)
         if not wh:
             c.create_text(W // 2, self.height // 2, text="жду данные шин", fill=DIM, font=m.small)
             return
@@ -6177,6 +6180,10 @@ class TyresWindow(SimpleWindow):
             return self.draw_compact(c, wh, W, self.height, rh)
         if self._view == "wear":
             return self.draw_wear(c, wh, W, self.height, rh)
+        if self._view == "zones":
+            top = int(rh * 1.65)
+            return draw_tyre_zones(c, 14, top, W - 28, self.height - top - 4, wh, m.small, FG,
+                                   ("ПЛ", "ПП", "ЗЛ", "ЗП"))
         names = ("ПЕРЕДНЯЯ ЛЕВАЯ", "ПЕРЕДНЯЯ ПРАВАЯ", "ЗАДНЯЯ ЛЕВАЯ", "ЗАДНЯЯ ПРАВАЯ")
         cw2 = (W - 28) // 2
         for i, w in enumerate(wh):
@@ -6688,7 +6695,7 @@ class Overlay:
         self.menu.add_cascade(label="Дельта: вид", menu=dm)
         tm = tk.Menu(self.menu, tearoff=0)
         self.tview_var = tk.StringVar(value=cfg.get("tyres_view", "table"))
-        for v, lab in (("table", "подробная"), ("compact", "компактная (шины рисунком)"), ("wear", "износ: остаток и за круг")):
+        for v, lab in TyresWindow.VIEWS:
             tm.add_radiobutton(label=lab, variable=self.tview_var, value=v, command=self.set_tview)
         self.menu.add_cascade(label="Шины: вид", menu=tm)
         rm = tk.Menu(self.menu, tearoff=0)
@@ -7499,7 +7506,7 @@ class Overlay:
         cyc = {"tim": ("stand_mode", ("table", "compact", "ticker"), self.smode_var, self.set_smode),
                "map": ("map_mode", ("full", "linear", "local"), self.mmode_var, self.set_mmode),
                "delta": ("delta_view", ("full", "bar", "sectors"), self.dview_var, self.set_dview),
-               "tyres": ("tyres_view", ("table", "compact", "wear"), self.tview_var, self.set_tview)}[name]
+               "tyres": ("tyres_view", tuple(v for v, _ in TyresWindow.VIEWS), self.tview_var, self.set_tview)}[name]
         key, vals, var, fn = cyc
         cur = cf.get(key, vals[0])
         var.set(vals[(vals.index(cur) + 1) % len(vals)] if cur in vals else vals[0])
@@ -8706,6 +8713,10 @@ def make_demo_source(game="lmu"):
         thr = max(0.0, min(1.0, 0.55 + 0.7 * _m.sin(phase)))
         brk = max(0.0, min(1.0, -0.2 - 1.1 * _m.sin(phase + 0.5)))
         player = next(c for c in cars if c["player"])
+        for i, wheel in enumerate(player["wheels"]):
+            temp = wheel["temp"]
+            side = 1 if i % 2 == 0 else -1
+            wheel["temps"] = (temp - 5 * side, temp, temp + 5 * side)
         player["speed"] = 22.0 + 28.0 * (0.5 + 0.5 * _m.sin(phase - 0.6))
         inputs = {"limiter": 44 <= e % 60 < 56, "rpm": 9000 + 6500 * (0.5 + 0.5 * _m.sin(e * 1.3)), "max_rpm": 15500.0,
                   "gear": 1 + int(4 * (0.5 + 0.5 * _m.sin(e * 0.5))), "thr": thr, "brk": brk,

@@ -31,6 +31,7 @@ import webbrowser
 import tkinter as tk
 import tkinter.font as tkfont
 from yassno_driver_tags import PRESETS as DRIVER_TAG_PRESETS, driver_identity, tag_kind
+from yassno_tyre_panel import PREVIEW_SIZE as TYRE_ZONES_SIZE, draw_tyre_zones
 from tkinter import colorchooser, filedialog, messagebox, ttk
 try:
     import yassno_ets2 as ETS2
@@ -84,7 +85,7 @@ def _preload_pil():
 
 threading.Thread(target=_preload_pil, daemon=True).start()
 
-APP_VERSION = "3.11.58"
+APP_VERSION = "3.11.59"
 HERE = os.path.dirname(os.path.abspath(__file__))
 OVERLAY = os.path.join(HERE, "yassno_overlay.py")
 PROFILES = os.path.join(HERE, "profiles")
@@ -229,9 +230,9 @@ MODES = {"stand_mode": [("table", "Таблица"), ("compact", "Компакт
                          ("digital", "Цифровой: скорость и полоски"), ("minimal", "Минимальный: передача, скорость")],
          "engine_view": [("table", "Обычный"), ("compact", "Компактный: одна строка"), ("gauges", "Циферблаты")],
          "tyres_view": [("table", "Подробная"), ("compact", "Компактная: шины рисунком"),
-                       ("wear", "Износ: остаток и за круг")]}
+                       ("wear", "Износ: остаток и за круг"), ("zones", "Три зоны: температура и остаток")]}
 MAP_RADII = [200, 300, 500, 800, 1200]
-UPDATE_FILES = ("yassno_overlay.py", "yassno_launcher.py", "yassno_svgmap.py", "yassno_readers.py", "yassno_driver_tags.py", "yassno_native_map.py", "yassno-map-rust.exe", "yassno_ets2.py", "yassno_ets2_save.py", "yassno_ets2_stats.py", "yassno_route.py", "ets2_roads.txt", "ets2_cities.txt", "README.txt")
+UPDATE_FILES = ("yassno_overlay.py", "yassno_launcher.py", "yassno_svgmap.py", "yassno_readers.py", "yassno_driver_tags.py", "yassno_tyre_panel.py", "yassno_native_map.py", "yassno-map-rust.exe", "yassno_ets2.py", "yassno_ets2_save.py", "yassno_ets2_stats.py", "yassno_route.py", "ets2_roads.txt", "ets2_cities.txt", "README.txt")
 BACKUP_DIR = os.path.join(HERE, "backup")
 UPDATE_REPO, UPDATE_BRANCH = "Yassnnoo/yassno-overlay", "main"        # откуда лаунчер сам берёт обновления
 UPDATE_EXT = (".py", ".txt", ".png", ".cmd")
@@ -1573,6 +1574,8 @@ EN.update({
     "Экспорт настроек": "Export settings", "Импорт настроек": "Import settings",
     "Вид": "View", "Полная панель": "Full panel", "Только полоска с числом": "Bar with the number only",
     "Подробная": "Detailed", "Компактная: шины рисунком": "Compact: tyres drawn",
+    "Три зоны: температура и остаток": "Three zones: temperature and tread left",
+    "ТЕМПЕРАТУРА И ОСТАТОК": "TEMPERATURE & TREAD",
     "Акцент (заголовки, таймер)": "Accent (headers, timer)", "Основной текст": "Main text", "Второстепенный текст": "Secondary text",
     "Панели и шапки": "Panels and headers", "Фон таблицы": "Table background", "Рамки": "Borders", "Моя строка": "My row",
     "Газ": "Throttle", "Газ, тормоз и сцепление": "Throttle, brake and clutch", "Тормоз": "Brake", "Сцепление": "Clutch",
@@ -5578,6 +5581,10 @@ class ProfilePanel(ttk.Frame):
                 "micro": ("micro_x", "micro_y"), "bestlap": ("bestlap_x", "bestlap_y")}
     SCALE_KEY = {"trackmap": "map_scale", "radar": "radar_scale", "fuel": "fuel_scale"}
 
+    def tyres_size(self):
+        sizes = {"compact": (150, 190), "wear": (260, 92), "zones": TYRE_ZONES_SIZE}
+        return sizes.get(self.mode_val("tyres_view"), (200, 160))
+
     def ed_elems(self):
         """Окна, которые можно двигать: (элемент, подпись, функция рисования, натуральный размер ш×в)."""
         n = max(4, min(14, int(self.num("rows", 12))))
@@ -5585,7 +5592,7 @@ class ProfilePanel(ttk.Frame):
         nat = {"standings": (330, 34 + n * 20), "relative": (220, 30 + (ra + 1 + rb) * 16), "pedals": (260, 66),
                "trackmap": (190, 190), "radar": (150, 150), "weather": (180, 150), "lights": (220, 54), "limiter": (170, 40),
                "fuel": (140, 200), "delta": (230, 100), "micro": (230, 26), "bestlap": (310, 76), "alerts": (240, 120),
-               "tyres": {"compact": (150, 190), "wear": (260, 92)}.get(self.mode_val("tyres_view"), (200, 160)), "pitplan": (260, 168),
+               "tyres": self.tyres_size(), "pitplan": (260, 168),
                "gaps": (270, 130), "engine": {"compact": (360, 34), "gauges": (170, 200)}.get(self.mode_val("engine_view"), (230, 200)),
                "sesstime": (190, 52), "clock": (170, 52), "speedo": self.speedo_size(), "laplog": self.laplog_size(True)}
         fns = {"standings": self.d_standings, "relative": self.d_relative, "pedals": self.d_pedals, "trackmap": self.d_map,
@@ -6238,7 +6245,7 @@ class ProfilePanel(ttk.Frame):
             self.hits.append((key, x, y, x + w, y + h))
         # нижние ряды: остальные панели рисуются в натуральную величину и уменьшаются целиком
         yb = max(t[3] + t[5] for t in layout) + 12
-        nat = {"tyres": {"compact": (150, 190), "wear": (260, 92)}.get(self.mode_val("tyres_view"), (200, 160)), "pitplan": (260, 168),
+        nat = {"tyres": self.tyres_size(), "pitplan": (260, 168),
                "gaps": (270, 130), "engine": {"compact": (360, 34), "gauges": (170, 200)}.get(self.mode_val("engine_view"), (230, 200)),
                "alerts": (240, 120), "sesstime": (190, 52), "clock": (170, 52), "speedo": self.speedo_size(), "laplog": self.laplog_size(True)}
         fns = {"tyres": self.d_tyres, "pitplan": self.d_pitplan, "gaps": self.d_gaps, "engine": self.d_engine, "alerts": self.d_alerts,
@@ -6288,7 +6295,7 @@ class ProfilePanel(ttk.Frame):
         mmode = self.mode_val("map_mode")
         map_size = {"full": (180, 190), "linear": (320, 150), "local": (190, 200)}[mmode]
         sizes = {"delta": ((190, self.delta_th_h()) if self.mode_val("delta_theme") not in ("full", "bar", "sectors") else {"bar": (190, 38), "sectors": (190, 152 if self.v["delta_sec_bar"].get() else 112)}.get(self.mode_val("delta_theme"), (190, 124))), "alerts": (240, 120),
-                 "tyres": {"compact": (150, 190), "wear": (260, 92)}.get(self.mode_val("tyres_view"), (200, 160)), "pitplan": (260, 168), "gaps": (270, 130), "sesstime": (190, 52), "clock": (170, 52), "speedo": self.speedo_size(), "laplog": self.laplog_size(), "micro": (260, 30), "bestlap": (310, 76),
+                 "tyres": self.tyres_size(), "pitplan": (260, 168), "gaps": (270, 130), "sesstime": (190, 52), "clock": (170, 52), "speedo": self.speedo_size(), "laplog": self.laplog_size(), "micro": (260, 30), "bestlap": (310, 76),
                  "engine": {"compact": (360, 34), "gauges": (170, 200)}.get(self.mode_val("engine_view"), (230, 200)),
                  "standings": stand_size, "relative": (176 + (84 if self.game == "iracing" and self.relc["irat"].get() else 0), 26 + count * 18), "pedals": (290, 76),
                  "trackmap": map_size, "radar": (130, 130), "weather": ((70 * ncards + 10, 56) if self.mode_val("weather_view") == "compact" else (180, 6 + ncards * 46)),
@@ -7014,7 +7021,16 @@ class ProfilePanel(ttk.Frame):
     def d_tyres(self, x, y, w, h):
         c, th = self.canvas, self.th
         self.panel(x, y, w, h)
-        if self.mode_val("tyres_view") == "wear":
+        view = self.mode_val("tyres_view")
+        if view == "zones":
+            self.mark(c, x + 6, y + 6, x + 9, y + 18)
+            c.create_text(x + 14, y + 12, text=tr("ТЕМПЕРАТУРА И ОСТАТОК"), fill=th["text"], anchor="w", font=self.f_t)
+            sample = [{"temps": temps, "wear": wear} for temps, wear in (
+                ((82, 88, 94), 1.0), ((97, 91, 87), .75), ((87, 94, 102), .48), ((104, 96, 91), .23))]
+            labels = ("FL", "FR", "RL", "RR") if LANG == "en" else ("ПЛ", "ПП", "ЗЛ", "ЗП")
+            draw_tyre_zones(c, x + 12, y + 25, w - 24, h - 29, sample, self.f_t, th["text"], labels)
+            return
+        if view == "wear":
             self.mark(c, x + 6, y + 6, x + 9, y + 18)
             c.create_text(x + 14, y + 12, text="ИЗНОС ШИН", fill=th["text"], anchor="w", font=self.f_t)
             c.create_text(x + w - 8, y + 12, text="M/M", fill=th["dim"], anchor="e", font=self.f_t)
@@ -7030,7 +7046,7 @@ class ProfilePanel(ttk.Frame):
                 c.create_text(x0 + cell - 22, cy, text=lap, fill=th["text"], anchor="w", font=self.f_t)
             c.create_text(x + w - 8, y + h - 8, text="остаток % и износ за круг", fill=th["dim"], anchor="e", font=self.f_t)
             return
-        if self.mode_val("tyres_view") == "compact":
+        if view == "compact":
             self.mark(c, x + 6, y + 6, x + 9, y + 18)
             c.create_text(x + 14, y + 12, text="ШИНЫ", fill=th["text"], anchor="w", font=self.f_t)
             c.create_text(x + w - 8, y + 12, text="M/M", fill=th["dim"], anchor="e", font=self.f_t)

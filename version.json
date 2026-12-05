@@ -1,6 +1,6 @@
 {
- "version": "3.11.58",
- "notes": "Добавлены теги пилотов «Чистый» и «Котлета», значки видны в таблице и её предпросмотре.",
+ "version": "3.11.59",
+ "notes": "Новый вид шин с температурами по трём зонам и цветным индикатором остатка для каждого колеса.",
  "files": [
   "README.txt",
   "diagnose.cmd",
@@ -72,6 +72,7 @@
   "yassno_route.py",
   "yassno_setups.py",
   "yassno_svgmap.py",
+  "yassno_tyre_panel.py",
   "yassno_vcr.py",
   "yassno_wheels.py"
  ]

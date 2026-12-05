@@ -836,13 +836,14 @@ class IracingReader:
     def _wheels(self, f):
         wh, wear = [], []
         for t in ("LF", "RF", "LR", "RR"):
-            temps = [float(f(f"{t}temp{s}")) for s in ("L", "M", "R")]
+            temps = tuple(f(f"{t}temp{s}", 0, None) for s in ("L", "M", "R"))
             if not any(temps):
-                temps = [float(f(f"{t}tempC{s}")) for s in ("L", "M", "R")]
+                temps = tuple(f(f"{t}tempC{s}", 0, None) for s in ("L", "M", "R"))
             w = [float(f(f"{t}wear{s}", 0, -1.0)) for s in ("L", "M", "R")]
             w = [x for x in w if x >= 0.0]
             wr = sum(w) / len(w) if w else 1.0
-            wh.append({"temp": sum(temps) / 3.0, "press": float(f(f"{t}pressure")), "wear": wr, "brake": 0.0})
+            wh.append({"temp": sum(v or 0.0 for v in temps) / 3.0, "temps": temps,
+                       "press": float(f(f"{t}pressure")), "wear": wr, "wear_known": bool(w), "brake": 0.0})
             wear.append(wr)
         return wh, tuple(wear)
 
@@ -978,6 +979,7 @@ def _wheel_at(buf, b, strict=True):
     if not (w == w and -0.05 <= w <= 1.05):
         return None
     w = min(1.0, max(0.0, w))
+    valid_temps = all(math.isfinite(v) for v in t)
     t = [v if v == v else 0.0 for v in t]
     if all(150.0 < v < 800.0 for v in t):
         c = [v - 273.15 for v in t]                       # Кельвины (так отдаёт плагин)
@@ -986,12 +988,14 @@ def _wheel_at(buf, b, strict=True):
     elif strict or w <= 0.0:
         return None
     else:
+        valid_temps = False
         c = _alt_temps(buf, b)                            # температуры по обычному месту не годятся — ищем в других полях колеса
         if c is None:
             c = [0.0, 0.0, 0.0]
     if br == br and br > 1000.0 and br < 3000.0 and br - 273.15 < 2000.0:
         br = br - 273.15
-    return {"temp": sum(c) / 3.0, "press": p if p == p and 0.0 < p < 1000.0 else 0.0, "wear": w,
+    return {"temp": sum(c) / 3.0, "temps": tuple(c) if valid_temps else None,
+            "press": p if p == p and 0.0 < p < 1000.0 else 0.0, "wear": w,
             "brake": br if br == br and 0.0 < br < 2000.0 else 0.0}
 
 
@@ -1004,8 +1008,8 @@ def _wheels_at(buf, s, base):
     if not ok:
         return None
     if len(ok) < 4:                                       # одно «битое» колесо не должно гасить все остальные
-        mean = {k: sum(g[k] for g in ok) / len(ok) for k in ok[0]}
-        got = [g or dict(mean) for g in got]
+        mean = {k: sum(g[k] for g in ok) / len(ok) for k in ("temp", "press", "wear", "brake")}
+        got = [g or dict(mean, temps=None, wear_known=False) for g in got]
     return got
 
 
