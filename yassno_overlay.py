@@ -38,7 +38,7 @@ Standings Overlay (v5) — таблица результатов поверх Le
     Ctrl+Shift+Y  — вид шин (подробная / компактная / износ)
 Нужен режим игры «Окно без рамки» (Borderless) или «В окне».
 """
-APP_VERSION = "3.11.59"
+APP_VERSION = "3.11.60"
 import argparse
 import bisect
 import collections
@@ -6103,7 +6103,7 @@ class TyresWindow(SimpleWindow):
         return v if v in ("compact", "wear", "zones") else "table"
 
     def dims(self, view):
-        return {"compact": (19.5, 12.4), "wear": (40.0, 6.0), "zones": (36.0, 10.5)}.get(view, (38.0, 12.0))
+        return {"compact": (19.5, 12.4), "wear": (40.0, 6.0), "zones": (34.0, 16.8)}.get(view, (38.0, 12.0))
 
     def draw_wear(self, c, wh, W, H, rh):
         """Остаток протектора каждого колеса (число и полоса) и износ за круг справа от него."""

@@ -3,18 +3,17 @@
 import math
 
 
-PREVIEW_SIZE = (294, 180)
+PREVIEW_SIZE = (278, 296)
 
 
 def draw_tyre_zones(canvas, x, y, width, height, wheels, font, text_color, labels=("FL", "FR", "RL", "RR")):
-    gap = width * .07
-    tile_w = (width - gap) / 2
+    tile_w = width * .39
     row_h = height / 2
-    label_h = row_h * .24
-    body_h = row_h * .66
+    label_h = row_h * .17
+    body_h = row_h * .77
     bevel = min(tile_w * .075, body_h * .20)
     for i, (label, wheel) in enumerate(zip(labels, wheels)):
-        left = x + (i % 2) * (tile_w + gap)
+        left = x + width * (.25 + .5 * (i % 2)) - tile_w / 2
         right = left + tile_w
         top = y + (i // 2) * row_h + label_h
         bottom = top + body_h
@@ -42,7 +41,7 @@ def draw_tyre_zones(canvas, x, y, width, height, wheels, font, text_color, label
         for zone, temperature in enumerate(temps):
             cx, cy = left + (zone + .5) * tile_w / 3, (top + bottom) / 2
             half_w = tile_w * .135
-            half_h = body_h * .23
+            half_h = min(body_h * .23, tile_w * .15)
             canvas.create_rectangle(cx - half_w, cy - half_h, cx + half_w, cy + half_h, fill="#101620", outline="")
             value = f"{temperature:.0f}°" if temperature is not None and math.isfinite(temperature) else "—"
             canvas.create_text(cx, cy, text=value, fill="#f3f6fa", font=font)
