@@ -38,7 +38,7 @@ Standings Overlay (v5) — таблица результатов поверх Le
     Ctrl+Shift+Y  — вид шин (подробная / компактная / износ)
 Нужен режим игры «Окно без рамки» (Borderless) или «В окне».
 """
-APP_VERSION = "3.11.60"
+APP_VERSION = "3.11.61"
 import argparse
 import bisect
 import collections
@@ -3263,6 +3263,7 @@ class MapWindow(RelativeWindow):
     # ---------- машины ----------
     def draw_car(self, c, sx, sy, car, nums):
         blk = self.black()
+        yellow = blk or self.white()
         pl = car["place"] if car["place"] > 0 else None
         if car["player"]:
             r = self.car_r(True)
@@ -3270,11 +3271,11 @@ class MapWindow(RelativeWindow):
             width, tc = max(2, r // 4), "#000000"
         else:
             r = self.car_r(False)
-            fill = "#facc15" if blk else self.car_col(car)
+            fill = "#facc15" if yellow else self.car_col(car)
             if car.get("in_pits"):
                 fill = _mix(fill, "#14171d", 0.45)
             outer, ring, width = "", "#0b0e13", 2
-            tc = "#000000" if (blk and not car.get("in_pits")) or _lum(fill) > 0.55 else "#ffffff"
+            tc = "#000000" if (yellow and not car.get("in_pits")) or _lum(fill) > 0.55 else "#ffffff"
         dot = self.dot_image(c, r, fill, ring, width, outer)
         if dot:
             c.create_image(sx, sy, image=dot)
@@ -6918,11 +6919,14 @@ class Overlay:
             hide.add("irat")                     # iRating и лицензия есть только в iRacing
         self.cols = [c for c in COLS if c[0] not in hide]
         self.x_of, self.w_of, x = {}, {}, 14
-        for key, _, w, _ in self.cols:
+        for key, title, w, _ in self.cols:
             if key == "name" and self.cfg.get("st_pitinfo", True):
                 w += 8                              # место справа от фамилии под плашку «К24 32с»
-            self.x_of[key], self.w_of[key] = x, int(w * self.cw)
-            x += int(w * self.cw) + int(self.cw * 0.9)
+            width = int(w * self.cw)
+            if key == "tyre":
+                width = max(width, self.small.measure(title) + 3, self.small.measure("W/M") + 16)
+            self.x_of[key], self.w_of[key] = x, width
+            x += width + int(self.cw * 0.9)
         self.width = max(x + 6, 520)
         self._smode = self.stand_mode()
         if self._smode == "ticker":
@@ -8299,7 +8303,7 @@ class Overlay:
         c.create_rectangle(0, y0, W, y0 + self.ch, fill=BG, outline="")
         for key, title, _, _ in self.cols:
             if title:
-                self.text(key, y0 + self.ch // 2, title, DIM, self.small)
+                self.text(key, y0 + self.ch // 2, title, FG if key in ("tyre", "name") else DIM, self.small)
         y = y0 + self.ch
         gy = y + self.h_group // 2
         c.create_rectangle(0, y, W, y + self.h_group, fill=HDR_BG, outline="")

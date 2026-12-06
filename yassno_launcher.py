@@ -85,7 +85,7 @@ def _preload_pil():
 
 threading.Thread(target=_preload_pil, daemon=True).start()
 
-APP_VERSION = "3.11.60"
+APP_VERSION = "3.11.61"
 HERE = os.path.dirname(os.path.abspath(__file__))
 OVERLAY = os.path.join(HERE, "yassno_overlay.py")
 PROFILES = os.path.join(HERE, "profiles")
@@ -1546,7 +1546,7 @@ EN.update({
     "Удалить все сохранённые раскладки (по сессиям и по классам)? Текущие настройки останутся.": "Delete all saved layouts (by session and by class)? Current settings stay.",
     "Все сессии в один CSV…": "All sessions to one CSV…", "Пока нет сохранённых сессий.": "No saved sessions yet.",
     "в Google Таблицах: Файл → Импортировать → Загрузка": "in Google Sheets: File → Import → Upload",
-    "ПИЛОТ": "DRIVER", "У каждого пилота свои раскладка окон, виды и цвета.": "Each driver has their own window layout, views and colours.",
+    "ПИЛОТ": "DRIVER", "ШИНЫ": "TYRES", "У каждого пилота свои раскладка окон, виды и цвета.": "Each driver has their own window layout, views and colours.",
     "Новый пилот": "New driver", "Имя пилота (копия текущих настроек):": "Driver name (copy of the current settings):",
     "Такой уже есть": "Already exists", "Пилот с таким именем уже существует.": "A driver with this name already exists.",
     "Основной профиль удалить нельзя.": "The main profile cannot be deleted.", "Удалить пилота": "Delete driver",
@@ -4613,7 +4613,7 @@ class ProfilePanel(ttk.Frame):
             self.combo(f, None, "Поворот карты", "map_rot", self.ROT)
             self.mcombo(f, "Стиль карты", "map_style", width=30)
             self.tg(f, None, "Подложка под картой", self.v["map_bg"])
-            self.tg(f, None, "Все соперники одного цвета (иначе по классам)", self.v["map_one_color"])
+            self.tg(f, None, "Один цвет соперников в классическом стиле", self.v["map_one_color"])
             h = self.card("Местная карта", L)
             self.combo(h, None, "Радиус, м", "map_radius", [str(x) for x in MAP_RADII])
             self.tg(h, None, "«Вперёд» всегда вверх (иначе север сверху)", self.v["map_headup"])
@@ -5589,7 +5589,7 @@ class ProfilePanel(ttk.Frame):
         """Окна, которые можно двигать: (элемент, подпись, функция рисования, натуральный размер ш×в)."""
         n = max(4, min(14, int(self.num("rows", 12))))
         ra, rb = int(self.num("rel_ahead", 3)), int(self.num("rel_behind", 3))
-        nat = {"standings": (330, 34 + n * 20), "relative": (220, 30 + (ra + 1 + rb) * 16), "pedals": (260, 66),
+        nat = {"standings": (330, 52 + n * 20), "relative": (220, 30 + (ra + 1 + rb) * 16), "pedals": (260, 66),
                "trackmap": (190, 190), "radar": (150, 150), "weather": (180, 150), "lights": (220, 54), "limiter": (170, 40),
                "fuel": (140, 200), "delta": (230, 100), "micro": (230, 26), "bestlap": (310, 76), "alerts": (240, 120),
                "tyres": self.tyres_size(), "pitplan": (260, 168),
@@ -6199,7 +6199,7 @@ class ProfilePanel(ttk.Frame):
                 out.append((k, w[k]))
         out.append(("num", 20))
         if self.cols["tyre"].get():
-            out.append(("tyre", w["tyre"]))
+            out.append(("tyre", max(w["tyre"], self.f_t.measure(tr("ШИНЫ")) + 10, self.f_t.measure("M/H") + 16)))
         out.append(("name", 84 + (72 if self.v["st_pitinfo"].get() else 0)))
         if self.game == "iracing" and self.cols["irat"].get():
             out.append(("irat", w["irat"]))
@@ -6215,7 +6215,7 @@ class ProfilePanel(ttk.Frame):
         n = max(4, min(8, int(self.num("rows", 12))))
         ra, rb = int(self.num("rel_ahead", 3)), int(self.num("rel_behind", 3))
         rel_h = 30 + (ra + 1 + rb) * 12
-        sh = 34 + n * 20
+        sh = 52 + n * 20
         layout = [
             ("standings", "Таблица", 10, 10, 220, sh, self.d_standings),
             ("relative", "Релатив", 240, 10, 140, rel_h, self.d_relative),
@@ -6289,9 +6289,9 @@ class ProfilePanel(ttk.Frame):
         if smode == "ticker":
             stand_size = (max(sw, 520), 40)
         elif smode == "compact":
-            stand_size = (sw, 34 + 8 * 22)
+            stand_size = (sw, 52 + 8 * 22)
         else:
-            stand_size = (sw, 34 + n * 22)
+            stand_size = (sw, 52 + n * 22)
         mmode = self.mode_val("map_mode")
         map_size = {"full": (180, 190), "linear": (320, 150), "local": (190, 200)}[mmode]
         sizes = {"delta": ((190, self.delta_th_h()) if self.mode_val("delta_theme") not in ("full", "bar", "sectors") else {"bar": (190, 38), "sectors": (190, 152 if self.v["delta_sec_bar"].get() else 112)}.get(self.mode_val("delta_theme"), (190, 124))), "alerts": (240, 120),
@@ -6366,18 +6366,22 @@ class ProfilePanel(ttk.Frame):
         idxs = [0, 1, 2, 5, 6, 7, 8, 9] if smode == "compact" else list(range(n))
         if smode == "compact":
             n = len(idxs)
-        rh = (h - 34) / n
+        top = 48
+        rh = (h - top - 4) / n
         cols, xs, cx = self.stand_cols(), {}, x + 8
         for k, cw in cols:
             if cx + cw > x + w - 6 and k != "name":
                 continue
             xs[k] = (cx, cw)
             cx += cw
+        for key, title in (("tyre", "ШИНЫ"), ("name", "ПИЛОТ")):
+            if key in xs:
+                c.create_text(xs[key][0] + 2, y + 36, text=tr(title), fill=th["text"], anchor="w", font=self.f_t)
         tyres = ["#ffd23f", "#ffffff", "#ff4d4d"]
         for r_i in range(n):
             i = idxs[r_i]
             name = self.NAMES[i % len(self.NAMES)]
-            yy = y + 30 + r_i * rh
+            yy = y + top + r_i * rh
             mid = yy + rh / 2
             me = i == (7 if smode == "compact" else 3)
             fill = mix(bg, th["me"], 0.30) if me else mix(bg, "#ffffff", 0.035 if i % 2 == 0 else 0.015)
@@ -6409,7 +6413,11 @@ class ProfilePanel(ttk.Frame):
                     c.create_rectangle(kx, yy + 3, kx + 2, yy + rh - 4, fill=self.CLS[i % len(self.CLS)], outline="")
                     c.create_text(kx + cw / 2 - 1, mid, text=str(7 + i * 3), fill=th["text"], font=self.f_t)
                 elif k == "tyre":
-                    c.create_oval(kx + 3, mid - 5, kx + 13, mid + 5, outline=tyres[i % 3], width=2)
+                    compound = ("M/H", "M", "S")[i % 3]
+                    color = tyres[i % 3]
+                    chip = self.f_t.measure(compound) + 8
+                    c.create_rectangle(kx + 2, mid - 5, kx + 2 + chip, mid + 5, outline=color)
+                    c.create_text(kx + 2 + chip / 2, mid, text=compound, fill=color, font=self.f_t)
                 elif k == "name":
                     c.create_text(kx + 2, mid, text=name, fill=th["text"], anchor="w", font=self.f_t)
                     name_end = self.pv_stand_tag(kx + 2 + self.f_t.measure(name), mid, i)
@@ -6690,7 +6698,7 @@ class ProfilePanel(ttk.Frame):
                 c.create_rectangle(bx, top + 2, bx + 6, y + h - 5, fill="#262d38", outline="")
                 c.create_rectangle(bx, y + h - 5 - (y + h - 7 - top) * lvl, bx + 6, y + h - 5, fill=col, outline="")
 
-    def pv_car(self, px, py, r, col, pl, nums, player=False, blk=False):
+    def pv_car(self, px, py, r, col, pl, nums, player=False, blk=False, white=False):
         """Цветная метка с номером. Своя машина отмечена зелёным и внешним кольцом."""
         c = self.canvas
         font = self.f_t
@@ -6701,10 +6709,10 @@ class ProfilePanel(ttk.Frame):
             c.create_oval(px - r, py - r, px + r, py + r, fill="#22c55e", outline="#15803d", width=2)
             tc = "#000000"
         else:
-            if blk:
+            if blk or white:
                 col = "#facc15"
             c.create_oval(px - r, py - r, px + r, py + r, fill=col, outline="#0b0e13", width=1.5)
-            tc = "#000000" if blk or col in ("#ffffff", "#e8eaee") else "#ffffff"
+            tc = "#000000" if blk or white or col in ("#ffffff", "#e8eaee") else "#ffffff"
         if nums and pl:
             c.create_text(px, py, text=str(pl), fill=tc, font=font)
 
@@ -6817,7 +6825,7 @@ class ProfilePanel(ttk.Frame):
         for idx, col, pl in ((10, "#ff4d4d", 1), (24, "#2fd27e", 3), (44, "#3a8dff", 5)):
             if one or blk:
                 col = "#ffffff"
-            self.pv_car(pts[idx * 2], pts[idx * 2 + 1], r, col, pl, nums, blk=blk)
+            self.pv_car(pts[idx * 2], pts[idx * 2 + 1], r, col, pl, nums, blk=blk, white=white)
         self.pv_car(pts[60], pts[61], rp, "#ffffff", 2, nums, player=True, blk=blk)
         if self.v["map_wind"].get():
             self.pv_wind(x, y, w)
@@ -6856,7 +6864,7 @@ class ProfilePanel(ttk.Frame):
             yy = by + 24 + ln * 22
             c.create_line(x0, yy, x1, yy, fill="#232a36", dash=(2, 4))
             for f, pl, col in items:
-                self.pv_car(x0 + (x1 - x0) * f, yy, r, "#ffffff" if self.v["map_one_color"].get() else col, pl, nums, blk=blk)
+                self.pv_car(x0 + (x1 - x0) * f, yy, r, "#ffffff" if self.v["map_one_color"].get() else col, pl, nums, blk=blk, white=white)
         px = x0 + (x1 - x0) * 0.5
         c.create_line(px, by + 8, px, by + 92, fill="#22c55e")
         self.pv_car(px, by + 66, rp, "#ffffff", 3, nums, player=True, blk=blk)
@@ -6885,7 +6893,7 @@ class ProfilePanel(ttk.Frame):
         nums = bool(self.v["map_nums"].get())
         rr, rp = self.pv_sizes(nums)
         for px, py, col, pl in ((cx + r * .55, cy - r * .55, "#ff4d4d", 2), (cx - 3, cy + r * .62, "#2fd27e", 4)):
-            self.pv_car(px, py, rr, "#ffffff" if (blk or self.v["map_one_color"].get()) else col, pl, nums, blk=blk)
+            self.pv_car(px, py, rr, "#ffffff" if (blk or self.v["map_one_color"].get()) else col, pl, nums, blk=blk, white=white)
         self.pv_car(cx, cy, rp, "#ffffff", 3, nums, player=True, blk=blk)
         if self.v["map_headup"].get():
             c.create_polygon(cx, cy - rp - 11, cx - 4, cy - rp - 4, cx + 4, cy - rp - 4, fill="#22c55e", outline="")
