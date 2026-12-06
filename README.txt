@@ -27,15 +27,18 @@ LE MANS ULTIMATE: ничего ставить не нужно.
 
 RFACTOR 2: нужен плагин разделяемой памяти (rF2SharedMemoryMapPlugin).
   Он часто уже стоит, если вы пользуетесь Crew Chief, SimHub и подобным.
-  Проверьте: в папке rFactor 2\Plugins есть файл rFactor2SharedMemoryMapPlugin64.dll
+  Проверьте: в папке rFactor 2\Bin64\Plugins есть файл rFactor2SharedMemoryMapPlugin64.dll
   и в rFactor 2\UserData\player\CustomPluginVariables.JSON у него стоит " Enabled":1
   (в названии параметра перед Enabled есть пробел).
-  Проще всего: страница rFactor 2 → кнопка «Настроить плагин rF2» (найдёт игру, поставит плагин из скачанного архива и включит его).
+  На главной выберите rFactor 2 и нажмите «Установить плагин rF2» или «Включить плагин rF2».
+  Лаунчер сам найдёт игру, при необходимости скачает DLL 3.7.15.1 и включит плагин. Игру нужно закрыть.
+  Исходный код и инструкция автора: https://github.com/TheIronWolfModding/rF2SharedMemoryMapPlugin
+  Инструкция и лицензия плагина входят в комплект в папке plugins.
   Если плагина нет:
    1. Скачайте архив rf2_sm_tools_3.7.15.1.zip со страницы автора:
       https://github.com/TheIronWolfModding/rF2SharedMemoryMapPlugin
       (ссылка Download в описании).
-   2. Положите rFactor2SharedMemoryMapPlugin64.dll в rFactor 2\Plugins.
+   2. Положите rFactor2SharedMemoryMapPlugin64.dll в rFactor 2\Bin64\Plugins.
    3. Один раз запустите rFactor 2, потом закройте, откройте CustomPluginVariables.JSON
       и у rFactor2SharedMemoryMapPlugin64.dll поставьте " Enabled":1.
   В rFactor 2 колонка "Энергия" скрыта автоматически - там виртуальной энергии нет.

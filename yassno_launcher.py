@@ -85,7 +85,7 @@ def _preload_pil():
 
 threading.Thread(target=_preload_pil, daemon=True).start()
 
-APP_VERSION = "3.11.61"
+APP_VERSION = "3.11.62"
 HERE = os.path.dirname(os.path.abspath(__file__))
 OVERLAY = os.path.join(HERE, "yassno_overlay.py")
 PROFILES = os.path.join(HERE, "profiles")
@@ -271,6 +271,8 @@ def http_get(url, timeout=20):
 #  rFactor 2: плагин разделяемой памяти (rF2SharedMemoryMapPlugin)
 # ---------------------------------------------------------------------------
 RF2_DLL = "rFactor2SharedMemoryMapPlugin64.dll"
+RF2_PLUGIN_REF = "6b4f2f5e112c0690d6c694e9c1e18cb450d3f8df"
+RF2_PLUGIN_SHA256 = "9d98d77b767812dca5afeb6663f486b3ad5be090c3e10783f36bc73a470ab5e6"
 
 
 def steam_libraries():
@@ -308,7 +310,7 @@ def find_rf2_dir():
     """Папка rFactor 2: рядом с запущенной игрой не ищем — берём из библиотек Steam."""
     for lib in steam_libraries():
         d = os.path.join(lib, "steamapps", "common", "rFactor 2")
-        if os.path.isdir(os.path.join(d, "Bin64")) or os.path.isdir(os.path.join(d, "Plugins")):
+        if os.path.isfile(os.path.join(d, "Bin64", "rFactor2.exe")):
             return d
     return ""
 
@@ -328,7 +330,7 @@ def rf2_json_path(root):
 
 def rf2_plugin_state(root):
     """(dll_есть, включён) для папки rFactor 2."""
-    dll = os.path.isfile(os.path.join(root, "Plugins", RF2_DLL))
+    dll = os.path.isfile(os.path.join(root, "Bin64", "Plugins", RF2_DLL))
     on = False
     try:
         data = json.load(open(rf2_json_path(root), encoding="utf-8-sig"))
@@ -336,7 +338,7 @@ def rf2_plugin_state(root):
         on = any(str(k).strip() == "Enabled" and int(v) == 1 for k, v in ent.items())
     except Exception:
         pass
-    return dll, on
+    return dll, dll and on
 
 
 def rf2_enable_json(root):
@@ -354,19 +356,17 @@ def rf2_enable_json(root):
         if str(k).strip() == "Enabled":
             del ent[k]
     ent[" Enabled"] = 1
-    os.makedirs(os.path.dirname(path), exist_ok=True)
-    with open(path, "w", encoding="utf-8") as f:
-        json.dump(data, f, indent=1)
+    write_json(path, data)
 
 
-RF2_PLUGIN_PAGE = "https://github.com/TheIronWolfModding/rF2SharedMemoryMapPlugin#download"
+RF2_PLUGIN_PAGE = "https://www.mediafire.com/file/s6ojcr9zrs6q9ls/rf2_sm_tools_3.7.15.1.zip/file"
 
 
-def rf2_find_local_plugin():
+def rf2_find_local_plugin(root=""):
     """Ищет уже скачанный плагин: папка «Загрузки» (rf2_sm_tools*.zip или сама dll)."""
-    bundled = os.path.join(HERE, "plugins", RF2_DLL)            # плагин, который лежит прямо в папке программы
-    if os.path.isfile(bundled):
-        return bundled
+    for path in (os.path.join(HERE, "plugins", RF2_DLL), os.path.join(root, "Plugins", RF2_DLL) if root else ""):
+        if os.path.isfile(path):
+            return path
     home = os.path.expanduser("~")
     best = ""
     for folder in (os.path.join(home, "Downloads"), os.path.join(home, "Desktop"), HERE):
@@ -411,17 +411,36 @@ def rf2_install_from(src, dest):
         f.write(data)
 
 
+def rf2_require_closed():
+    if os.name == "nt" and "rfactor2.exe" in process_names():
+        raise RuntimeError("Закройте rFactor 2 перед установкой плагина.")
+
+
+def rf2_download_and_setup(root):
+    import hashlib
+    import tempfile
+
+    rf2_require_closed()
+    body = http_get(raw_url("plugins/" + RF2_DLL, RF2_PLUGIN_REF), timeout=12)
+    if hashlib.sha256(body).hexdigest() != RF2_PLUGIN_SHA256:
+        raise RuntimeError("Скачанный файл плагина не прошёл проверку.")
+    with tempfile.TemporaryDirectory() as folder:
+        source = os.path.join(folder, RF2_DLL)
+        with open(source, "wb") as file:
+            file.write(body)
+        return rf2_setup(root, source)
+
+
 def rf2_setup(root, src=""):
     """Полная настройка: dll на месте (из файла src, если её нет) + плагин включён в JSON. Возвращает текст итога."""
-    if os.name == "nt" and "rfactor2.exe" in process_names():
-        raise RuntimeError("rFactor 2 сейчас запущен — закройте игру: при выходе она перезаписывает настройки плагинов.")
-    dll_path = os.path.join(root, "Plugins", RF2_DLL)
+    rf2_require_closed()
+    dll_path = os.path.join(root, "Bin64", "Plugins", RF2_DLL)
     lines = []
     if not os.path.isfile(dll_path):
         if not src:
             raise RuntimeError("Нет файла плагина.")
         rf2_install_from(src, dll_path)
-        lines.append("Плагин скопирован в Plugins (" + os.path.basename(src) + ").")
+        lines.append("Плагин скопирован в Bin64\\Plugins.")
     else:
         lines.append("Файл плагина уже на месте.")
     rf2_enable_json(root)
@@ -1661,6 +1680,7 @@ EN.update({
     "Главная": "Home", "Оверлей": "Overlay", "Сетапы": "Setups", "Статистика": "Statistics", "Программы": "Programs",
     "Версия": "Version", "Запущена": "Running", "Найдена · Steam": "Found · Steam", "Не найдена в Steam": "Not found in Steam",
     "Найдена · плагин включён": "Found · plugin on", "Найдена · плагин выключен": "Found · plugin off", "Готова к запуску": "Ready",
+    "Найдена · нужен плагин": "Found · plugin needed", "Установить плагин rF2": "Install rF2 plugin", "Включить плагин rF2": "Enable rF2 plugin",
     "Скоро": "Soon", "Тестовая версия": "Test build", "включено": "on", "панелей из": "panels of", "раскладок": "layouts",
     "с игрой": "with the game", "Сетапы HYMO": "HYMO setups", "в наборе": "in the pack", "Трасса": "Track", "Машина": "Car",
     "зайдите на трассу с оверлеем": "go on track with the overlay", "Подобрать сетап в игру": "Find a setup for the game",
@@ -4958,13 +4978,15 @@ class ProfilePanel(ttk.Frame):
         self.app.refresh_status()
 
     def setup_rf2_plugin(self):
+        if getattr(self.app, "rf2_plugin_busy", False):
+            return
         root = find_rf2_dir()
         if not root:
-            root = filedialog.askdirectory(title="Папка rFactor 2 (где лежат Bin64 и Plugins)") or ""
+            root = filedialog.askdirectory(title="Папка rFactor 2 (где лежит Bin64)") or ""
             if not root:
                 return
-        if not (os.path.isdir(os.path.join(root, "Bin64")) or os.path.isdir(os.path.join(root, "Plugins"))):
-            mb_error("rFactor 2", "В выбранной папке нет Bin64 / Plugins — это не папка rFactor 2.")
+        if not os.path.isfile(os.path.join(root, "Bin64", "rFactor2.exe")):
+            mb_error("rFactor 2", "В выбранной папке нет Bin64\\rFactor2.exe.")
             return
         dll, on = rf2_plugin_state(root)
         if dll and on:
@@ -4972,15 +4994,14 @@ class ProfilePanel(ttk.Frame):
             return
         src = ""
         if not dll:
-            src = rf2_find_local_plugin()
+            src = rf2_find_local_plugin(root)
             if src:
                 what = "Плагин из папки программы" if os.path.dirname(src).endswith("plugins") else "Нашёл скачанный плагин"
                 if not mb_yesno("rFactor 2", f"Папка игры:\n{root}\n\n{what}:\n{src}\n\nУстановить и включить? Старый CustomPluginVariables.JSON сохранится как .bak."):
                     return
             else:
-                if mb_yesno("rFactor 2", "Готового плагина на компьютере не нашёл. Автор раздаёт его архивом rf2_sm_tools_*.zip по ссылке на странице проекта "
-                            "(на GitHub лежит только исходный код).\n\nОткрыть страницу? Скачайте архив и нажмите кнопку ещё раз — я найду его в «Загрузках»."):
-                    webbrowser.open(RF2_PLUGIN_PAGE)
+                if mb_yesno("rFactor 2", f"Папка игры:\n{root}\n\nСкачать, установить и включить плагин телеметрии?"):
+                    self.download_rf2_plugin(root)
                     return
                 src = filedialog.askopenfilename(title="Файл плагина (rf2_sm_tools zip или rFactor2SharedMemoryMapPlugin64.dll)",
                                                  filetypes=[("Плагин", "*.zip *.dll"), ("Все файлы", "*.*")])
@@ -4993,7 +5014,42 @@ class ProfilePanel(ttk.Frame):
         except Exception as e:
             mb_error("rFactor 2", f"Не получилось: {e}")
             return
-        mb_info("rFactor 2", res + "\n\nЗапустите rFactor 2 — оверлей увидит данные.")
+        self.rf2_plugin_finished(res)
+
+    def rf2_plugin_finished(self, result):
+        self.app.home_page._found = None
+        self.app.home_page.fill_cards()
+        mb_info("rFactor 2", result + "\n\nЗапустите rFactor 2 — оверлей увидит данные.")
+
+    def download_rf2_plugin(self, root):
+        app = self.app
+        app.rf2_plugin_busy = True
+        result = queue.Queue()
+
+        def work():
+            try:
+                result.put((rf2_download_and_setup(root), ""))
+            except Exception as e:
+                result.put(("", str(e)))
+
+        def poll():
+            try:
+                info, error = result.get_nowait()
+            except queue.Empty:
+                app.root.after(100, poll)
+                return
+            app.rf2_plugin_busy = False
+            if error:
+                app.home_page._found = None
+                app.home_page.fill_cards()
+                if mb_yesno("rFactor 2", f"Установка не завершена.\n\n{error}\n\nОткрыть архив автора?"):
+                    webbrowser.open(RF2_PLUGIN_PAGE)
+            else:
+                self.rf2_plugin_finished(info)
+
+        threading.Thread(target=work, daemon=True).start()
+        app.home_page.fill_cards()
+        app.root.after(100, poll)
 
     def overlay_here(self):
         """Оверлей запущен именно для этой игры (для другой игры кнопка остаётся «Запустить»)."""
@@ -12147,6 +12203,8 @@ class HomePage(tk.Frame):
             val.pack(side="right")
             self.s_rows[key] = (dot, val)
             tk.Frame(s_, bg=UI_BORDER, height=1).pack(fill="x")
+        self.b_rf2_plugin = ttk.Button(s_, text=tr("Установить плагин rF2"), style="Ghost.TButton",
+                                       command=lambda: self.panel_call("setup_rf2_plugin"))
         for text, var in (("Сам определять игру и запускать оверлей", app.auto_var), ("Закрывать оверлей вместе с игрой", app.close_var)):
             r = tk.Frame(s_, bg=UI_PANEL)
             r.pack(fill="x")
@@ -12500,7 +12558,7 @@ class HomePage(tk.Frame):
                 f["lmu"] = bool(find_lmu_settings())
                 rd = find_rf2_dir()
                 f["rf2"] = bool(rd)
-                f["rf2_plugin"] = rf2_plugin_state(rd)[1] if rd else False
+                f["rf2_dll"], f["rf2_plugin"] = rf2_plugin_state(rd) if rd else (False, False)
             except Exception:                            # noqa: BLE001
                 pass
             self._found = f
@@ -12508,13 +12566,22 @@ class HomePage(tk.Frame):
 
     def fill_cards(self):
         a, f = self.app, self.found()
+        if self.sel() == "rf2" and not f.get("rf2_plugin"):
+            busy = getattr(a, "rf2_plugin_busy", False)
+            label = "Устанавливаю…" if busy else "Включить плагин rF2" if f.get("rf2_dll") else "Установить плагин rF2"
+            self.b_rf2_plugin.config(text=tr(label), state="disabled" if busy else "normal")
+            if not self.b_rf2_plugin.winfo_manager():
+                self.b_rf2_plugin.pack(fill="x", pady=(8, 2))
+        else:
+            self.b_rf2_plugin.pack_forget()
         for g, c in self.cards.items():
             if g == a.detected:
                 sub, ok = tr("Запущена"), True
             elif g == "lmu":
                 sub, ok = (tr("Найдена · Steam"), True) if f.get("lmu") else (tr("Не найдена в Steam"), False)
             elif g == "rf2":
-                sub, ok = ((tr("Найдена · плагин включён") if f.get("rf2_plugin") else tr("Найдена · плагин выключен")), True) if f.get("rf2") \
+                label = "Найдена · плагин включён" if f.get("rf2_plugin") else "Найдена · плагин выключен" if f.get("rf2_dll") else "Найдена · нужен плагин"
+                sub, ok = (tr(label), True) if f.get("rf2") \
                     else (tr("Не найдена в Steam"), False)
             elif g == "iracing":
                 sub, ok = tr("Готова к запуску"), True

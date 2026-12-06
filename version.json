@@ -1,6 +1,6 @@
 {
- "version": "3.11.61",
- "notes": "Соперники на белой карте отмечены жёлтым. Увеличен зазор между шинами и именами пилотов в стендинге.",
+ "version": "3.11.62",
+ "notes": "Плагин телеметрии rFactor 2 можно скачать, установить и включить прямо с главной страницы лаунчера.",
  "files": [
   "README.txt",
   "diagnose.cmd",
@@ -54,6 +54,8 @@
   "logos/tile_rf2_off.png",
   "logos/tile_rf2_on.png",
   "logos/toyota.png",
+  "plugins/rf2-shared-memory-license.txt",
+  "plugins/rf2-shared-memory-readme.txt",
   "run-demo-lmu.cmd",
   "run-demo-rf2.cmd",
   "run-launcher-debug.cmd",
