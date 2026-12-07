@@ -85,7 +85,7 @@ def _preload_pil():
 
 threading.Thread(target=_preload_pil, daemon=True).start()
 
-APP_VERSION = "3.11.63"
+APP_VERSION = "3.11.64"
 HERE = os.path.dirname(os.path.abspath(__file__))
 OVERLAY = os.path.join(HERE, "yassno_overlay.py")
 PROFILES = os.path.join(HERE, "profiles")
@@ -1686,7 +1686,8 @@ EN.update({
     "зайдите на трассу с оверлеем": "go on track with the overlay", "Подобрать сетап в игру": "Find a setup for the game",
     "HYMO и P1Doks — бесплатные сетапы, авторы разрешили их раздавать.": "HYMO and P1Doks are free setups shared with the authors' permission.",
     "Сетапы пока есть только для Le Mans Ultimate.": "Setups are only available for Le Mans Ultimate for now.",
-    "Личные рекорды": "Personal bests", "Силы машин · AOS 94": "Car strengths · AOS 94", "Гран при Италии": "Italian GP", "Гран при Бельгии": "Belgian GP", "Команда": "Team", "Пилот": "Driver", "Масса": "Mass", "Диф.": "Diff.", "Приж.": "DF", "На кг": "Per kg",
+    "Личные рекорды": "Personal bests", "Силы машин · AOS 94": "Car strengths · AOS 94", "Гран при Италии": "Italian GP", "Гран при Бельгии": "Belgian GP", "Гран-при Японии": "Japanese GP", "Команда": "Team", "Пилот": "Driver", "Масса": "Mass", "Диф.": "Diff.", "Приж.": "DF", "На кг": "Per kg", "Крылья": "Wings",
+    "Двигатель и диффузор (−0,63) общие. STD — стандартные крылья, EXTRA — усиленные. Прижим — оценка по файлам мода.": "Same engine and diffuser (−0.63). STD means standard wings, EXTRA means higher-downforce wings. Downforce is an estimate based on mod files.",
     "Пока нет записанных кругов. Рекорды появятся после первой сессии с оверлеем.": "No laps recorded yet. Records appear after your first session with the overlay.",
     "Для этой игры нет программ-спутников.": "No companion programs for this game.", "своя": "custom",
     "Сам определять игру и запускать оверлей": "Detect the game and start the overlay", "Автозапуск оверлея с игрой": "Auto-start overlay with the game", "Закрывать вместе с игрой": "Close with the game", "ГОТОВО К ГОНКЕ": "READY TO RACE", "Только оверлей": "Overlay only",
@@ -12779,7 +12780,8 @@ class HomePage(tk.Frame):
                    command=self.find_setups).pack(side="left")
 
     AOS_COLS = (("n", "№", 26, "e"), ("team", "Команда", 74, "w"), ("driver", "Пилот", 78, "w"), ("mass", "Масса", 48, "e"),
-                ("diffuser", "Диф.", 52, "e"), ("tc", "TC", 24, "center"), ("downforce", "Приж.", 48, "e"), ("per_kg", "На кг", 46, "e"))
+                ("diffuser", "Диф.", 52, "e"), ("tc", "TC", 24, "center"), ("downforce", "Приж.", 48, "e"),
+                ("per_kg", "На кг", 46, "e"), ("wings", "Крылья", 49, "center"))
 
     def fill_aos(self, body):
         """Таблица сил машин Ace Of Speed 1994: клик по заголовку сортирует; сильнейшие по прижиму на кг — сверху."""
@@ -12803,6 +12805,8 @@ class HomePage(tk.Frame):
         tree.configure(yscrollcommand=sb.set)
         state = {"key": "per_kg", "rev": True}
         low_first = ("mass", "team", "driver")              # у массы лучше меньшее; текст — по алфавиту
+        footer = tk.Label(body, bg=UI_PANEL, fg=UI_DIM, font=("Segoe UI", 9), justify="left", anchor="w", wraplength=440)
+        footer.pack(side="bottom", fill="x", pady=(8, 0))
 
         def flip(step):
             tab["i"] = (tab["i"] + step) % ntab
@@ -12811,7 +12815,19 @@ class HomePage(tk.Frame):
             fill()
 
         def fill():
-            nav_title.config(text=f"{tr(RF2CARS.TABLES[tab['i']][0])}   ·   {tab['i'] + 1}/{ntab}")
+            title, stage = RF2CARS.TABLES[tab["i"]]
+            japan = stage is RF2CARS.JAPAN
+            nav_title.config(text=f"{tr(title)}   ·   {tab['i'] + 1}/{ntab}")
+            hidden = ("tc", "diffuser") if japan else ("wings",)
+            columns = [k for k, *_ in self.AOS_COLS if k not in hidden]
+            if japan:
+                columns.insert(columns.index("downforce"), columns.pop())
+            tree.configure(displaycolumns=columns)
+            if state["key"] not in columns:
+                state.update(key="per_kg", rev=True)
+            footer.config(text=tr(
+                "Двигатель и диффузор (−0,63) общие. STD — стандартные крылья, EXTRA — усиленные. Прижим — оценка по файлам мода."
+                if japan else "Мод Ace Of Speed 1994, по .hdv: масса, крылья, диффузор. Стрелками сверху — таблицы по этапам. Диф. — диффузор, Приж. — прижим в кгс, «на кг» — на килограмм массы. Зелёные — сильнейшие по аэро. Это прикидка, не время круга."))
             key = state["key"]
             rows = sorted(cars, key=lambda c: (int(c[key]) if key == "n" else (str(c[key]).lower() if key in ("team", "driver") else c[key]), int(c["n"])),
                           reverse=state["rev"])
@@ -12819,9 +12835,11 @@ class HomePage(tk.Frame):
             top = max(c["per_kg"] for c in cars)
             low = min(c["per_kg"] for c in cars)
             for c in rows:
-                tag = ("top",) if c["per_kg"] >= top - 0.06 else (("low",) if c["per_kg"] <= low + 0.001 else ())
+                tag = ("top",) if c["per_kg"] >= top - (0.001 if japan else 0.06) else (("low",) if c["per_kg"] <= low + 0.001 else ())
+                ratio = f"{c['per_kg']:.3f}" if japan else f"{c['per_kg']:.2f}"
                 tree.insert("", "end", tags=tag, values=(
-                    c["n"], c["team"].split("-")[0].split(" ")[0], RF2CARS.short_name(c["driver"]), c["mass"], f"−{c['diffuser']:.2f}", "✓" if c["tc"] else "", c["downforce"], f"{c['per_kg']:.2f}"))
+                    c["n"], c["team"].split("-")[0].split(" ")[0], RF2CARS.short_name(c["driver"]), c["mass"],
+                    f"−{c['diffuser']:.2f}", "✓" if c["tc"] else "", c["downforce"], ratio, c["wings"]))
             for k, name, w, an in self.AOS_COLS:
                 mark = (" ▼" if state["rev"] else " ▲") if k == state["key"] else ""
                 tree.heading(k, text=tr(name) + mark, command=lambda k=k: sort(k))
@@ -12839,8 +12857,6 @@ class HomePage(tk.Frame):
         for a, step in arrows:
             a.bind("<Button-1>", lambda e, st=step: flip(st))
         fill()
-        tk.Label(body, text=tr("Мод Ace Of Speed 1994, по .hdv: масса, крылья, диффузор. Стрелками сверху — таблицы по этапам. Диф. — диффузор, Приж. — прижим в кгс, «на кг» — на килограмм массы. Зелёные — сильнейшие по аэро. Это прикидка, не время круга."),
-                 bg=UI_PANEL, fg=UI_DIM, font=("Segoe UI", 9), justify="left", anchor="w", wraplength=440).pack(side="bottom", fill="x", pady=(8, 0))
         tree.pack(side="left", fill="both", expand=True)
         sb.pack(side="right", fill="y")
 

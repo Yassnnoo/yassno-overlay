@@ -63,8 +63,39 @@ BELGIUM = (
     ('34', 'Alexey Shisha', 'Pacific', 'Ford HBA8 3.5 V8', 610, 'EXTRA', 0.63, False, 663, 1.087),
 )
 
+# Гран-при Японии — AOS_RP_94 1.0, F1_1994_Car.mas от 07.12.2026.
+# Оценки прижима соответствуют тем же параметрам аэродинамики, что в таблице Бельгии для диффузора 0.63.
+JAPAN = (
+    ('0', 'Igor Bolotov', 'Williams-Renault', 'Renault RS6 3.5 V10', 590, 'STD', 0.63, False, 645, 1.093),
+    ('2', 'Pavel Aronov', 'Williams-Renault', 'Renault RS6 3.5 V10', 590, 'STD', 0.63, False, 645, 1.093),
+    ('3', 'Alexey Malykhin', 'Tyrrell-Yamaha', 'Yamaha OX10A 3.5 V10', 605, 'EXTRA', 0.63, False, 663, 1.096),
+    ('4', 'Jozef Chnapek', 'Tyrrell-Yamaha', 'Yamaha OX10A 3.5 V10', 605, 'EXTRA', 0.63, False, 663, 1.096),
+    ('5', 'Andrei Rudei', 'Benetton-Ford', 'Ford HBA8 3.5 V8', 590, 'STD', 0.63, False, 645, 1.093),
+    ('6', 'MaX / OldWolf', 'Benetton-Ford', 'Ford HBA8 3.5 V8', 590, 'STD', 0.63, False, 645, 1.093),
+    ('7', 'Aleksey Maliy', 'McLaren', 'Ford HBE7 3.5 V8', 590, 'STD', 0.63, False, 645, 1.093),
+    ('8', 'Konstantin Panichkin', 'McLaren', 'Ford HBE7 3.5 V8', 590, 'STD', 0.63, False, 645, 1.093),
+    ('9', 'Test Pilot 1', 'Footwork Ford', 'Mugen-Honda MF-351H 3.5 V10', 610, 'EXTRA', 0.63, False, 663, 1.087),
+    ('10', 'Mikhail Molodkin', 'Footwork Mugen Honda', 'Mugen-Honda MF-351H 3.5 V10', 610, 'EXTRA', 0.63, False, 663, 1.087),
+    ('11', 'Denis Akinshin', 'Lotus-Ford', 'Ford HBD6 3.5 V8', 610, 'EXTRA', 0.63, False, 663, 1.087),
+    ('12', 'Vladimir Lavrushkin', 'Lotus-Ford', 'Ford HBD6 3.5 V8', 610, 'EXTRA', 0.63, False, 663, 1.087),
+    ('14', 'Artur Nikolaev', 'Jordan-Hart', 'Hart 1035 3.5 V10', 605, 'EXTRA', 0.63, False, 663, 1.096),
+    ('15', 'Eugene Makarov', 'Jordan-Hart', 'Hart 1035 3.5 V10', 605, 'EXTRA', 0.63, False, 663, 1.096),
+    ('19', 'Alexey Kapustin', 'Larrousse-Lamborghini', 'Lamborghini 3512 3.5 V12', 610, 'EXTRA', 0.63, False, 663, 1.087),
+    ('20', 'Artem Snovyda', 'Larrousse-Lamborghini', 'Lamborghini 3512 3.5 V12', 610, 'EXTRA', 0.63, False, 663, 1.087),
+    ('23', 'Ansar Hadjiev', 'Minardi-Ford', 'Ford HBC6 3.5 V8', 610, 'EXTRA', 0.63, False, 663, 1.087),
+    ('24', 'Denis Gorelov', 'Minardi-Ford', 'Ford HBC6 3.5 V8', 610, 'EXTRA', 0.63, False, 663, 1.087),
+    ('25', 'Igor Maskalevich', 'Ligier-Renault', 'Renault RS5 3.5 V10', 605, 'EXTRA', 0.63, False, 663, 1.096),
+    ('26', 'Alexander Dobryakov', 'Ligier-Renault', 'Renault RS5 3.5 V10', 605, 'EXTRA', 0.63, False, 663, 1.096),
+    ('27', 'Vladimir Zinoviev', 'Ferrari', 'Ferrari 041 3.5 V12', 590, 'STD', 0.63, False, 645, 1.093),
+    ('28', 'Igor Bryantsev', 'Ferrari', 'Ferrari 041 3.5 V12', 590, 'STD', 0.63, False, 645, 1.093),
+    ('29', 'Ahmad Masaev', 'Sauber', 'Sauber 2175 3.5 V10', 605, 'EXTRA', 0.63, False, 663, 1.096),
+    ('30', 'Christoph Berger', 'Sauber', 'Sauber 2175 3.5 V10', 605, 'EXTRA', 0.63, False, 663, 1.096),
+    ('33', 'Leon Chelidze', 'Pacific', 'Ford HBA8 3.5 V8', 610, 'EXTRA', 0.63, False, 663, 1.087),
+    ('34', 'Alexey Shisha', 'Pacific', 'Ford HBA8 3.5 V8', 610, 'EXTRA', 0.63, False, 663, 1.087),
+)
+
 # (название вкладки, данные) — порядок: от старой к новой
-TABLES = (("Гран при Италии", ITALY), ("Гран при Бельгии", BELGIUM))
+TABLES = (("Гран при Италии", ITALY), ("Гран при Бельгии", BELGIUM), ("Гран-при Японии", JAPAN))
 
 FIELDS = ("n", "driver", "team", "engine", "mass", "wings", "diffuser", "tc", "downforce", "per_kg")
 
