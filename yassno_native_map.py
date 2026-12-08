@@ -1,15 +1,64 @@
-"""Передача команд карты отдельному нативному окну Windows."""
+"""Передача команд рисования отдельному нативному окну Windows."""
 
+import base64
 import ctypes
 import hashlib
+import json
 import os
 import struct
 import subprocess
 import threading
 import time
+import urllib.request
+from concurrent.futures import Future
+from tempfile import NamedTemporaryFile
 
 
 _KINDS = {"create_line": 1, "create_polygon": 2, "create_rectangle": 3, "create_oval": 4}
+RENDERER_FILE = "yassno-map-rust.exe"
+_RENDERER_URL = ("https://api.github.com/repos/Yassnnoo/yassno-overlay/git/blobs/"
+                 "0ae723bd1add3512f30716d149868ba572ef98b7")
+_RENDERER_SHA256 = "e4c55397c90a8776199d461d750c016092340407a762dba367baca0d599ce7dc"
+
+
+def install_renderer(path):
+    """Проверяет или доставляет рендерер в фоне после обновления со старой версии."""
+    future = Future()
+
+    def install():
+        tmp = None
+        try:
+            try:
+                with open(path, "rb") as file:
+                    installed = file.read(2_000_001)
+            except FileNotFoundError:
+                installed = b""
+            if hashlib.sha256(installed).hexdigest() == _RENDERER_SHA256:
+                future.set_result(None)
+                return
+            request = urllib.request.Request(_RENDERER_URL, headers={"User-Agent": "yassno-overlay"})
+            with urllib.request.urlopen(request, timeout=12) as response:
+                payload = json.loads(response.read(3_000_001))
+            body = base64.b64decode(payload["content"])
+            if hashlib.sha256(body).hexdigest() != _RENDERER_SHA256:
+                raise OSError("проверка скачанного Rust-рендерера не прошла")
+            with NamedTemporaryFile(dir=os.path.dirname(path), delete=False) as file:
+                tmp = file.name
+                file.write(body)
+            os.replace(tmp, path)
+            tmp = None
+            future.set_result(None)
+        except Exception as error:
+            future.set_exception(OSError(f"не удалось подготовить Rust-рендерер: {error}"))
+        finally:
+            if tmp is not None:
+                try:
+                    os.unlink(tmp)
+                except OSError:
+                    pass
+
+    threading.Thread(target=install, daemon=True).start()
+    return future
 
 
 def _color(value, alpha=255):
@@ -50,11 +99,12 @@ class NativeMap:
         self.ready = False
         self.last_frame = 0.0
         self.hidden = True
-        self.pending = None
+        self.pending = {}
         self.wait = threading.Condition()
         self.static = None
         self.layer_id = 0
         self.fonts = {}
+        self.panel_frames = {}
         self.closed = False
         threading.Thread(target=self._send, daemon=True).start()
         threading.Thread(target=self._ready, daemon=True).start()
@@ -62,9 +112,12 @@ class NativeMap:
     def _ready(self):
         try:
             with self.proc.stdout as pipe:
-                while pipe.read(4) == b"YMAP":
-                    self.last_frame = time.monotonic()
-                    self.ready = True
+                while ack := pipe.read(4):
+                    if ack == b"YMAP":
+                        self.last_frame = time.monotonic()
+                        self.ready = True
+                    elif len(ack) == 4 and ack[:2] == b"YP":
+                        self.panel_frames[ack[2]] = time.monotonic()
         except (OSError, ValueError):
             pass
 
@@ -83,7 +136,7 @@ class NativeMap:
         except OSError:
             pass
 
-    def encode(self, ops, background=None, alpha=255):
+    def encode(self, ops, background=None, alpha=255, strict=False):
         result = bytearray()
         for name, args, cfg in ops:
             if name == "create_text":
@@ -92,28 +145,39 @@ class NativeMap:
                     continue
                 font = cfg["font"]
                 key = str(font)
-                px = self.fonts.get(key)
-                if px is None:
+                cached = self.fonts.get(key)
+                if cached is None:
                     px = font.metrics("linespace") * .8
+                    family = font.actual("family").encode("utf-16-le")
+                    weight = int(font.actual("weight") == "bold")
                     if len(self.fonts) >= 64:
                         self.fonts.clear()
-                    self.fonts[key] = px
+                    cached = self.fonts[key] = (px, family, weight)
+                px, family, weight = cached
                 anchor = {"w": 1, "e": 2, "nw": 3}.get(cfg.get("anchor"), 0)
-                result.extend(struct.pack("<BIfffBH", 5, _color(cfg["fill"]), *args, px, anchor, len(label) // 2))
+                if strict:
+                    result.extend(struct.pack("<BIfffBBBH", 6, _color(cfg["fill"]), *args, px, anchor, weight,
+                                              len(family) // 2, len(label) // 2))
+                    result.extend(family)
+                else:
+                    result.extend(struct.pack("<BIfffBH", 5, _color(cfg["fill"]), *args, px, anchor, len(label) // 2))
                 result.extend(label)
                 continue
             kind = _KINDS.get(name)
             if kind is None:
+                if strict:
+                    raise ValueError(f"команда {name} ещё не поддерживается")
                 continue
             coords = args[0] if len(args) == 1 else args
             fill = cfg.get("fill")
-            packed = _color(fill, alpha if fill == background else 255)
+            is_background = fill in background if isinstance(background, tuple) else fill == background
+            packed = _color(fill, alpha if is_background else 255)
             result.extend(struct.pack("<BIIfH", kind, packed, _color(cfg.get("outline")),
                                       cfg.get("width", 1), len(coords)))
             result.extend(struct.pack(f"<{len(coords)}f", *coords))
         return bytes(result)
 
-    def submit(self, xy, side, opacity, static, dynamic, background, bg_alpha):
+    def submit(self, xy, size, opacity, static, dynamic, background, bg_alpha):
         self.hidden = False
         key = (static, background, bg_alpha)
         if key != self.static:
@@ -121,7 +185,17 @@ class NativeMap:
             self.layer_id += 1
             self.layer = self.encode(static.ops, background, bg_alpha)
         frame = self.encode(dynamic.ops)
-        self._queue((self.layer_id, xy, side, opacity, self.layer, frame))
+        self._queue((self.layer_id, xy, size, opacity, self.layer, frame))
+
+    def submit_panel(self, channel, xy, size, opacity, commands, background, bg_alpha):
+        width, height = size
+        packed = width | (height << 16) | (channel << 27)
+        frame = self.encode(commands.ops, background, bg_alpha, strict=True)
+        self._queue((0, xy, packed, opacity, b"", frame))
+
+    def hide_panel(self, channel):
+        self.panel_frames.pop(channel, None)
+        self._queue((0, (0, 0), channel << 27, 0, b"", b""))
 
     def hide(self):
         if not self.hidden:
@@ -130,7 +204,7 @@ class NativeMap:
 
     def _queue(self, item):
         with self.wait:
-            self.pending = item
+            self.pending[item[2] >> 27] = item
             self.wait.notify()
 
     def _send(self):
@@ -139,15 +213,16 @@ class NativeMap:
             with self.proc.stdin as pipe:
                 while True:
                     with self.wait:
-                        self.wait.wait_for(lambda: self.closed or self.pending is not None)
+                        self.wait.wait_for(lambda: self.closed or self.pending)
                         if self.closed:
                             return
-                        layer_id, (x, y), side, opacity, layer, frame = self.pending
-                        self.pending = None
-                    if not side or layer_id == last_layer:
-                        layer = b""
-                    if side:
-                        last_layer = layer_id
+                        channel = next(iter(self.pending))
+                        layer_id, (x, y), side, opacity, layer, frame = self.pending.pop(channel)
+                    if channel == 0:
+                        if not side or layer_id == last_layer:
+                            layer = b""
+                        if side:
+                            last_layer = layer_id
                     pipe.write(struct.pack("<iiIBII", x, y, side, opacity, len(layer), len(frame)))
                     pipe.write(layer)
                     pipe.write(frame)

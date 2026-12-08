@@ -38,7 +38,7 @@ Standings Overlay (v5) — таблица результатов поверх Le
     Ctrl+Shift+Y  — вид шин (подробная / компактная / износ)
 Нужен режим игры «Окно без рамки» (Borderless) или «В окне».
 """
-APP_VERSION = "3.11.64"
+APP_VERSION = "3.11.65"
 import argparse
 import bisect
 import collections
@@ -57,7 +57,7 @@ import tkinter as tk
 import tkinter.font as tkfont
 from yassno_driver_tags import driver_identity, tag_badge, tag_kind
 from yassno_tyre_panel import draw_tyre_zones
-from yassno_native_map import NativeMap
+from yassno_native_map import NativeMap, RENDERER_FILE, install_renderer
 try:
     from PIL import Image, ImageChops, ImageDraw, ImageTk
     HAS_PIL = True
@@ -1981,6 +1981,14 @@ class BgCanvas(tk.Canvas):
 
 
 def draw_rrect(canvas, x1, y1, x2, y2, r, fill="", outline=""):
+    if isinstance(canvas, _PanelRec) and r > 0:
+        points = []
+        for cx, cy, start in ((x2 - r, y1 + r, -90), (x2 - r, y2 - r, 0),
+                              (x1 + r, y2 - r, 90), (x1 + r, y1 + r, 180)):
+            for step in (0, 15, 30, 45, 60, 75, 90):
+                angle = math.radians(start + step)
+                points.extend((cx + r * math.cos(angle), cy + r * math.sin(angle)))
+        return canvas.create_polygon(*points, fill=fill, outline=outline)
     pts = [x1 + r, y1, x2 - r, y1, x2, y1, x2, y1 + r, x2, y2 - r, x2, y2,
            x2 - r, y2, x1 + r, y2, x1, y2, x1, y2 - r, x1, y1 + r, x1, y1]
     return canvas.create_polygon(pts, smooth=True, fill=fill, outline=outline)
@@ -2916,6 +2924,13 @@ class _Rec:
             getattr(c, n)(*a, **k)
 
 
+class _PanelRec(_Rec):
+    def delete(self, tag):
+        if tag != "all":
+            raise ValueError(f"Rust: выборочное удаление команды {tag} не поддерживается")
+        self.ops.clear()
+
+
 def map_keyed_image(image, keyed):
     """На окне с цветовым ключом полупрозрачные пиксели смешиваются с KEY.
     Убираем этот ореол по силуэту, сохраняя сглаживание цветов внутри карты."""
@@ -3066,7 +3081,9 @@ class MapWindow(RelativeWindow):
             if native is None:
                 if os.name != "nt":
                     raise OSError("требуется Windows")
-                self._native = native = NativeMap(os.path.join(HERE, "yassno-map-rust.exe"))
+                if not m.native_renderer_ready():
+                    return False
+                self._native = native = NativeMap(os.path.join(HERE, RENDERER_FILE))
             if native.hidden:
                 self._native_since = now
             if not native.alive() or now - max(self._native_since, native.last_frame) > 3:
@@ -5199,6 +5216,7 @@ class SimpleWindow(RelativeWindow):
     WIDTH, HEIGHT, HZ = 22.0, 6.0, 8
     TITLE = ""
     VIEW_KEY = None                      # ключ cfg с видом панели (если у неё несколько видов)
+    NATIVE_PANEL = 0
 
     def view(self):
         return self.main.cfg.get(self.VIEW_KEY, "full") if self.VIEW_KEY else ""
@@ -5230,10 +5248,79 @@ class SimpleWindow(RelativeWindow):
     def tick(self, frame, ver):
         if self.VIEW_KEY and self.view() != self._view:
             self.build()
+        if self.NATIVE_PANEL and not self.native_eligible():
+            self.stop_native_panel()
         sig = (int(time.time() * self.HZ), self.main.cfg["font"], self.main.locked)
         if sig != self._sig:
             self._sig = sig
-            self.draw(frame)
+            if not self.NATIVE_PANEL or not self.draw_native_panel(frame):
+                self.draw(frame)
+
+    def native_eligible(self):
+        m = self.main._m
+        if m.cfg.get("panel_renderer", "rust") != "rust":
+            self._native_panel_failed = False
+            return False
+        return (os.name == "nt" and m.locked and self.top.winfo_viewable() and not m.hid(self.ON)
+                and not getattr(self, "_native_panel_failed", False)
+                and 0 < self.width <= 2400 and 0 < self.height <= 1800
+                and stretch_get(m.cfg, self.ON) == (1.0, 1.0))
+
+    def stop_native_panel(self):
+        native = getattr(self, "_native_panel", None)
+        if native is None:
+            return
+        native.hide_panel(self.NATIVE_PANEL)
+        self._native_panel = None
+        self._sig = None
+        m = self.main._m
+        m.apply_op(self.top, self.canvas, m.hid(self.ON) or not m.cfg.get(self.ON, True),
+                   m.op(self.ON, m.cfg["alpha"]))
+
+    def draw_native_panel(self, frame):
+        if not self.native_eligible():
+            return False
+        m, canvas = self.main._m, self.canvas
+        try:
+            native = getattr(self, "_native_panel", None)
+            now = time.monotonic()
+            if native is None:
+                native = getattr(m, "_native_panel_host", None)
+                if native is None or not native.alive():
+                    if not m.native_renderer_ready():
+                        return False
+                    if native is not None:
+                        native.close()
+                    m._native_panel_host = native = NativeMap(os.path.join(HERE, RENDERER_FILE))
+                self._native_panel = native
+                self._native_panel_since = now
+            last_frame = native.panel_frames.get(self.NATIVE_PANEL, 0)
+            if not native.alive() or now - max(self._native_panel_since, last_frame) > 3:
+                raise OSError("нет кадров от Rust")
+            commands = _PanelRec()
+            self.canvas = commands
+            try:
+                self.draw(frame)
+            finally:
+                self.canvas = canvas
+            op = m.op(self.ON, m.cfg["alpha"])
+            mode = m.cfg.get("opacity_mode", "background" if m.cfg.get("op_bg_only", True) else "window")
+            bg_only = self.rounded and mode == "background"
+            background = (BG, HDR_BG, ROW_A, ROW_B, ME_BG)
+            native.submit_panel(self.NATIVE_PANEL, (self.top.winfo_rootx(), self.top.winfo_rooty()), (self.width, self.height),
+                                255 if bg_only else round(op * 255), commands, background,
+                                round(min(1.0, op / .94) * 255) if bg_only else 255)
+            if not last_frame:
+                return False
+            canvas.back_want = False
+            canvas.back_vis(False)
+            self.top.attributes("-alpha", 0.0)
+            return True
+        except (OSError, ValueError, RuntimeError, tk.TclError) as err:
+            self.stop_native_panel()
+            self._native_panel_failed = True
+            print(f"{OVERLAY_NAMES[self.ON]}: возвращаю обычную отрисовку, Rust недоступен ({err})")
+            return False
 
     def me(self, frame):
         return next((c for c in frame["cars"] if c["player"]), None) if frame else None
@@ -5242,6 +5329,7 @@ class SimpleWindow(RelativeWindow):
 class MicroWindow(SimpleWindow):
     """Микро-сектора: круг режется на N равных кусков, каждый красится как в F1:
     фиолетовый — лучший среди всех в классе, зелёный — личный лучший, жёлтый — хуже личного лучшего."""
+    NATIVE_PANEL = 1
     POS, ON = ("micro_x", "micro_y"), "micro"
     WIDTH, HEIGHT, HZ = 28.0, 2.6, 10
     COL = {"P": "#b84dff", "G": "#2ee26d", "Y": "#ffd23f"}
@@ -5664,6 +5752,7 @@ class _TimeCard(SimpleWindow):
 
 
 class SessionTimerWindow(_TimeCard):
+    NATIVE_PANEL = 3
     POS, ON = ("sesstime_x", "sesstime_y"), "sesstime"
 
     def draw(self, frame):
@@ -5679,6 +5768,7 @@ class SessionTimerWindow(_TimeCard):
 
 
 class ClockWindow(_TimeCard):
+    NATIVE_PANEL = 4
     POS, ON = ("clock_x", "clock_y"), "clock"
     SAMPLE, TITLES = "00:00:00", ("ВРЕМЯ", "00.00")
 
@@ -5949,6 +6039,7 @@ class SpeedoWindow(SimpleWindow):
 
 class LapLogWindow(SimpleWindow):
     """Журнал времён кругов: последние N кругов, дельта, температура трассы и лучший круг."""
+    NATIVE_PANEL = 5
     POS, ON = ("laplog_x", "laplog_y"), "laplog"
     WIDTH, HEIGHT, HZ = 36.0, 12.0, 4
     COLS = (("n", "КРУГ", 5.5), ("t", "ВРЕМЯ", 9.5), ("d", "ДЕЛЬТА", 9.5), ("tmp", "ТРАССА", 8.5))      # ширины в цифрах жирного шрифта
@@ -6093,6 +6184,7 @@ def _temp_color(t):
 
 
 class TyresWindow(SimpleWindow):
+    NATIVE_PANEL = 2
     POS, ON = ("tyres_x", "tyres_y"), "tyres"
     WIDTH, HEIGHT, HZ = 38.0, 12.0, 4
     VIEW_KEY = "tyres_view"
@@ -6367,6 +6459,7 @@ class EngineWindow(SimpleWindow):
 
 
 class PitPlanWindow(SimpleWindow):
+    NATIVE_PANEL = 6
     POS, ON = ("pitplan_x", "pitplan_y"), "pitplan"
     WIDTH, HEIGHT, HZ = 40.0, 14.6, 4
 
@@ -6426,6 +6519,7 @@ class PitPlanWindow(SimpleWindow):
 
 
 class GapsWindow(SimpleWindow):
+    NATIVE_PANEL = 7
     POS, ON = ("gaps_x", "gaps_y"), "gaps"
     WIDTH, HEIGHT, HZ = 38.0, 7.4, 4
 
@@ -6998,6 +7092,16 @@ class Overlay:
         if changed and on_change:
             on_change()
 
+    def native_renderer_ready(self):
+        setup = getattr(self, "_native_renderer_setup", None)
+        if setup is None:
+            self._native_renderer_setup = install_renderer(os.path.join(HERE, RENDERER_FILE))
+            return False
+        if not setup.done():
+            return False
+        setup.result()
+        return True
+
     def set_alpha(self, value=None):
         base = value or self.cfg["alpha"]
         self.apply_op(self.root, self.canvas, self.hid("standings") or not self.cfg.get("standings", True),
@@ -7309,6 +7413,8 @@ class Overlay:
         for w in self.subs:
             w.top.update_idletasks()
             set_click_through(w.top, self.locked)
+            if not self.locked and getattr(w, "NATIVE_PANEL", 0):
+                w.stop_native_panel()
         if self.locked and not ok and os.name == "nt":
             print("Не удалось включить сквозные клики — окно останется кликабельным.")
         try:
@@ -7999,6 +8105,9 @@ class Overlay:
         native = getattr(self.map, "_native", None)
         if native is not None:
             native.close()
+        native_panels = getattr(self, "_native_panel_host", None)
+        if native_panels is not None:
+            native_panels.close()
         try:
             recorder.flush()
             os.remove(os.path.splitext(CFG_PATH)[0] + ".state")
@@ -8603,6 +8712,8 @@ class Overlay:
                         print("Статистика: ошибка записи:", repr(e))
             self.poll_cmd()
             for w in self.subs:
+                if getattr(w, "NATIVE_PANEL", 0) and (not self.cfg.get(w.ON, True) or self.hid(w.ON)):
+                    w.stop_native_panel()
                 if self.cfg.get(w.ON, True):
                     # Дельта и окна с OWN_ALPHA сами управляют видимостью.
                     if w.ON != "delta" and not getattr(w, "OWN_ALPHA", False) and self.hid(w.ON):

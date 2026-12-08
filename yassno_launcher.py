@@ -85,7 +85,7 @@ def _preload_pil():
 
 threading.Thread(target=_preload_pil, daemon=True).start()
 
-APP_VERSION = "3.11.64"
+APP_VERSION = "3.11.65"
 HERE = os.path.dirname(os.path.abspath(__file__))
 OVERLAY = os.path.join(HERE, "yassno_overlay.py")
 PROFILES = os.path.join(HERE, "profiles")
@@ -205,6 +205,7 @@ PAGE_NOTES = {
 MODES = {"stand_mode": [("table", "Таблица"), ("compact", "Компактная: топ-3 и соседи"), ("ticker", "Бегущая строка")],
          "map_mode": [("full", "Полная карта"), ("linear", "Линейная: круг полосой"), ("local", "Местная: вокруг машины")],
          "map_renderer": [("python", "Обычная (Python)"), ("rust", "Экспериментальная (Rust)")],
+         "panel_renderer": [("python", "Обычная (Python)"), ("rust", "Экспериментальная (Rust)")],
          "delta_ref": [("best", "К лучшему кругу"), ("last", "К прошлому кругу")],
          "layout_mode": [("off", "Одна для всех"), ("session", "По сессии: практика, квалификация, гонка"),
                          ("class", "По классу машины")],
@@ -453,7 +454,7 @@ def safe_rel(p):
     p = str(p).replace("\\", "/").strip()
     parts = p.split("/")
     if (not p or p.startswith("/") or ":" in p or ".." in parts or len(parts) > 2 or "" in parts
-            or parts[0] in UPDATE_BLOCK or not p.lower().endswith(UPDATE_EXT)):
+            or parts[0] in UPDATE_BLOCK or (p != "yassno-map-rust.exe" and not p.lower().endswith(UPDATE_EXT))):
         return None
     return p
 
@@ -560,7 +561,7 @@ DEFAULTS = {**{k: True for k, _ in ELEMENTS}, "font": 13, "family": "", "rows": 
             "app_racelab": False, "app_simhub": False, "app_crewchief": False, "app_tradingpaints": False, "stats": True,
             "stand_mode": "table", "ticker_w": 1000, "ticker_speed": 70, "map_mode": "full", "map_renderer": "python", "map_radius": 500,
             "map_headup": True, "delta_ref": "best", "delta_range": 1.0, "delta_view": "full", "delta_theme": "full", "delta_show_session": True, "delta_show_mine": True, "delta_show_pred": True, "tyres_view": "table", "layout_mode": "off", "wheel_style": "round"}
-DEFAULTS.update({"map_ir_svg": True, "weather_view": "cards", "map_style": "classic", "map_one_color": False, "map_bg": True,
+DEFAULTS.update({"panel_renderer": "rust", "map_ir_svg": True, "weather_view": "cards", "map_style": "classic", "map_one_color": False, "map_bg": True,
                  **{"hg_" + k: True for k, _ in ELEMENTS if k not in ("standings", "shiftlight")}})
 DEFAULTS.update({"tyres": False, "pitplan": False, "gaps": False, "engine": False, "engine_view": "table", "delta_sec_bar": True,
                  "sesstime": False, "clock": False, "speedo": False, "laplog": False, "micro": False, "bestlap": False, "bestlap_hold": 6, "bestlap_class": False, "bestlap_plate": False, "micro_n": 20, "laplog_count": 5, "laplog_best": True, "laplog_delta": True, "laplog_temp": True,
@@ -1540,7 +1541,8 @@ EN.update({
     "лаунчер": "launcher", "оверлей": "overlay",
     "Режим прозрачности": "Opacity mode", "Только фон": "Background only", "Вся панель": "Entire panel",
     "Белая трасса": "White track",
-    "Отрисовка карты": "Map renderer", "Обычная (Python)": "Standard (Python)", "Экспериментальная (Rust)": "Experimental (Rust)",
+    "Отрисовка карты": "Map renderer", "Отрисовка панелей": "Panel renderer",
+    "Обычная (Python)": "Standard (Python)", "Экспериментальная (Rust)": "Experimental (Rust)",
     "Rust используется в закреплённой полной карте, когда схема трассы готова.":
         "Rust is used for the locked full map once the track layout is ready.",
     "Рекорд машины на этой трассе": "Car record on this track",
@@ -2157,6 +2159,7 @@ class Tip:
 
 TIPS = {
     "Отрисовка карты": "Rust используется в закреплённой полной карте, когда схема трассы готова.",
+    "Отрисовка панелей": "Rust используется в закреплённых панелях: микро-сектора, шины, часы, таймер сессии, журнал кругов, пит-стоп и соперники.",
     "Шрифт": "Шрифт всех панелей оверлея. «(авто)» — Bahnschrift или Segoe UI.",
     "Размер шрифта": "Базовый размер текста. Остальные размеры панелей считаются от него.",
     "Скрывать оверлей, когда машина в гараже": "Оверлей пропадает в гараже и в меню и возвращается на трассе.",
@@ -4569,6 +4572,7 @@ class ProfilePanel(ttk.Frame):
                 cv.bind("<Button-1>", lambda e, a=(pm, pw, pal): self.apply_style(*a))
             self.mcombo(f, "Тема оверлеев", "theme_mode")
             self.mcombo(f, "Стиль окон", "win_style", width=34)
+            self.mcombo(f, "Отрисовка панелей", "panel_renderer", width=27)
             self.slider(f, None, "Непрозрачность всех панелей", self.v["op_all"], 0.2, 1.0, pct, cmd=self.sync_op_all)
             self.mcombo(f, "Режим прозрачности", "opacity_mode")
             self.mcombo(f, "Раскладки окон", "layout_mode", width=34)

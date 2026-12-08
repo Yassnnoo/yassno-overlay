@@ -148,18 +148,19 @@ struct Surface {
     image: Handle,
     graphics: Handle,
     bits: *mut u8,
-    side: i32,
+    width: i32,
+    height: i32,
     static_pixels: Vec<u8>,
 }
 
 impl Surface {
-    fn new(side: i32) -> Option<Self> {
+    fn new(width: i32, height: i32) -> Option<Self> {
         let mut s = Self {
             dc: null_mut(), bitmap: null_mut(), previous: null_mut(), image: null_mut(),
-            graphics: null_mut(), bits: null_mut(), side, static_pixels: vec![0; (side * side * 4) as usize],
+            graphics: null_mut(), bits: null_mut(), width, height, static_pixels: vec![0; (width * height * 4) as usize],
         };
         let info = BitmapInfo {
-            size: std::mem::size_of::<BitmapInfo>() as u32, width: side, height: -side,
+            size: std::mem::size_of::<BitmapInfo>() as u32, width, height: -height,
             planes: 1, bits: 32, compression: 0, pixels_size: 0, x_ppm: 0, y_ppm: 0, colors: 0, important: 0,
         };
         unsafe {
@@ -169,7 +170,7 @@ impl Surface {
             if s.bitmap.is_null() || s.bits.is_null() { return None; }
             s.previous = SelectObject(s.dc, s.bitmap);
             if s.previous.is_null() || s.previous as isize == -1 { return None; }
-            if GdipCreateBitmapFromScan0(side, side, side * 4, PARGB, s.bits, &mut s.image) != 0
+            if GdipCreateBitmapFromScan0(width, height, width * 4, PARGB, s.bits, &mut s.image) != 0
                 || GdipGetImageGraphicsContext(s.image, &mut s.graphics) != 0 {
                 return None;
             }
@@ -210,7 +211,7 @@ impl Drop for Surface {
 }
 
 struct Painter {
-    fonts: HashMap<u32, Handle>,
+    fonts: HashMap<(Vec<u16>, u32, u8), Handle>,
     family: Handle,
     layout: Handle,
 }
@@ -231,15 +232,18 @@ impl Painter {
         while !data.is_empty() {
             let kind = data.read_u8()?;
             let fill = data.read_u32()?;
-            if kind == 5 {
+            if kind == 5 || kind == 6 {
                 let x = data.read_f32()?;
                 let y = data.read_f32()?;
                 let size = data.read_f32()?.round().clamp(5.0, 128.0) as u32;
                 let anchor = data.read_u8()?;
+                let (weight, family_chars) = if kind == 6 { (data.read_u8()?, data.read_u8()? as usize) } else { (1, 0) };
                 let count = data.read_u16()? as usize;
+                let family = data.take_bytes(family_chars * 2)?.chunks_exact(2)
+                    .map(|pair| u16::from_le_bytes([pair[0], pair[1]])).collect::<Vec<_>>();
                 let text: Vec<u16> = data.take_bytes(count * 2)?.chunks_exact(2)
                     .map(|pair| u16::from_le_bytes([pair[0], pair[1]])).collect();
-                self.text(graphics, &text, size, anchor, x, y, fill);
+                self.text(graphics, &text, family, size, weight, anchor, x, y, fill);
                 continue;
             }
             let outline = data.read_u32()?;
@@ -255,14 +259,32 @@ impl Painter {
         Some(())
     }
 
-    fn text(&mut self, graphics: Handle, text: &[u16], size: u32, anchor: u8, x: f32, y: f32, color: u32) {
+    fn text(&mut self, graphics: Handle, text: &[u16], family: Vec<u16>, size: u32, weight: u8, anchor: u8,
+            x: f32, y: f32, color: u32) {
         unsafe {
-            let family = self.family;
-            let font = *self.fonts.entry(size).or_insert_with(|| {
+            let default = self.family;
+            let mut family = family;
+            if !family.is_empty() { family.push(0); }
+            if self.fonts.len() >= 96 {
+                for (_, font) in self.fonts.drain() {
+                    if !font.is_null() { GdipDeleteFont(font); }
+                }
+            }
+            let key = (family, size, weight);
+            let font = if let Some(font) = self.fonts.get(&key) { *font } else {
+                let mut requested = null_mut();
+                if !key.0.is_empty() {
+                    GdipCreateFontFamilyFromName(key.0.as_ptr(), null_mut(), &mut requested);
+                }
+                let family = if requested.is_null() { default } else { requested };
                 let mut font = null_mut();
-                GdipCreateFont(family, size as f32, 1, PIXEL, &mut font);
+                if GdipCreateFont(family, size as f32, weight as i32, PIXEL, &mut font) != 0 && family != default {
+                    GdipCreateFont(default, size as f32, weight as i32, PIXEL, &mut font);
+                }
+                if !requested.is_null() { GdipDeleteFontFamily(requested); }
+                self.fonts.insert(key, font);
                 font
-            });
+            };
             if font.is_null() { return; }
             let mut brush = null_mut();
             if GdipCreateSolidFill(color, &mut brush) != 0 { return; }
@@ -345,7 +367,9 @@ impl Decode for &[u8] {
 
 struct Packet {
     pos: Point,
-    side: i32,
+    channel: u8,
+    width: i32,
+    height: i32,
     opacity: u8,
     layer: Vec<u8>,
     frame: Vec<u8>,
@@ -356,19 +380,74 @@ fn read_packet(pipe: &mut impl Read) -> Option<Packet> {
     pipe.read_exact(&mut buffer).ok()?;
     let mut header = &buffer[..];
     let pos = Point { x: header.read_u32()? as i32, y: header.read_u32()? as i32 };
-    let side = header.read_u32()? as i32;
+    let dimensions = header.read_u32()?;
+    let channel = (dimensions >> 27) as u8;
+    let width = (dimensions & 0xFFFF) as i32;
+    let packed_height = ((dimensions >> 16) & 0x7FF) as i32;
+    let height = if channel == 0 && packed_height == 0 { width } else { packed_height };
     let opacity = header.read_u8()?;
     let layer_len = header.read_u32()? as usize;
     let frame_len = header.read_u32()? as usize;
-    if !(0..=1800).contains(&side) || layer_len > 2_000_000 || frame_len > 1_000_000 { return None; }
+    if ((width != 0 || height != 0) && (!(1..=2400).contains(&width) || !(1..=1800).contains(&height)))
+        || layer_len > 2_000_000 || frame_len > 1_000_000 { return None; }
     let mut layer = vec![0; layer_len];
     let mut frame = vec![0; frame_len];
     pipe.read_exact(&mut layer).ok()?;
     pipe.read_exact(&mut frame).ok()?;
-    Some(Packet { pos, side, opacity, layer, frame })
+    Some(Packet { pos, channel, width, height, opacity, layer, frame })
 }
 
-fn run(window: Handle, painter: &mut Painter) -> Option<()> {
+struct LayerWindow {
+    handle: Handle,
+    surface: Option<Surface>,
+    visible: bool,
+    acknowledged: Option<Instant>,
+}
+
+impl LayerWindow {
+    fn new(title: &str) -> Option<Self> {
+        let handle = unsafe {
+            CreateWindowExW(LAYERED_TOPMOST_CLICK_THROUGH, wide("STATIC").as_ptr(), wide(title).as_ptr(), WS_POPUP,
+                            0, 0, 0, 0, null_mut(), null_mut(), null_mut(), null_mut())
+        };
+        if handle.is_null() { return None; }
+        Some(Self { handle, surface: None, visible: false, acknowledged: None })
+    }
+
+    fn present(&mut self, painter: &mut Painter, packet: &Packet) -> Option<()> {
+        if self.surface.as_ref().is_none_or(|s| (s.width, s.height) != (packet.width, packet.height)) {
+            self.surface = Some(Surface::new(packet.width, packet.height)?);
+        }
+        let s = self.surface.as_mut()?;
+        s.render(painter, &packet.layer, &packet.frame)?;
+        let size = Point { x: s.width, y: s.height };
+        let origin = Point { x: 0, y: 0 };
+        let blend = Blend { operation: 0, flags: 0, opacity: packet.opacity, format: 1 };
+        unsafe {
+            if UpdateLayeredWindow(self.handle, null_mut(), &packet.pos, &size, s.dc, &origin, 0, &blend, 2) == 0 {
+                return None;
+            }
+            if !self.visible { ShowWindow(self.handle, 4); }
+        }
+        self.visible = true;
+        if self.acknowledged.is_none_or(|t| t.elapsed() >= Duration::from_secs(1)) {
+            let ack = if packet.channel == 0 { *b"YMAP" } else { [b'Y', b'P', packet.channel, 0] };
+            let mut output = io::stdout().lock();
+            output.write_all(&ack).ok()?;
+            output.flush().ok()?;
+            self.acknowledged = Some(Instant::now());
+        }
+        Some(())
+    }
+}
+
+impl Drop for LayerWindow {
+    fn drop(&mut self) {
+        unsafe { DestroyWindow(self.handle); }
+    }
+}
+
+fn run(painter: &mut Painter) -> Option<()> {
     let (sender, receiver) = mpsc::sync_channel(1);
     std::thread::spawn(move || {
         let mut input = io::stdin().lock();
@@ -376,9 +455,7 @@ fn run(window: Handle, painter: &mut Painter) -> Option<()> {
             if sender.send(packet).is_err() { break; }
         }
     });
-    let mut surface: Option<Surface> = None;
-    let mut visible = false;
-    let mut acknowledged = None;
+    let mut windows: HashMap<u8, LayerWindow> = HashMap::new();
     loop {
         let mut msg: Message = unsafe { std::mem::zeroed() };
         while unsafe { PeekMessageW(&mut msg, null_mut(), 0, 0, 1) } != 0 {
@@ -390,32 +467,22 @@ fn run(window: Handle, painter: &mut Painter) -> Option<()> {
             Err(RecvTimeoutError::Timeout) => continue,
             Err(RecvTimeoutError::Disconnected) => return Some(()),
         };
-        if packet.side == 0 {
-            if visible { unsafe { ShowWindow(window, 0); } }
-            visible = false;
+        if packet.width == 0 {
+            if packet.channel == 0 {
+                if let Some(window) = windows.get_mut(&0) {
+                    if window.visible { unsafe { ShowWindow(window.handle, 0); } }
+                    window.visible = false;
+                }
+            } else {
+                windows.remove(&packet.channel);
+            }
             continue;
         }
-        if surface.as_ref().is_none_or(|s| s.side != packet.side) {
-            surface = Some(Surface::new(packet.side)?);
+        if let std::collections::hash_map::Entry::Vacant(slot) = windows.entry(packet.channel) {
+            let title = if packet.channel == 0 { "Yassno Overlay · Rust map" } else { "Yassno Overlay · Rust panel" };
+            slot.insert(LayerWindow::new(title)?);
         }
-        let s = surface.as_mut()?;
-        s.render(painter, &packet.layer, &packet.frame)?;
-        let size = Point { x: s.side, y: s.side };
-        let origin = Point { x: 0, y: 0 };
-        let blend = Blend { operation: 0, flags: 0, opacity: packet.opacity, format: 1 };
-        unsafe {
-            if UpdateLayeredWindow(window, null_mut(), &packet.pos, &size, s.dc, &origin, 0, &blend, 2) == 0 {
-                return None;
-            }
-            if !visible { ShowWindow(window, 4); }
-        }
-        visible = true;
-        if acknowledged.is_none_or(|t: Instant| t.elapsed() >= Duration::from_secs(1)) {
-            let mut output = io::stdout().lock();
-            output.write_all(b"YMAP").ok()?;
-            output.flush().ok()?;
-            acknowledged = Some(Instant::now());
-        }
+        windows.get_mut(&packet.channel)?.present(painter, &packet)?;
     }
 }
 
@@ -428,13 +495,7 @@ fn main() {
         let gd = GdiplusInput { version: 1, debug_callback: null_mut(), suppress_background_thread: 0,
                                suppress_external_codecs: 1 };
         if GdiplusStartup(&mut token, &gd, null_mut()) != 0 { return; }
-        let window = CreateWindowExW(LAYERED_TOPMOST_CLICK_THROUGH, wide("STATIC").as_ptr(),
-                                     wide("Yassno Overlay · Rust map").as_ptr(), WS_POPUP,
-                                     0, 0, 0, 0, null_mut(), null_mut(), null_mut(), null_mut());
-        if !window.is_null() {
-            if let Some(mut painter) = Painter::new() { run(window, &mut painter); }
-            DestroyWindow(window);
-        }
+        if let Some(mut painter) = Painter::new() { run(&mut painter); }
         GdiplusShutdown(token);
     }
 }
@@ -461,7 +522,7 @@ mod tests {
                                    suppress_external_codecs: 1 };
             assert_eq!(GdiplusStartup(&mut token, &gd, null_mut()), 0);
             {
-                let mut s = Surface::new(64).unwrap();
+                let mut s = Surface::new(64, 64).unwrap();
                 let mut p = Painter::new().unwrap();
                 s.render(&mut p, &line(0xFFFF_FFFF, [6.0, 7.0, 53.0, 48.0]),
                          &line(0xFFFF_C000, [8.0, 57.0, 40.0, 57.0])).unwrap();
@@ -474,5 +535,19 @@ mod tests {
             }
             GdiplusShutdown(token);
         }
+    }
+
+    #[test]
+    fn packet_supports_rectangular_panels_and_legacy_square_maps() {
+        for (size, channel, width, height) in [(0u32, 0, 0, 0), (64, 0, 64, 64),
+            (320 | (90 << 16) | (3 << 27), 3, 320, 90), (3 << 27, 3, 0, 0)] {
+            let mut bytes = [0; 21];
+            bytes[8..12].copy_from_slice(&size.to_le_bytes());
+            let packet = read_packet(&mut bytes.as_slice()).unwrap();
+            assert_eq!((packet.channel, packet.width, packet.height), (channel, width, height));
+        }
+        let mut bytes = [0; 21];
+        bytes[8..12].copy_from_slice(&(90u32 << 16).to_le_bytes());
+        assert!(read_packet(&mut bytes.as_slice()).is_none());
     }
 }
