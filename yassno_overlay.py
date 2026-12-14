@@ -38,7 +38,7 @@ Standings Overlay (v5) — таблица результатов поверх Le
     Ctrl+Shift+Y  — вид шин (подробная / компактная / износ)
 Нужен режим игры «Окно без рамки» (Borderless) или «В окне».
 """
-APP_VERSION = "3.11.65"
+APP_VERSION = "3.11.66"
 import argparse
 import bisect
 import collections
@@ -6129,7 +6129,7 @@ class LapLogWindow(SimpleWindow):
             c.create_line(14, yb - int(rh * 0.15), W - 14, yb - int(rh * 0.15), fill=BORDER)
             yy = yb + int(rh * 0.8)
         if show_best:
-            c.create_text(14, yy, text="ЛУЧШИЙ" + (f"  (круг {best[1]})" if best[1] else ""), fill=PURPLE, anchor="w", font=m.small)
+            c.create_text(14, yy, text="ЛУЧШИЙ", fill=PURPLE, anchor="w", font=m.small)
             c.create_text(W - 14, yy, text=self.fmt(bt) if bt else "—", fill=PURPLE, anchor="e", font=m.bold)
         if show_record:
             yy += int(rh * 1.05) if show_best else 0

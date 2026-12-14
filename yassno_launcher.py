@@ -85,7 +85,7 @@ def _preload_pil():
 
 threading.Thread(target=_preload_pil, daemon=True).start()
 
-APP_VERSION = "3.11.65"
+APP_VERSION = "3.11.66"
 HERE = os.path.dirname(os.path.abspath(__file__))
 OVERLAY = os.path.join(HERE, "yassno_overlay.py")
 PROFILES = os.path.join(HERE, "profiles")
@@ -7395,7 +7395,7 @@ class ProfilePanel(ttk.Frame):
             label_width = w - 36 - time_width
             summaries = []
             if show_b:
-                summaries.append(("ЛУЧШИЙ  (круг 11)", f"{int(base // 60)}:{base % 60:06.3f}", "#c77dff"))
+                summaries.append(("ЛУЧШИЙ", f"{int(base // 60)}:{base % 60:06.3f}", "#c77dff"))
             if show_record:
                 summaries.append(("РЕКОРД", "2:15.820", th["accent"]))
             for i, (label, value, color) in enumerate(summaries):
