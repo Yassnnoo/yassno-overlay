@@ -678,7 +678,7 @@ class LauncherLook(unittest.TestCase):
             tb = app.topbar
             self.assertTrue(tb.winfo_ismapped())
             self.assertEqual(tb.cur, "home")
-            for view, fn, tab in (("stats", app.show_stats, "stats"), ("settings", app.show_settings, None)):
+            for view, fn, tab in (("stats", app.show_stats, "stats"), ("settings", app.show_settings, "settings")):
                 fn()
                 app.root.update()
                 self.assertTrue(tb.winfo_ismapped(), view)         # верхняя панель на месте на любой странице
@@ -738,13 +738,13 @@ class LauncherLook(unittest.TestCase):
             app.root.update()
             self.assertEqual(app.home_page.sel(), "lmu")
             app.show_home()
-            self.assertEqual(app.panels[app.selected].extra_ui, {})     # в левом меню нет ни «Главной», ни статистики, ни настроек
+            self.assertTrue({"home", "stats", "settings"}.isdisjoint(app.panels[app.selected].rows_ui))
             self.assertNotIn("apps", app.panels[app.selected].rows_ui)   # «Главной» в левом меню больше нет
-            app.select_game("lmu")                              # лаунчер стартует на «Главной», страницы игры открываем явно
+            app.open_overlay()
             app.root.update()
             p = app.panels["lmu"]
             p.show_page("fuel")
-            self.assertIn("slide", getattr(p.scroll, "_anims", {}))
+            self.assertTrue(p._preview_entering)
             p.show_page("general")
             self.assertEqual(list(map(float, p.scroll.coords(p._swin))), [0.0, 0.0])
             self.assertNotIn("slide", getattr(p.scroll, "_anims", {}))
@@ -756,6 +756,11 @@ class LauncherLook(unittest.TestCase):
             p._anim_tick()                                      # на «Общие и цвета» живой предпросмотр не перерисовывается
             self.assertEqual(n[0], 0)
             p.show_page("fuel")
+            deadline = time.monotonic() + 1
+            while p._preview_entering and time.monotonic() < deadline:
+                app.root.update()
+                time.sleep(.015)
+            self.assertFalse(p._preview_entering)
             n[0] = 0
             p._anim_tick()                                      # на странице конкретного оверлея — анимируется
             self.assertEqual(n[0], 1)
@@ -773,7 +778,7 @@ class LauncherLook(unittest.TestCase):
         finally:
             app.root.destroy()
 
-    def test_retint_and_scene(self):
+    def test_retint_and_backdrop(self):
         import tkinter as tk
         L = yassno_launcher
         root = tk.Tk()
@@ -788,11 +793,13 @@ class LauncherLook(unittest.TestCase):
             self.assertEqual(str(keep.cget("fg")), "#123456")                    # помеченное не перекрашивается
             self.assertEqual((str(m.cget("activebackground")), str(m.cget("activeforeground"))), ("#abcdef", "#ffffff"))
             cv = tk.Canvas(root, width=400, height=300)
-            for kind in ("track", "road"):
-                for light in (False, True):
-                    cv.delete("all")
-                    L.draw_scene(cv, 400, 300, kind, light)
-                    self.assertGreater(len(cv.find_withtag("scene")), 40)
+            for base in (L.LAUNCHER_BG, L.LAUNCHER_BG_LIGHT):
+                L.draw_launcher_backdrop(cv, 400, 300, base)
+                items = cv.find_withtag("launcher_bg")
+                self.assertGreater(len(items), 2)
+                self.assertEqual(cv.itemcget(items[0], "fill"), base)
+                L.draw_launcher_backdrop(cv, 400, 300, base)
+                self.assertEqual(cv.find_withtag("launcher_bg"), items)
             chip = L.StatusChip(root)
             chip.set("Оверлей: работает", "on")
             chip.pulse(0.5)

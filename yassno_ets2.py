@@ -159,11 +159,13 @@ DEFAULTS = {"locked": False, "alpha": 0.94, "mph": False, "win_map": True, "win_
 # ---------------------------------------------------------------------------
 # настройки
 # ---------------------------------------------------------------------------
-def load_cfg():
+def load_cfg(fallback=True):
     cfg = dict(DEFAULTS)
     try:
         with open(CFG_PATH, encoding="utf-8") as f:
             d = json.load(f)
+        if not isinstance(d, dict) and not fallback:
+            return None
         if isinstance(d, dict):
             for k, v in d.items():
                 if k == "mfd_binds" and isinstance(v, dict):
@@ -174,7 +176,8 @@ def load_cfg():
                 elif k in DEFAULTS and (type(v) is type(DEFAULTS[k]) or (isinstance(DEFAULTS[k], float) and type(v) is int)):
                     cfg[k] = v
     except (OSError, ValueError):
-        pass
+        if not fallback:
+            return None
     return cfg
 
 
@@ -304,7 +307,7 @@ class TripLog:
 
 def save_cfg(cfg):
     try:
-        tmp = CFG_PATH + ".tmp"
+        tmp = f"{CFG_PATH}.{os.getpid()}.tmp"
         with open(tmp, "w", encoding="utf-8") as f:
             json.dump(cfg, f, ensure_ascii=False, indent=1)
         os.replace(tmp, CFG_PATH)
@@ -2616,6 +2619,7 @@ class Preview:
 class App:
     def __init__(self, demo=False, unlock=False):
         self.cfg = load_cfg()
+        self._profile_sig = self.profile_signature()
         if unlock:
             self.cfg["locked"] = False
         self.root = tk.Tk()
@@ -2639,6 +2643,7 @@ class App:
             self.make_window("win_dash", DashWin)
         self.hk = load_hotkeys()
         self._hk_vks = {n: parse_hotkey(t) for n, t in self.hk.items()}
+        self._hotkeys_sig = self.profile_signature(os.path.join(PROFILES_DIR, "lmu.json"))
         self._hk_down = {}
         self._hk_t = 0.0
         self.manual_hide = False
@@ -2678,14 +2683,15 @@ class App:
                 except tk.TclError:
                     pass
 
-    def set_window(self, key, on):
+    def set_window(self, key, on, persist=True):
         """Включить/убрать окно на лету (крестик на окне, кнопки панели перемещения)."""
         on = bool(on)
         cur = [w for w in self.wins if getattr(w, "CFG", "") == key]
         if on == bool(cur):
             return
         self.cfg[key] = on
-        save_cfg(self.cfg)
+        if persist:
+            save_cfg(self.cfg)
         if on:
             cls = dict(self.WINDOWS)[key]
             w = self.make_window(key, cls)
@@ -2842,6 +2848,15 @@ class App:
         if now - self._cmd_t < 0.5:
             return
         self._cmd_t = now
+        self.reload_profile()
+        hotkeys_sig = self.profile_signature(os.path.join(PROFILES_DIR, "lmu.json"))
+        if hotkeys_sig != self._hotkeys_sig:
+            self._hotkeys_sig = hotkeys_sig
+            keys = load_hotkeys()
+            if keys != self.hk:
+                self.hk = keys
+                self._hk_vks = {name: parse_hotkey(value) for name, value in keys.items()}
+                self._hk_down.clear()
         try:
             with open(CMD_PATH, encoding="utf-8") as f:
                 cmd = f.read().strip().lower()
@@ -2856,6 +2871,46 @@ class App:
             self.reset_positions()
         elif cmd == "quit":
             self.quit()
+
+    @staticmethod
+    def profile_signature(path=None):
+        try:
+            stat = os.stat(path or CFG_PATH)
+            return stat.st_mtime_ns, stat.st_size
+        except OSError:
+            return None
+
+    def reload_profile(self):
+        sig = self.profile_signature()
+        if sig is None or sig == self._profile_sig:
+            return
+        fresh = load_cfg(fallback=False)
+        if fresh is None:
+            return
+        changed = {key for key, value in fresh.items()
+                   if key not in ("pos", "scale", "locked", "mfd_screen") and self.cfg.get(key) != value}
+        self._profile_sig = sig
+        if not changed:
+            return
+        self.cfg.update({key: fresh[key] for key in changed})
+        if changed & {"theme", "win_style"}:
+            apply_theme(self.cfg["theme"], self.cfg["win_style"])
+        if "convoy_ids" in changed and not self.demo:
+            self.convoy.alive = False
+            self.convoy = ConvoyFeed(self.cfg["convoy_ids"])
+        for key, _ in self.WINDOWS:
+            if key in changed:
+                self.set_window(key, self.cfg[key], persist=False)
+        for win in self.wins:
+            if "alpha" in changed:
+                win.top.attributes("-alpha", float(self.cfg["alpha"]))
+            if "map_size" in changed and win.KEY == "map":
+                win.w, win.h = win.size()
+                w, h = int(win.w * win.k), int(win.h * win.k)
+                win.canvas.configure(width=w, height=h)
+                win.top.geometry(f"{w}x{h}")
+                win.on_scale()
+            win.last_draw = win._t_upd = 0.0
 
     def set_dash_style(self, name):
         self.cfg["dash_style"] = name

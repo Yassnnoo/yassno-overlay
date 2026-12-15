@@ -31,7 +31,9 @@ import webbrowser
 import tkinter as tk
 import tkinter.font as tkfont
 from yassno_driver_tags import PRESETS as DRIVER_TAG_PRESETS, driver_identity, tag_kind
-from yassno_tyre_panel import PREVIEW_SIZE as TYRE_ZONES_SIZE, draw_tyre_zones
+from yassno_tyre_panel import (
+    DEMO_WEAR, DEMO_WHEELS, PREVIEW_SIZE as TYRE_ZONES_SIZE, WEAR_PREVIEW_SIZE, brake_color, draw_tyre_wear, draw_tyre_zones,
+)
 from tkinter import colorchooser, filedialog, messagebox, ttk
 try:
     import yassno_ets2 as ETS2
@@ -85,7 +87,7 @@ def _preload_pil():
 
 threading.Thread(target=_preload_pil, daemon=True).start()
 
-APP_VERSION = "3.11.67"
+APP_VERSION = "3.11.68"
 HERE = os.path.dirname(os.path.abspath(__file__))
 OVERLAY = os.path.join(HERE, "yassno_overlay.py")
 PROFILES = os.path.join(HERE, "profiles")
@@ -573,23 +575,25 @@ POS_KEYS = ["x", "y", "rel_x", "rel_y", "ped_x", "ped_y", "map_x", "map_y", "rad
 RADAR_RANGES = [15, 20, 30, 40, 60, 80, 120]
 RESERVES = ["0", "0.5", "1", "2"]
 
+LAUNCHER_BG = "#15171a"
+LAUNCHER_BG_LIGHT = "#f3f4f6"
 UI_THEMES = {
     # 2.12: новая палитра — фон темнее и холоднее, меньше контраста у рамок, один акцент (цвет игры)
-    "dark": dict(BG="#0b0d12", PANEL="#12151c", FIELD="#1d222d", FG="#eceef2", DIM="#9aa3b2", ACCENT="#f2b705",
+    "dark": dict(BG=LAUNCHER_BG, PANEL="#1b1e24", FIELD="#242933", FG="#eceef2", DIM="#9aa3b2", ACCENT="#f2b705",
                  BORDER="#1f2430", ACTIVE="#181c25", ACCENT_HI="#ffd24a", OFF="#2c3240", KNOB_OFF="#9aa3b2",
                  TILE_TEXT="#ffffff", ACCENT_FG="#111111"),
-    "light": dict(BG="#f4f6f9", PANEL="#e9edf2", FIELD="#ffffff", FG="#12151c", DIM="#5b6474", ACCENT="#e0a100",
+    "light": dict(BG=LAUNCHER_BG_LIGHT, PANEL="#e9edf2", FIELD="#ffffff", FG="#12151c", DIM="#5b6474", ACCENT="#e0a100",
                   BORDER="#d6dce5", ACTIVE="#dfe4eb", ACCENT_HI="#f2b705", OFF="#c5ccd6", KNOB_OFF="#ffffff",
                   TILE_TEXT="#ffffff", ACCENT_FG="#111111"),
 }
 UI_THEMES.update({
-    "pitwall": dict(BG="#101619", PANEL="#192328", FIELD="#202a2f", FG="#eef2ee", DIM="#9eafb4",
+    "pitwall": dict(BG=LAUNCHER_BG, PANEL="#192328", FIELD="#202a2f", FG="#eef2ee", DIM="#9eafb4",
                     ACCENT="#d5fa71", BORDER="#2d3a40", ACTIVE="#28382d", ACCENT_HI="#e4ff9a",
                     OFF="#36454b", KNOB_OFF="#9eafb4", TILE_TEXT="#ffffff", ACCENT_FG="#101619"),
-    "midnight": dict(BG="#101524", PANEL="#192236", FIELD="#232e46", FG="#f0f4ff", DIM="#aab9d3",
+    "midnight": dict(BG=LAUNCHER_BG, PANEL="#192236", FIELD="#232e46", FG="#f0f4ff", DIM="#aab9d3",
                      ACCENT="#9acaff", BORDER="#364969", ACTIVE="#283a55", ACCENT_HI="#b9dcff",
                      OFF="#394967", KNOB_OFF="#aab9d3", TILE_TEXT="#ffffff", ACCENT_FG="#101524"),
-    "copper": dict(BG="#1b1514", PANEL="#2a211e", FIELD="#372b27", FG="#fff0e7", DIM="#cbb0a2",
+    "copper": dict(BG=LAUNCHER_BG, PANEL="#2a211e", FIELD="#372b27", FG="#fff0e7", DIM="#cbb0a2",
                    ACCENT="#ffac7e", BORDER="#513c34", ACTIVE="#493128", ACCENT_HI="#ffc7a6",
                    OFF="#503d36", KNOB_OFF="#cbb0a2", TILE_TEXT="#ffffff", ACCENT_FG="#1b1514"),
 })
@@ -675,7 +679,7 @@ def load_settings(game):
     return st
 
 
-def save_settings(game, st):
+def save_settings(game, st, edit_layout=None):
     """Записываем настройки в профиль, не трогая положение окон, которое хранит сам оверлей."""
     data = read_json(profile_path(game))
     # раскладки (по сессиям или классам) при запуске перекрывают общие настройки — переносим в них то, что вы изменили здесь
@@ -695,6 +699,8 @@ def save_settings(game, st):
     data["theme"] = dict(st["theme"])
     data["ver"] = CFG_VERSION
     data["locked"] = data.get("locked", True)
+    if edit_layout is not None:
+        edit_layout(data)
     write_json(profile_path(game), data)
 
 
@@ -754,7 +760,7 @@ def default_launcher():
     return {"autostart": True, "close_with_game": True, "theme": "dark", "lang": "ru", "win_start": False,
             "start_min": False, "min_tray": False, "close_tray": False, "stop_on_exit": False, "poll_sec": 2.5,
             "apps_close": True, "launch_with_game": True, "telemetry": True, "i2_path": "", "tel_strips": [],
-            "auto_update": True, "shortcut_asked": False, "last_view": "", "intro_anim": True, "ui_anim": True, "accent_by_game": True, "shadows": True, "pv_bg": "dark", "perf_log": False, "rf2_dir": ""}
+            "auto_update": True, "shortcut_asked": False, "last_view": "", "intro_anim": True, "ui_anim": True, "accent_by_game": True, "shadows": True, "perf_log": False, "rf2_dir": ""}
 
 
 def load_launcher():
@@ -1319,69 +1325,59 @@ def animate(widget, key, ms, step, done=None):
     tick()
 
 
-SCENE_BASE = {False: "#1d2431", True: "#8793a1"}     # средний цвет сцены под панелями: с ним смешивается прозрачность
+def animate_preview(c, clock, done):
+    """Проявляет готовый кадр без повторной отрисовки панели на каждом шаге."""
+    colors = {}
+    images = []
+    for item in c.find_withtag("!launcher_bg"):
+        opts = c.itemconfigure(item)
+        colors[item] = {opt: opts[opt][-1] for opt in ("fill", "outline")
+                        if opt in opts and valid_hex(opts[opt][-1])}
+        if c.type(item) == "image":
+            images.append(item)
+    offset = 0.0
+    images_visible = True
+
+    def step(p):
+        nonlocal offset, images_visible
+        dy = 9.0 * (1.0 - p)
+        c.move("!launcher_bg", 0, dy - offset)
+        offset = dy
+        for item, opts in colors.items():
+            if opts:
+                c.itemconfigure(item, **{k: mix(UI_BG, color, p) for k, color in opts.items()})
+        if images_visible != (p >= 0.6):
+            images_visible = p >= 0.6
+            for item in images:
+                c.itemconfigure(item, state="normal" if images_visible else "hidden")
+
+    animate(clock, "enter", 210, step, done)
 
 
-def draw_scene(c, W, H, kind="track", light=False, tag="scene"):
-    """Фон предпросмотра «как в игре»: небо, горизонт и дорога в перспективе, нарисованные на холсте.
-    kind: track — гоночная трасса с поребриком, road — шоссе с разметкой. light — день, иначе сумерки.
-    Картинка нарочно приглушённая, чтобы панели оверлея на ней читались."""
-    if light:
-        sky0, sky1, far = "#6d9bcb", "#c4d8ea", "#7c95a6"
-        g0, g1, r0, r1 = "#7a9f63", "#55783f", "#9a9ea6", "#62666f"
-        line, ka, kb, post = "#eef1f5", "#c8493f", "#eceef2", "#59626e"
-    else:
-        sky0, sky1, far = "#0c1220", "#283350", "#182033"
-        g0, g1, r0, r1 = "#1b2823", "#101814", "#30353f", "#1b1f27"
-        line, ka, kb, post = "#6a7384", "#6e2b2b", "#555c69", "#0f1420"
-    W, H = float(W), float(H)
-    hz = H * 0.40
-    n = 14
-    for i in range(n):                                  # небо: полосы от зенита к горизонту
-        c.create_rectangle(0, hz * i / n, W, hz * (i + 1) / n + 1, fill=mix(sky0, sky1, i / (n - 1.0)), outline="", tags=tag)
-    pts = [0, hz + 1]
-    for i in range(25):                                 # дальний план: холмы и лес одной линией
-        x = W * i / 24.0
-        pts += [x, hz - (5 + 9 * abs(math.sin(i * 0.9 + 1.3)) + 5 * math.sin(i * 2.3)) * H / 420.0]
-    pts += [W, hz + 1]
-    c.create_polygon(pts, fill=far, outline="", tags=tag)
-    m = 10
-    for i in range(m):                                  # земля
-        c.create_rectangle(0, hz + (H - hz) * i / m, W, hz + (H - hz) * (i + 1) / m + 1, fill=mix(g0, g1, i / (m - 1.0)), outline="", tags=tag)
-    vx, xl, xr = W * 0.56, W * 0.10, W * 0.94                 # точка схода и края дороги у нижней кромки
-    px = lambda edge, t: vx + (edge - vx) * t
-    py = lambda t: hz + (H - hz) * t
-    ts = [1.0 / (1.0 + k * 0.42) for k in range(15)] + [0.0]   # равные отрезки дороги в перспективе
-    for k in range(len(ts) - 1):                        # асфальт: ближе — светлее
-        t0, t1 = ts[k], ts[k + 1]
-        c.create_polygon(px(xl, t0), py(t0), px(xr, t0), py(t0), px(xr, t1), py(t1), px(xl, t1), py(t1),
-                         fill=mix(r1, r0, t0 ** 0.7), outline="", tags=tag)
-    lw = W * 0.012
-    for edge, sgn in ((xl, 1), (xr, -1)):               # белые линии по краям
-        c.create_polygon(px(edge, 1), H, px(edge + sgn * lw * 2, 1), H, px(edge, 0) + sgn * 0.5, hz, px(edge, 0), hz,
-                         fill=line, outline="", tags=tag)
-    if kind == "road":                                  # шоссе: прерывистая осевая и столбики
-        mid = (xl + xr) / 2.0
-        for k in range(0, len(ts) - 1, 2):
-            t0, t1 = ts[k], ts[k + 1]
-            c.create_polygon(px(mid - lw, t0), py(t0), px(mid + lw, t0), py(t0), px(mid + lw, t1), py(t1), px(mid - lw, t1), py(t1),
-                             fill=line, outline="", tags=tag)
-        for k in range(1, 9, 2):
-            t = ts[k]
-            for edge, sgn in ((xl, -1), (xr, 1)):
-                x, y, hh = px(edge + sgn * W * 0.05, t), py(t), (H - hz) * 0.16 * t
-                c.create_line(x, y, x, y - hh, fill=post, width=max(1, int(4 * t)), tags=tag)
-                c.create_rectangle(x - 3 * t, y - hh, x + 3 * t, y - hh + 5 * t, fill=line, outline="", tags=tag)
-    else:                                               # трасса: красно-белый поребрик слева, отбойник справа
-        kw = W * 0.045
-        for k in range(len(ts) - 1):
-            t0, t1 = ts[k], ts[k + 1]
-            c.create_polygon(px(xl - kw, t0), py(t0), px(xl, t0), py(t0), px(xl, t1), py(t1), px(xl - kw, t1), py(t1),
-                             fill=ka if k % 2 == 0 else kb, outline="", tags=tag)
-        bx = xr + W * 0.07
-        c.create_polygon(px(bx, 1), H, px(bx, 1), py(1) - (H - hz) * 0.10, px(bx, 0), hz, fill=post, outline="", tags=tag)
-        c.create_line(px(bx, 1), py(1) - (H - hz) * 0.10, px(bx, 0), hz, fill=line, tags=tag)
-    c.tag_lower(tag)
+def draw_launcher_backdrop(canvas, width, height, base=None):
+    """Мягкий свет и тонкие линии на нейтральном фоне лаунчера."""
+    base = base or UI_BG
+    key = (width, height, base, UI_THEME_NAME)
+    if width < 2 or height < 2 or key == getattr(canvas, "_backdrop_key", None):
+        return
+    canvas._backdrop_key = key
+    tag = "launcher_bg"
+    canvas.delete(tag)
+    light = UI_THEME_NAME == "light"
+    glow = "#d6deed" if light else "#303b52"
+    for i in range(24):
+        start = width * i / 24
+        end = width * (i + 1) / 24
+        strength = (i / 23) ** 2 * .64
+        canvas.create_rectangle(start, 0, end + 1, height, fill=mix(base, glow, strength), outline="", tags=tag)
+    ink = mix(base, "#93a5c1", .28 if light else .23)
+    limit = min(8, max(2, height // 28))
+    for i in range(limit):
+        dx = i * max(12, width * .042)
+        canvas.create_line(width * .36 + dx, height + 4, width * .64 + dx, height * .64,
+                           width * .77 + dx, height * .63, width * .96 + dx, -4,
+                           smooth=True, width=1, fill=ink, tags=tag)
+    canvas.tag_lower(tag)
 
 
 def flash_saved(btn, restore):
@@ -1651,6 +1647,8 @@ EN.update({
     "Сохранено, оверлей перезапущен.": "Saved, overlay restarted.",
     "Сохранить и применить": "Save and apply", "Перезапустить оверлей": "Restart overlay", "Оверлей перезапущен.": "Overlay restarted.",
     "Сохранено и применено — оверлей обновился на лету.": "Saved and applied — the overlay updated live.",
+    "Изменения применяются на лету.": "Changes apply live.",
+    "Не удалось сохранить изменения оверлея.": "Could not save overlay changes.",
     "Сохранено. Изменения применятся при следующем запуске оверлея.": "Saved. Changes apply the next time the overlay starts.",
     "Нет файла": "File missing", "Положение сброшено — применится при следующем запуске.": "Positions reset — applies on the next start.",
     "Карты трасс": "Track maps", "Стереть все сохранённые карты трасс?\nОни нарисуются заново за пару кругов.":
@@ -1826,7 +1824,8 @@ EN.update({
     "Пит-уолл": "Pit Wall",
     "Полночь": "Midnight",
     "Медь": "Copper",
-    "Панели оверлея": "Overlay panels",
+    "ВКЛ": "ON", "ВЫКЛ": "OFF",
+    "Панели оверлея": "Overlay panels", "Панели": "Panels", "Предпросмотр": "Preview", "Настройки": "Settings",
     "Предпросмотр заставки": "Intro preview",
     "Воспроизвести": "Play",
     "Открыть сессию": "Open session",
@@ -2177,7 +2176,6 @@ TIPS = {
     "Сравнивать": "С каким кругом сравнивается текущий: лучшим или предыдущим.",
     "Зелёный горит, секунд": "Сколько секунд после старта горят зелёные огни.",
 }
-ADV_CARDS = ("Цвета", "Бегущая строка", "Шапка таблицы", "Выделение в таблице", "Оформление")                 # в простом виде эти разделы прячутся (поиск и кнопка «Все настройки» показывают их)
 NAV_ICONS = {"general": "⚙", "standings": "≡", "relative": "⇅", "gaps": "⚔", "pedals": "◔", "speedo": "◎", "delta": "Δ",
              "micro": "▦", "bestlap": "★", "fuel": "◍", "tyres": "◐", "engine": "✦", "limiter": "⚑", "pitplan": "⏱", "trackmap": "⌖",
              "radar": "◉", "weather": "☁", "lights": "●", "laplog": "☰", "alerts": "⚠", "sesstime": "◷", "clock": "◷"}
@@ -2503,57 +2501,48 @@ class Intro:
             cv.create_text(cx, ty + 98, text="v" + APP_VERSION, font=self.f3, fill=mix(UI_BG, UI_DIM, q))
 
 
-class NavSwitch(tk.Canvas):
-    """2.14: индикатор в левом меню — маленький тумблер вместо точки. Понимает тот же config, что и прежняя метка:
-    text="●" — включено (цвет акцента), "○" — выключено, "" — пусто; bg — фон строки."""
-    W, H = 26, 16
+def overlay_nav_row(parent, text, cmd, has_status, icon):
+    row = tk.Frame(parent, bg=UI_PANEL, cursor="hand2")
+    ic = tk.Label(row, text=icon, bg=UI_PANEL, fg=UI_DIM, font=("Segoe UI Symbol", 11), width=2, anchor="center",
+                  cursor="hand2")
+    ic.pack(side="left", padx=(9, 3))
+    row._icon = ic
+    status = tk.Label(row, bg=UI_FIELD, fg=UI_DIM, font=("Segoe UI Semibold", 8), width=5, pady=1,
+                      borderwidth=0, cursor="hand2")
+    if has_status:
+        status.pack(side="right", padx=(3, 7))
+    lbl = tk.Label(row, text=tr(text), bg=UI_PANEL, fg=UI_FG, font=("Segoe UI", 10),
+                   anchor="w", justify="left", padx=2, pady=5)
+    lbl.pack(side="left", fill="x", expand=True)
+    lbl.bind("<Configure>", lambda e: lbl.config(wraplength=max(32, e.width - 4))
+             if int(lbl.cget("wraplength")) != max(32, e.width - 4) else None)
+    for w in (row, lbl, status, ic):
+        w.bind("<Button-1>", lambda e: cmd())
+        w.bind("<Enter>", lambda e: nav_hover(row, (row, lbl, ic), lbl, True))
+        w.bind("<Leave>", lambda e: nav_hover(row, (row, lbl, ic), lbl, False))
+    return row, lbl, status
 
-    def __init__(self, parent, text="", bg=None, **kw):
-        self._txt = text
-        super().__init__(parent, width=self.W + 12, height=self.H, bg=bg or UI_PANEL, highlightthickness=0, borderwidth=0)
-        ACCENT_DRAWN.add(self)
-        self.draw()
 
-    def configure(self, cnf=None, **kw):
-        if cnf is None and not kw:
-            return super().configure()
-        kw = dict(cnf or {}, **kw)
-        redraw = "text" in kw or "bg" in kw or "background" in kw
-        if "text" in kw:
-            self._txt = kw.pop("text")
-        for k in ("fg", "foreground", "font", "padx", "pady"):
-            kw.pop(k, None)
-        if kw:
-            super().configure(**kw)
-        if redraw:
-            self.draw()
+def overlay_nav_status(status, on):
+    text = tr("ВКЛ") if on else tr("ВЫКЛ")
+    enabled_fg = "#175735" if UI_THEME_NAME == "light" else UI_GREEN
+    status.config(text=text, fg=enabled_fg if on else UI_DIM,
+                  bg=mix(UI_PANEL, UI_GREEN, 0.17) if on else mix(UI_PANEL, UI_DIM, 0.12))
 
-    config = configure
 
-    def cget(self, key):
-        return self._txt if key == "text" else super().cget(key)
+def overlay_nav_select(row, label, selected):
+    bg = UI_FIELD if selected else UI_PANEL
+    for widget in (row, label, row._icon):
+        widget.config(bg=bg)
+    label.config(font=("Segoe UI Semibold" if selected else "Segoe UI", 10))
+    _nav_icon(row, selected)
 
-    def draw(self):
-        try:
-            self.delete("all")
-            want = self.W + 12 if self._txt in ("●", "○") else 6
-            if int(super().cget("width")) != want:
-                super().configure(width=want)
-            if self._txt not in ("●", "○"):
-                return
-            on = self._txt == "●"
-            bg = str(super().cget("bg"))
-            col = UI_ACCENT if on else UI_OFF
-            W, H, x0 = self.W, self.H, 4
-            r = H / 2
-            self.create_oval(x0, 0, x0 + H, H, fill=col, outline=col)
-            self.create_oval(x0 + W - H, 0, x0 + W, H, fill=col, outline=col)
-            self.create_rectangle(x0 + r, 0, x0 + W - r, H, fill=col, outline=col)
-            kx = x0 + (W - r if on else r)
-            knob = UI_ACCENT_FG if on else (UI_KNOB_OFF if valid_hex(bg) else "#9aa3b2")
-            self.create_oval(kx - r + 3, 3, kx + r - 3, H - 3, fill=knob, outline="")
-        except tk.TclError:
-            pass
+
+def overlay_nav_heading(parent, title):
+    heading = tk.Frame(parent, bg=UI_PANEL)
+    tk.Label(heading, text=tr(title), bg=UI_PANEL, fg=UI_DIM, font=("Segoe UI Semibold", 9)).pack(side="left")
+    tk.Frame(heading, bg=UI_BORDER, height=1).pack(side="left", fill="x", expand=True, padx=(8, 0))
+    return heading
 
 
 def nav_search(parent, var, bg):
@@ -2775,7 +2764,7 @@ class Ets2Page(ttk.Frame):
              "trip": "Топливо, расстояние и время до цели, груз и повреждения одним окном.",
              "map": "Карта Европы с положением грузовика. Тайлы докачиваются из интернета по мере поездки и кэшируются в папке ets2_tiles.",
              "convoy": "Список друзей из конвоя TruckersMP: кто в сети, где и как далеко от вас."}
-    RW = 500
+    RW = 390
 
     def __init__(self, parent, app):
         super().__init__(parent, padding=12)
@@ -2815,16 +2804,12 @@ class Ets2Page(ttk.Frame):
         self.title.grid(row=0, column=0, sticky="w")
         self.note = ttk.Label(center, text="", style="Dim.TLabel", wraplength=640, justify="left")
         self.note.grid(row=1, column=0, sticky="w", pady=(2, 10))
-        self.pbox = RoundBox(center, radius=16, fill=MOCK_BG, border=mix(UI_BORDER, UI_DIM, 0.3))
+        self.pbox = RoundBox(center, radius=16, fill=UI_BG, border=UI_BORDER)
         self.pbox.grid(row=2, column=0, sticky="n")
-        self.pwrap = tk.Canvas(self.pbox.inner, bg=MOCK_BG, highlightthickness=0, borderwidth=0, width=200, height=120)
-        self.pwrap._no_tint = True                          # сцена «как в игре», окно оверлея лежит поверх неё
+        self.pwrap = tk.Canvas(self.pbox.inner, bg=UI_BG, highlightthickness=0, borderwidth=0, width=200, height=120)
+        self.pwrap._no_tint = True
         self.pwrap.pack(padx=11, pady=11)
         self._pv_child, self._scene_key = None, None
-        self.btn_bg = ttk.Button(center, style="Mini.TButton", width=0, command=self.app.toggle_pv_bg,
-                                 text=tr("Фон: день") if self.app.cfg.get("pv_bg", "dark") == "light" else tr("Фон: ночь"))
-        self.btn_bg.grid(row=0, column=0, sticky="e")
-        Tip(self.btn_bg, "Фон предпросмотра: ночное или дневное шоссе — проверить, как окна читаются на тёмной и светлой картинке.")
         self.ctrl = ttk.Frame(center)
         self.ctrl.grid(row=3, column=0, sticky="w", pady=(10, 0))
         # --- снизу, как у остальных игр: сохранить слева, запуск/перемещение/«Ещё» справа, статус строкой ниже ---
@@ -2839,8 +2824,7 @@ class Ets2Page(ttk.Frame):
         mm.add_command(label=tr("Сбросить положение окон"), command=self.reset_pos)
         more.configure(menu=mm)
         more.pack(side="right")
-        ttk.Button(bar, text="Сохранить и перезапустить оверлей", style="Accent.TButton", command=lambda: self.start(False)).pack(side="right", padx=(0, 8))
-        self.btn_save = ttk.Button(bar, text="Сохранить", command=self.save_click)
+        self.btn_save = ttk.Button(bar, text="Сохранить", style="Accent.TButton", command=self.save_click)
         self.btn_save.pack(side="right", padx=(0, 8))
         self.btn_start = ttk.Button(bar, text="Запустить оверлей (ETS2)", command=self.run_or_stop, style="Ghost.TButton")
         self.btn_start.pack(side="right", padx=(0, 20))
@@ -2876,60 +2860,35 @@ class Ets2Page(ttk.Frame):
 
     # ---- левый список ----
     def build_nav(self):
-        nav = self.nav = tk.Frame(self.app.navhost, bg=UI_PANEL, width=268)
-        nav.pack_propagate(False)
-        tk.Label(nav, text="ПАНЕЛИ ОВЕРЛЕЯ", bg=UI_PANEL, fg=UI_DIM, font=("Segoe UI Semibold", 9), anchor="w").pack(fill="x", padx=20, pady=(12, 4))
-        prog = tk.Frame(nav, bg=UI_PANEL)
-        prog.pack(side="bottom", fill="x", pady=(0, 6))
-        mid = tk.Frame(nav, bg=UI_PANEL)
-        mid.pack(side="top", fill="both", expand=True)
-        rpad = 4 if self.app.root.winfo_screenheight() < 1000 else 8
-
-        def make_row(text, cmd, dot=True, parent=None, icon=""):
-            row = tk.Frame(parent or mid, bg=UI_PANEL, cursor="hand2")
-            row.pack(fill="x", padx=8)
-            strip = tk.Frame(row, bg=UI_PANEL, width=2)
-            strip.pack(side="left", fill="y")
-            ic = tk.Label(row, text=icon, bg=UI_PANEL, fg=UI_DIM, font=("Segoe UI Symbol", 12), width=2, anchor="center", cursor="hand2")
-            ic.pack(side="left", padx=(10, 0))
-            row._icon = ic
-            d = NavSwitch(row, text="", bg=UI_PANEL)
-            d.pack(side="right")
-            lbl = tk.Label(row, text=tr(text), bg=UI_PANEL, fg=UI_FG, font=("Segoe UI", 11), anchor="w", padx=8, pady=rpad)
-            lbl.pack(side="left", fill="x", expand=True)
-            for w in (row, lbl, d, strip, ic):
-                w.bind("<Button-1>", lambda e: cmd())
-
-            def hov(on, row=row, lbl=lbl, d=d):
-                nav_hover(row, (row, lbl, d, row._icon), lbl, on)
-            for w in (row, lbl, d, strip, ic):
-                w.bind("<Enter>", lambda e, h=hov: h(True), add="+")
-                w.bind("<Leave>", lambda e, h=hov: h(False), add="+")
-            return row, lbl, d, strip
+        nav = self.nav = tk.Frame(self.app.navhost, bg=UI_PANEL)
+        tk.Label(nav, text=tr("Панели оверлея"), bg=UI_PANEL, fg=UI_FG, font=("Segoe UI Semibold", 12),
+                 anchor="w").pack(fill="x", padx=16, pady=(12, 8))
         titles = dict(self.PAGES)
-        for gname, keys in self.GROUPS:
-            if gname:
-                tk.Label(mid, text=tr(gname).upper(), bg=UI_PANEL, fg=UI_DIM, font=("Segoe UI Semibold", 9), anchor="w", padx=20, pady=6).pack(fill="x")
-            for k in keys:
-                self.rows_ui[k] = make_row(titles[k], lambda k=k: self.open_page(k), icon=self.ICONS.get(k, "•"))
-        tk.Frame(prog, bg=UI_BORDER, height=1).pack(fill="x", padx=14, pady=(6, 0))
-        tk.Label(prog, text="ПРОГРАММА", bg=UI_PANEL, fg=UI_DIM, font=("Segoe UI Semibold", 9), anchor="w").pack(fill="x", padx=20, pady=(8, 2))
-        make_row("Статистика", self.app.show_stats, dot=False, parent=prog, icon="▤")
-        make_row("Настройки лаунчера", self.app.show_settings, dot=False, parent=prog, icon="⚙")
+        for group, keys in self.GROUPS:
+            if group:
+                overlay_nav_heading(nav, group).pack(fill="x", padx=13, pady=(12, 4))
+            for key in keys:
+                parts = overlay_nav_row(nav, titles[key], lambda k=key: self.open_page(k), key in self.WIN,
+                                        self.ICONS.get(key, "•"))
+                parts[0].pack(fill="x", padx=8, pady=1)
+                self.rows_ui[key] = parts
+        program = tk.Frame(nav, bg=UI_PANEL)
+        program.pack(side="bottom", fill="x", pady=(0, 6))
+        overlay_nav_heading(program, "Программа").pack(fill="x", padx=13, pady=(12, 4))
+        for title, command, icon in (("Статистика", self.app.show_stats, "▤"), ("Настройки лаунчера", self.app.show_settings, "⚙")):
+            overlay_nav_row(program, title, command, False, icon)[0].pack(fill="x", padx=8, pady=1)
         self.refresh_dots()
 
     def refresh_dots(self):
-        for k, (row, lbl, dot, strip) in self.rows_ui.items():
-            wk = self.WIN.get(k)
-            dot.config(text=("●" if self.v[wk].get() else "○") if wk else "")
-            sel = k == self.key
-            bg = UI_FIELD if sel else UI_PANEL
-            for w in (row, lbl, dot, row._icon):
-                w.config(bg=bg)
-            _nav_icon(row, sel)
+        for key, (row, label, status) in self.rows_ui.items():
+            overlay_nav_select(row, label, key == self.key)
+            if key in self.WIN:
+                overlay_nav_status(status, bool(self.v[self.WIN[key]].get()))
 
     # ---- страницы ----
     def open_page(self, key):
+        changed = key != self.key
+        animate(self.pwrap, "enter", 0, lambda _: None)
         self.key = key
         self.title.config(text=tr(dict(self.PAGES)[key]))
         self.note.config(text=tr(self.NOTES[key]))
@@ -2947,6 +2906,9 @@ class Ets2Page(ttk.Frame):
         self.refresh_dots()
         self.scroll.yview_moveto(0)
         self.show_preview({"general": "dash"}.get(key, key))
+        child = self._pv_child
+        if changed and UI_ANIM and self.pwrap.winfo_viewable() and child is not None and child.winfo_exists():
+            animate_preview(child, self.pwrap, self.redraw_preview)
         translate_tree(self.settings)
         slide_in(self.scroll, self._swin, self.title)
 
@@ -2959,7 +2921,9 @@ class Ets2Page(ttk.Frame):
         return f
 
     def tgl(self, parent, key, text):
-        Toggle(parent, text, self.v[key], bg=UI_BG, command=self.toggled).pack(anchor="w", pady=3)
+        toggle = Toggle(parent, text, self.v[key], bg=UI_BG, command=self.toggled)
+        toggle.lbl.config(wraplength=250, justify="left")
+        toggle.pack(anchor="w", pady=3)
 
     def toggled(self):
         self.save()
@@ -2976,7 +2940,7 @@ class Ets2Page(ttk.Frame):
         row = tk.Frame(f, bg=UI_BG)
         row.pack(fill="x", pady=(6, 0))
         tk.Label(row, text=tr("Фон и рамка окна"), bg=UI_BG, fg=UI_FG, font=("Segoe UI", 10)).pack(side="left")
-        cb = ttk.Combobox(row, textvariable=var, values=[tr(n) for n in names.values()], width=24, state="readonly")
+        cb = ttk.Combobox(row, textvariable=var, values=[tr(n) for n in names.values()], width=20, state="readonly")
         cb.pack(side="left", padx=(8, 0))
 
         def chosen(e=None, key=key, var=var):
@@ -2997,7 +2961,7 @@ class Ets2Page(ttk.Frame):
         f = self.card("Игра и плагин телеметрии")
         row = tk.Frame(f, bg=UI_BG)
         row.pack(fill="x")
-        ttk.Entry(row, textvariable=self.dir_var).pack(side="left", fill="x", expand=True)
+        ttk.Entry(f, textvariable=self.dir_var).pack(fill="x", before=row, pady=(0, 5))
         ttk.Button(row, text="Выбрать папку…", command=self.browse).pack(side="left", padx=(6, 0))
         ttk.Button(row, text="Найти в Steam", command=self.autodetect).pack(side="left", padx=(6, 0))
         self.plugin_lbl = tk.Label(f, text="", bg=UI_BG, fg=UI_DIM, font=("Segoe UI", 9), anchor="w", justify="left", wraplength=self.RW - 90)
@@ -3017,7 +2981,7 @@ class Ets2Page(ttk.Frame):
         for i, name in enumerate(ETS2.THEME_ORDER):
             t = ETS2.THEMES[name]
             cv = tk.Canvas(sw, width=118, height=46, bg=UI_BG, highlightthickness=2, highlightbackground=UI_BG, cursor="hand2")
-            cv.grid(row=i // 3, column=i % 3, padx=(0, 6), pady=(0, 6))
+            cv.grid(row=i // 2, column=i % 2, padx=(0, 6), pady=(0, 6))
             cv.create_rectangle(3, 3, 115, 43, fill=t[1], outline=t[3])
             cv.create_rectangle(3, 3, 115, 15, fill=t[2], outline="")
             cv.create_rectangle(3, 3, 6, 15, fill=t[6], outline="")
@@ -3031,11 +2995,11 @@ class Ets2Page(ttk.Frame):
         row = tk.Frame(f, bg=UI_BG)
         row.pack(fill="x", pady=(4, 0))
         tk.Label(row, text=tr("Непрозрачность окон"), bg=UI_BG, fg=UI_FG, font=("Segoe UI", 10)).pack(side="left")
-        ttk.Scale(row, from_=0.3, to=1.0, variable=self.alpha_var, length=200, command=lambda v: self.after_idle(self.save_quiet)).pack(side="left", padx=(10, 0))
+        ttk.Scale(row, from_=0.3, to=1.0, variable=self.alpha_var, length=122, command=lambda v: self.after_idle(self.save_quiet)).pack(side="left", padx=(10, 0))
         row = tk.Frame(f, bg=UI_BG)
         row.pack(fill="x", pady=(6, 0))
         tk.Label(row, text=tr("Стиль окон"), bg=UI_BG, fg=UI_FG, font=("Segoe UI", 10)).pack(side="left")
-        cb = ttk.Combobox(row, textvariable=self.wstyle_var, values=[tr(n) for n in self.wstyle_names.values()], width=34, state="readonly")
+        cb = ttk.Combobox(row, textvariable=self.wstyle_var, values=[tr(n) for n in self.wstyle_names.values()], width=21, state="readonly")
         cb.pack(side="left", padx=(8, 0))
         cb.bind("<<ComboboxSelected>>", lambda e: self.wstyle_changed())
         self.hint(f, "Форма углов и цветная метка у заголовков — как в оверлеях других игр.")
@@ -3045,7 +3009,7 @@ class Ets2Page(ttk.Frame):
         names = {-1: "Для каждого окна отдельно"}
         names.update(dict(ETS2.FRAME_LEVELS))
         fvar = tk.StringVar(value=names.get(int(self.cfg.get("frame_all", -1)), names[-1]))
-        fcb = ttk.Combobox(row, textvariable=fvar, values=[tr(n) for n in names.values()], width=26, state="readonly")
+        fcb = ttk.Combobox(row, textvariable=fvar, values=[tr(n) for n in names.values()], width=17, state="readonly")
         fcb.pack(side="left", padx=(8, 0))
 
         def frame_all_chosen(e=None):
@@ -3078,10 +3042,10 @@ class Ets2Page(ttk.Frame):
         row = tk.Frame(f, bg=UI_BG)
         row.pack(fill="x", pady=(6, 0))
         tk.Label(row, text=tr("Клавиши экранов"), bg=UI_BG, fg=UI_FG, font=("Segoe UI", 10)).pack(side="left")
-        kb = ttk.Combobox(row, textvariable=self.keys_var, values=list(self.KEYSETS.values()), width=26, state="readonly")
+        kb = ttk.Combobox(row, textvariable=self.keys_var, values=list(self.KEYSETS.values()), width=17, state="readonly")
         kb.pack(side="left", padx=(8, 6))
         kb.bind("<<ComboboxSelected>>", lambda e: self.save())
-        ttk.Button(row, text="Назначить…", command=self.bind_dialog).pack(side="left")
+        ttk.Button(f, text="Назначить…", command=self.bind_dialog).pack(anchor="w", pady=(4, 0))
         self.hint(f, "Экраны: 1 обзор, 2 груз, 3 урон, 4 топливо, 5 двигатель, 6 рейс, 7 карта (колесо мыши — масштаб). Клавиши работают поверх игры; свои кнопки можно назначить и на руль.")
         self.scr_btns = []
         for i, n in enumerate(ETS2.MfdWin.TABS):
@@ -3097,7 +3061,7 @@ class Ets2Page(ttk.Frame):
         row = tk.Frame(f, bg=UI_BG)
         row.pack(fill="x", pady=(6, 0))
         tk.Label(row, text=tr("Вид"), bg=UI_BG, fg=UI_FG, font=("Segoe UI", 10)).pack(side="left")
-        cb = ttk.Combobox(row, textvariable=self.dash_var, values=list(self.dash_names.values()), width=40, state="readonly")
+        cb = ttk.Combobox(row, textvariable=self.dash_var, values=list(self.dash_names.values()), width=24, state="readonly")
         cb.pack(side="left", padx=(8, 0))
         cb.bind("<<ComboboxSelected>>", lambda e: self.look_changed())
         self.tgl(f, "mph", "Мили и мили в час вместо километров")
@@ -3144,7 +3108,7 @@ class Ets2Page(ttk.Frame):
         self.preview = self.map_cv = None
         self._pv_min = (0, 0)
         if kind == "map":
-            self.map_cv = tk.Canvas(self.pwrap, width=360, height=360, bg=MOCK_BG, highlightthickness=0)
+            self.map_cv = tk.Canvas(self.pwrap, width=360, height=360, bg=UI_BG, highlightthickness=0)
             self.place_preview(self.map_cv)
             self.map_tm = getattr(self, "map_tm", None) or (ETS2.TileMap() if ETS2.HAVE_PIL else None)
             self.map_t0 = time.monotonic()
@@ -3172,32 +3136,25 @@ class Ets2Page(ttk.Frame):
         self.fit_scene()
 
     def fit_scene(self):
-        """Сцена-шоссе под окном предпросмотра: размер — окно плюс поля; перерисовывается, только если что-то изменилось."""
+        """Подгоняет нейтральное поле предпросмотра под размер панели."""
         ch = self._pv_child
         try:
             if ch is None or not ch.winfo_exists():
                 return
+            ch.configure(bg=UI_BG)
             w, h = int(float(ch.cget("width"))), int(float(ch.cget("height")))
-            light = self.app.cfg.get("pv_bg", "dark") == "light"
             mw, mh = getattr(self, "_pv_min", (0, 0))
-            key = (w, h, light, str(ch), mw, mh)
+            key = (w, h, str(ch), mw, mh)
             if key == self._scene_key:
                 return
             self._scene_key = key
             W, H = max(w, mw) + 2 * self.SCENE_MX, max(h, mh) + 2 * self.SCENE_MY
             cv = self.pwrap
-            cv.delete("all")
+            cv.delete("!launcher_bg")
             cv.config(width=W, height=H)
-            draw_scene(cv, W, H, "road", light)
+            draw_launcher_backdrop(cv, W, H)
             cv.create_window((W - w) // 2, (H - h) // 2, window=ch, anchor="nw")
         except tk.TclError:
-            pass
-
-    def on_pv_bg(self):
-        try:
-            self.btn_bg.config(text=tr("Фон: день") if self.app.cfg.get("pv_bg", "dark") == "light" else tr("Фон: ночь"))
-            self.fit_scene()
-        except (tk.TclError, AttributeError):
             pass
 
     def pick_dash(self, name):
@@ -3248,6 +3205,8 @@ class Ets2Page(ttk.Frame):
         self.redraw_preview()
 
     def redraw_preview(self):
+        if "enter" in getattr(self.pwrap, "_anims", {}):
+            return
         try:
             if self.map_cv is not None and self.map_tm is not None:
                 d = ETS2.DemoReader().read()
@@ -3278,8 +3237,8 @@ class Ets2Page(ttk.Frame):
 
     def save_click(self):
         self.save()
-        self.app.say("Сохранено. Запущенный оверлей подхватит настройки после перезапуска.")
-        flash_saved(self.btn_save, lambda: self.btn_save.configure(text=tr("Сохранить"), style="TButton"))
+        self.app.say(tr("Изменения применяются на лету.") if self.running() else tr("Всё сохранено"))
+        flash_saved(self.btn_save, lambda: self.btn_save.configure(text=tr("Сохранить"), style="Accent.TButton"))
 
     def move_on(self):
         """Режим перемещения включён у запущенного оверлея (по его state-файлу)."""
@@ -3721,7 +3680,8 @@ class Brand(tk.Frame):
 class ProfilePanel(ttk.Frame):
     GH = 640                                            # высота общего предпросмотра
     PW, PH = 680, 440                                   # размер предпросмотра
-    RW = 520                                            # ширина колонки настроек справа
+    RW = 390                                            # максимальная ширина настроек справа
+    PREVIEW_PAD = 6
     NAMES = ["A. FUOCO", "S. BUEMI", "K. ESTRE", "VLADIMIR", "A. LYNN", "F. ALBU", "J. ALOMAR", "P. KUBICA",
              "R. LIETZ", "D. HARPER", "N. CATSB", "N. MOLLER", "J. LOPEZ", "M. CRESS"]
     CLS = ["#ff4d4d", "#ff4d4d", "#ff4d4d", "#2fd27e", "#ff4d4d", "#3a8dff", "#3a8dff", "#3a8dff",
@@ -3777,7 +3737,7 @@ class ProfilePanel(ttk.Frame):
         self._tm = self.mode_val("theme_mode")
         self.v["theme_mode"].trace_add("write", lambda *a: self.on_theme_mode())
         self.show_page("general")
-        self.after(1200, lambda: setattr(self, "_armed", True))      # правки при построении окна «несохранёнными» не считаем
+        self._armed = True
 
     def saved_layouts(self):
         lay = read_json(profile_path(self.game)).get("layouts")
@@ -3982,17 +3942,16 @@ class ProfilePanel(ttk.Frame):
     # ---------- каркас ----------
     def build_ui(self):
         self.columnconfigure(0, weight=1)
-        self.rowconfigure(0, weight=1)
-        nav = self.nav = tk.Frame(self.app.navhost, bg=UI_PANEL, width=268)
+        self.rowconfigure(1, weight=1)
+        nav = self.nav = tk.Frame(self.app.navhost, bg=UI_PANEL)
         nav.pack_propagate(False)
-        tk.Label(nav, text="ПАНЕЛИ ОВЕРЛЕЯ", bg=UI_PANEL, fg=UI_DIM, font=("Segoe UI Semibold", 9),
-                 anchor="w").pack(fill="x", padx=20, pady=(12, 4))
+        tk.Label(nav, text=tr("Панели оверлея"), bg=UI_PANEL, fg=UI_FG, font=("Segoe UI Semibold", 12),
+                 anchor="w").pack(fill="x", padx=16, pady=(12, 8))
         self.q = tk.StringVar()
         qbox, qe = nav_search(nav, self.q, UI_PANEL)
         qbox.pack(fill="x", padx=12, pady=(0, 6))
         self.q.trace_add("write", lambda *a: self.nav_filter(self.q.get()))
 
-        # «Программа» закреплена внизу, список панелей над ней прокручивается — на низких экранах ничего не пропадает
         mid = tk.Frame(nav, bg=UI_PANEL)
         mid.pack(side="top", fill="both", expand=True)
         ncv = tk.Canvas(mid, bg=UI_PANEL, highlightthickness=0, borderwidth=0)
@@ -4005,73 +3964,50 @@ class ProfilePanel(ttk.Frame):
         ncv.bind("<Configure>", lambda e: ncv.itemconfigure(nwin, width=e.width))
         inner.bind("<Configure>", lambda e: ncv.configure(scrollregion=ncv.bbox("all")))
         enable_wheel(ncv, mid)
-        tight = self.app.root.winfo_screenheight() < 1000
-        rpad = 4 if tight else 8
-
-        def make_row(text, cmd, dot=True, parent=None, icon=""):
-            row = tk.Frame(parent or inner, bg=UI_PANEL, cursor="hand2")
-            row.pack(fill="x", padx=8)
-            strip = tk.Frame(row, bg=UI_PANEL, width=2)
-            strip.pack(side="left", fill="y")
-            ic = tk.Label(row, text=icon, bg=UI_PANEL, fg=UI_DIM, font=("Segoe UI Symbol", 12), width=2, anchor="center",
-                          cursor="hand2")
-            ic.pack(side="left", padx=(10, 0))
-            row._icon = ic
-            ic.bind("<Button-1>", lambda e: cmd())
-            d = NavSwitch(row, text="●" if dot else "", bg=UI_PANEL)
-            d.pack(side="right")
-            lbl = tk.Label(row, text=tr(text), bg=UI_PANEL, fg=UI_FG, font=("Segoe UI", 11), anchor="w", padx=8, pady=rpad)
-            lbl.pack(side="left", fill="x", expand=True)
-            for w in (row, lbl, d, strip):
-                w.bind("<Button-1>", lambda e: cmd())
-
-            def hov(on, row=row, lbl=lbl, d=d):
-                nav_hover(row, (row, lbl, d, row._icon), lbl, on)
-            for w in (row, lbl, d, strip, ic):
-                w.bind("<Enter>", lambda e, h=hov: h(True), add="+")
-                w.bind("<Leave>", lambda e, h=hov: h(False), add="+")
-            return row, lbl, d, strip
         self._navitems = []                               # (ключ страницы, заголовок группы или None, виджет)
-        titles = {k: t for k, t, _ in self.pages()}
+        pages = {k: (t, elem) for k, t, elem in self.pages()}
         for gname, keys in PAGE_GROUPS:
-            ks = [k for k in keys if k in titles]
+            ks = [k for k in keys if k in pages]
             if not ks:
                 continue
             if gname:
-                hd = tk.Label(inner, text=tr(gname).upper(), bg=UI_PANEL, fg=UI_DIM, font=("Segoe UI Semibold", 9), anchor="w", padx=20, pady=6)
-                self._navitems.append((None, gname, hd))
+                self._navitems.append((None, gname, overlay_nav_heading(inner, gname)))
             for key in ks:
-                self.rows_ui[key] = make_row(titles[key], lambda k=key: self.open_page(k), icon=NAV_ICONS.get(key, "•"))
+                title, elem = pages[key]
+                self.rows_ui[key] = overlay_nav_row(inner, title, lambda k=key: self.open_page(k), elem is not None, NAV_ICONS.get(key, "•"))
                 self._navitems.append((key, gname, self.rows_ui[key][0]))
                 if key in NAV_TIPS:
                     Tip(self.rows_ui[key][1], NAV_TIPS[key])
         self._nav_inner, self._nav_canvas = inner, ncv
         self.nav_filter("")
-        self.extra_ui = {}
+        head = tk.Frame(self, bg=UI_BG)
+        head.grid(row=0, column=0, columnspan=2, sticky="ew", pady=(0, 16))
+        self.title = tk.Label(head, text="", bg=UI_BG, fg=UI_FG, anchor="w", font=("Segoe UI Semibold", 19))
+        self.title.pack(fill="x")
+        self.note = tk.Label(head, text="", bg=UI_BG, fg=UI_DIM, anchor="w", justify="left",
+                             font=("Segoe UI", 9), wraplength=480)
+        self.note.pack(fill="x", pady=(2, 0))
+        head.bind("<Configure>", lambda e: self.note.config(wraplength=max(200, e.width - 34)))
 
         center = ttk.Frame(self)
-        center.grid(row=0, column=0, sticky="nsew", padx=(0, 14))
+        center.grid(row=1, column=0, sticky="nsew", padx=(0, 14))
         center.grid_propagate(False)
         center.columnconfigure(0, weight=1)
         center.rowconfigure(2, weight=1)
-        self.title = ttk.Label(center, text="", style="Title.TLabel")
-        self.title.grid(row=0, column=0, sticky="ew", padx=(0, 95))
-        self.btn_bg = ttk.Button(center, style="Mini.TButton", width=0, command=self.app.toggle_pv_bg,
-                                 text=tr("Фон: день") if self.app.cfg.get("pv_bg", "dark") == "light" else tr("Фон: ночь"))
-        self.btn_bg.grid(row=0, column=0, sticky="e")
-        Tip(self.btn_bg, "Фон предпросмотра: ночная или дневная трасса — проверить, как оверлей читается на тёмной и светлой картинке.")
-        self.note = ttk.Label(center, text="", style="Dim.TLabel", wraplength=self.PW)
+        preview_bar = tk.Frame(center, bg=UI_BG)
+        preview_bar.grid(row=0, column=0, sticky="ew", pady=(0, 8))
+        tk.Label(preview_bar, text=tr("Предпросмотр"), bg=UI_BG, fg=UI_FG,
+                 font=("Segoe UI Semibold", 11)).pack(side="left")
         self._center = center
         center.bind("<Configure>", lambda e: self.fit_later())
-        self.note.grid(row=1, column=0, sticky="w", pady=(2, 10))
         self.ed_bar = tk.Frame(center, bg=UI_BG)                     # 3.1: мониторы и «живые данные» над редактором раскладки
-        pbox = RoundBox(center, radius=16, fill=MOCK_BG, border=mix(UI_BORDER, UI_DIM, 0.3), shadow=10, autow=False)
-        pbox.configure(width=self.PW + 22 + 2 * pbox.off)
+        pbox = RoundBox(center, radius=12, fill=UI_BG, border=UI_BORDER, shadow=0, autow=False)
+        pbox.configure(width=self.PW + 2 * (self.PREVIEW_PAD + pbox.off))
         self._pbox = pbox
         pbox.grid(row=2, column=0, sticky="n")                      # по центру колонки, предпросмотр в скруглённой рамке
-        self.canvas = TrCanvas(pbox.inner, width=self.PW, height=self.PH, bg=MOCK_BG, highlightthickness=0)
+        self.canvas = TrCanvas(pbox.inner, width=self.PW, height=self.PH, bg=UI_BG, highlightthickness=0)
         self.canvas._no_tint = True                         # цвета предпросмотра — цвета оверлея, акцент лаунчера их не трогает
-        self.canvas.pack(padx=11, pady=11)
+        self.canvas.pack(padx=self.PREVIEW_PAD, pady=self.PREVIEW_PAD)
         self.canvas.bind("<Button-1>", self.on_click)
         self.canvas.bind("<B1-Motion>", lambda e: self.ed_motion(e) if self.page == "general" else None)
         self.canvas.bind("<ButtonRelease-1>", lambda e: self.ed_release(e) if self.page == "general" else None)
@@ -4082,40 +4018,14 @@ class ProfilePanel(ttk.Frame):
         holder = ttk.Frame(self, width=self.RW)
         self._settings_holder = holder
         self.bind("<Configure>", self.fit_settings_width, add="+")
-        holder.grid(row=0, column=1, sticky="nsew")
+        holder.grid(row=1, column=1, sticky="nsew")
         holder.grid_propagate(False)
         holder.columnconfigure(0, weight=1)
         holder.rowconfigure(1, weight=1)
-        self.sq = tk.StringVar()
         sbar = tk.Frame(holder, bg=UI_BG)
         sbar.grid(row=0, column=0, columnspan=2, sticky="ew", pady=(0, 8))
-        self.sq_entry = tk.Entry(sbar, textvariable=self.sq, bg=UI_FIELD, fg=UI_FG, insertbackground=UI_FG, relief="flat",
-                                 highlightthickness=1, highlightbackground=UI_BORDER, highlightcolor=UI_ACCENT, font=("Segoe UI", 10))
-        self.sq_entry.pack(side="left", fill="x", expand=True, ipady=5)
-        self.open_btn = tk.Label(sbar, text="", bg=UI_FIELD, fg=UI_FG, font=("Segoe UI", 10), padx=10, pady=4, cursor="hand2", width=15)
-        self.open_btn.pack(side="left", padx=(6, 0), ipady=2)
-        self.open_btn.bind("<Button-1>", lambda e: self.toggle_all())
-        self.sq_hint = tr("Найти настройку на этой странице…")
-        self._sq_ph = True
-        self.sq_entry.config(fg=UI_DIM)
-        self.sq_entry.insert(0, self.sq_hint)
-
-        def sq_in(e=None):
-            if self._sq_ph:
-                self._sq_ph = False
-                self.sq_entry.delete(0, "end")
-                self.sq_entry.config(fg=UI_FG)
-
-        def sq_out(e=None):
-            if not self.sq.get().strip():
-                self._sq_ph = True
-                self.sq_entry.delete(0, "end")
-                self.sq_entry.insert(0, self.sq_hint)
-                self.sq_entry.config(fg=UI_DIM)
-        self.sq_entry.bind("<FocusIn>", sq_in)
-        self.sq_entry.bind("<FocusOut>", sq_out)
-        self.sq_entry.bind("<Escape>", lambda e: (self.sq.set(""), self.settings_filter()))
-        self.sq.trace_add("write", lambda *a: self.settings_filter())
+        tk.Label(sbar, text=tr("Настройки"), bg=UI_BG, fg=UI_FG, font=("Segoe UI Semibold", 11)).pack(side="left")
+        self.open_btn = ttk.Button(sbar, text="", style="Mini.TButton", command=self.toggle_all)
         self.scroll = tk.Canvas(holder, bg=UI_BG, highlightthickness=0, borderwidth=0)
         sb = ttk.Scrollbar(holder, orient="vertical", command=self.scroll.yview)
         self.scroll.configure(yscrollcommand=sb.set)
@@ -4130,9 +4040,9 @@ class ProfilePanel(ttk.Frame):
         enable_wheel(self.scroll, holder)
 
         # 2.13: нижняя панель — слева статус сохранения, справа тихие действия, затем «Сохранить» и одна главная кнопка
-        tk.Frame(self, bg=UI_BORDER, height=1).grid(row=1, column=0, columnspan=2, sticky="new", pady=(10, 0))
+        tk.Frame(self, bg=UI_BORDER, height=1).grid(row=2, column=0, columnspan=2, sticky="new", pady=(10, 0))
         bar = ttk.Frame(self)
-        bar.grid(row=1, column=0, columnspan=2, sticky="ew", pady=(21, 0))
+        bar.grid(row=2, column=0, columnspan=2, sticky="ew", pady=(21, 0))
         st = tk.Frame(bar, bg=UI_BG)
         st.pack(side="left")
         self.dirty_dot = tk.Label(st, text="●", bg=UI_BG, fg=UI_BG, font=("Segoe UI", 10), bd=0)
@@ -4161,7 +4071,7 @@ class ProfilePanel(ttk.Frame):
         self.btn_move.pack(side="right", padx=(0, 8))
         Tip(self.btn_move, "Окна можно двигать мышью и растягивать за угол. Края экрана и соседние окна притягивают (Shift — без магнита).")
         self.msg = ttk.Label(self, text="", style="Dim.TLabel")
-        self.msg.grid(row=2, column=0, columnspan=2, sticky="w", pady=(6, 0))
+        self.msg.grid(row=3, column=0, columnspan=2, sticky="w", pady=(6, 0))
 
     # ---------- страницы ----------
     def open_page(self, key):
@@ -4169,29 +4079,16 @@ class ProfilePanel(ttk.Frame):
         self.show_page(key)
 
     def mark_view(self, view):
-        """Подсветка в левом списке: страница оверлея или «Статистика» / «Настройки лаунчера»."""
+        """Подсвечивает выбранную панель в списке."""
         in_game = view not in ("stats", "settings", "home", "setups", "apps")
-        for k, (row, lbl, dot, strip) in self.rows_ui.items():
-            sel = in_game and k == self.page
-            bg = UI_FIELD if sel else UI_PANEL
-            for w in (row, lbl, dot, getattr(row, "_icon", row)):
-                w.config(bg=bg)
-            _nav_icon(row, sel)
-        for k, (row, lbl, dot, strip) in self.extra_ui.items():
-            sel = view == k
-            bg = UI_FIELD if sel else UI_PANEL
-            for w in (row, lbl, dot, getattr(row, "_icon", row)):
-                w.config(bg=bg)
-            _nav_icon(row, sel)
+        for k, (row, lbl, _) in self.rows_ui.items():
+            overlay_nav_select(row, lbl, in_game and k == self.page)
 
     def show_page(self, key):
+        changed = key != self.page
+        self._preview_entering = False
+        animate(self.canvas, "enter", 0, lambda _: None)
         self.page = key
-        for k, (row, lbl, dot, strip) in self.rows_ui.items():
-            sel = k == key
-            bg = UI_FIELD if sel else UI_PANEL
-            for w in (row, lbl, dot, getattr(row, "_icon", row)):
-                w.config(bg=bg)
-            _nav_icon(row, sel)
         self.mark_view(self.game)
         try:
             self.app.mark_tabs()
@@ -4202,12 +4099,13 @@ class ProfilePanel(ttk.Frame):
         self.title.config(text=tr(next(t for k, t, _ in PAGES if k == key)))
         try:
             if key == "general" and getattr(self, "editor_on", True):
-                self.note.grid_remove()
+                self.note.pack_forget()
                 self.ed_bar.grid(row=1, column=0, sticky="ew", pady=(4, 10))
                 self.ed_bar_sync()
             else:
                 self.ed_bar.grid_remove()
-                self.note.grid()
+                if not self.note.winfo_manager():
+                    self.note.pack(fill="x", pady=(2, 0))
         except (tk.TclError, AttributeError):
             pass
         IR_NOTES = {"radar": "Вы в центре. Красная размытая полоса сбоку — машина рядом, её высота показывает, насколько она впереди или позади. "
@@ -4222,19 +4120,17 @@ class ProfilePanel(ttk.Frame):
         self.swatches, self.value_lbls, self._cards = [], [], []
         self.build_settings(key)
         self.finish_cards(key)
-        self._sf_hidden = []
-        if getattr(self, "sq_entry", None) is not None and not getattr(self, "_sq_ph", True):
-            self.sq.set("")
-            self.canvas.focus_set()
-        self.settings_filter()
+        self.sync_open_btn()
         translate_tree(self.settings)
         t_built = time.perf_counter()
         self.scroll.itemconfigure(self._swin, state="normal")
         self.refresh()
+        if changed and key not in ("general", "apps") and UI_ANIM and self.canvas.winfo_viewable():
+            self.reveal_preview()
         t_ref = time.perf_counter()
         # тяжёлую страницу не анимируем: въезд большой колонки на медленной отрисовке только тормозит (быстрые страницы въезжают как раньше)
         heavy = (t_built - t_build) > 0.11
-        slide_in(self.scroll, self._swin, self.title, still=key == "general" or heavy)
+        slide_in(self.scroll, self._swin, still=key == "general" or heavy)
         if getattr(self, "_armed", False) and read_json(LAUNCHER_CFG).get("perf_log"):     # замер включён: отдельно меряем раскладку и отрисовку (без замера её не форсируем — иначе окно показывается раньше заставки)
             t_idle = time.perf_counter()
             self.update_idletasks()
@@ -4261,17 +4157,17 @@ class ProfilePanel(ttk.Frame):
 
     def card(self, title, side):
         """Раздел настроек под спойлером: заголовок со знаком +/−, внутри — сетка элементов."""
-        wrap = RoundBox(side, radius=14, fill=UI_BG, border=mix(UI_BORDER, UI_DIM, 0.18), shadow=8)
+        wrap = RoundBox(side, radius=9, fill=UI_BG, border=UI_BORDER, shadow=0)
         wrap.pack(fill="x", pady=(0, 10))
-        hdr = tk.Frame(wrap.inner, bg=UI_BG, cursor="hand2")
+        hdr = tk.Frame(wrap.inner, bg=UI_PANEL, cursor="hand2")
         hdr.pack(fill="x", padx=2, pady=(2, 0))
-        lb = tk.Label(hdr, text=tr(title), bg=UI_BG, fg=UI_FG, font=("Segoe UI Semibold", 11), anchor="w",
-                      padx=14, pady=11, cursor="hand2")
+        lb = tk.Label(hdr, text=tr(title), bg=UI_PANEL, fg=UI_FG, font=("Segoe UI Semibold", 10), anchor="w",
+                      padx=13, pady=9, cursor="hand2")
         lb.pack(side="left", fill="x", expand=True)
-        sign = tk.Label(hdr, text="▸", bg=UI_BG, fg=UI_DIM, font=("Segoe UI", 11), padx=12, cursor="hand2")
+        sign = tk.Label(hdr, text="▸", bg=UI_PANEL, fg=UI_DIM, font=("Segoe UI", 11), padx=12, cursor="hand2")
         sign.pack(side="right")
-        f = ttk.Frame(wrap.inner, padding=(16, 4, 16, 12))
-        f.columnconfigure(0, minsize=185)
+        f = ttk.Frame(wrap.inner, padding=(11, 6, 11, 10))
+        f.columnconfigure(0, minsize=124)
         f._r = 0
         key = (self.page, title)
         card = {"wrap": wrap, "hdr": hdr, "body": f, "sign": sign, "key": key, "lb": lb, "title": title}
@@ -4286,6 +4182,9 @@ class ProfilePanel(ttk.Frame):
 
     def apply_card(self, c):
         on = self._open.get(c["key"], False)
+        bg = mix(UI_PANEL, UI_FIELD, 0.45) if on else UI_PANEL
+        for widget in (c["hdr"], c["lb"], c["sign"]):
+            widget.config(bg=bg)
         c["sign"].config(text="▾" if on else "▸", fg=UI_ACCENT if on else UI_DIM)
         c["lb"].config(fg=UI_FG)
         self.sync_open_btn()
@@ -4313,8 +4212,8 @@ class ProfilePanel(ttk.Frame):
 
     def lab(self, parent, r, label, c=0):
         r = self.nr(parent, r)
-        lb = ttk.Label(parent, text=label)
-        lb.grid(row=r, column=c, sticky="w", padx=(0, 12), pady=2)
+        lb = ttk.Label(parent, text=label, wraplength=120)
+        lb.grid(row=r, column=c, sticky="w", padx=(0, 5), pady=2)
         if label in TIPS:
             Tip(lb, TIPS[label])
         return r
@@ -4322,13 +4221,14 @@ class ProfilePanel(ttk.Frame):
     def tg(self, parent, r, text, var, c=0, span=3, bg=None):
         r = self.nr(parent, r)
         t_ = Toggle(parent, text, var, bg=bg)
-        t_.grid(row=r, column=c, columnspan=span, sticky="w", pady=3, padx=(0, 16))
+        t_.lbl.config(wraplength=250, justify="left")
+        t_.grid(row=r, column=c, columnspan=span, sticky="w", pady=2)
         if text in TIPS:
             Tip(t_.lbl, TIPS[text])
 
     def slider(self, parent, r, label, var, lo, hi, fmt, cmd=None):
         r = self.lab(parent, r, label)
-        sc = ttk.Scale(parent, from_=lo, to=hi, variable=var, length=150, **({"command": cmd} if cmd else {}))
+        sc = ttk.Scale(parent, from_=lo, to=hi, variable=var, length=104, **({"command": cmd} if cmd else {}))
         sc.grid(row=r, column=1, sticky="w", pady=2)
         try:
             is_size = fmt(1.5).endswith("×")
@@ -4390,13 +4290,13 @@ class ProfilePanel(ttk.Frame):
         choices = {}
         labels = {key: f"{glyph}  {tr(ru)}" for key, (ru, _, glyph, _) in DRIVER_TAG_PRESETS.items()}
         r = self.lab(box, None, "Сессия")
-        session_box = ttk.Combobox(box, textvariable=source, values=(current, stored), state="readonly")
+        session_box = ttk.Combobox(box, textvariable=source, values=(current, stored), state="readonly", width=16)
         session_box.grid(row=r, column=1, columnspan=2, sticky="ew", pady=2)
         r = self.lab(box, None, "Пилот")
-        pilots = ttk.Combobox(box, textvariable=name, state="readonly")
+        pilots = ttk.Combobox(box, textvariable=name, state="readonly", width=16)
         pilots.grid(row=r, column=1, columnspan=2, sticky="ew", pady=2)
         r = self.lab(box, None, "Тег")
-        ttk.Combobox(box, textvariable=tag, values=list(labels.values())).grid(
+        ttk.Combobox(box, textvariable=tag, values=list(labels.values()), width=16).grid(
             row=r, column=1, columnspan=2, sticky="ew", pady=2)
         box.columnconfigure(1, weight=1)
 
@@ -4490,10 +4390,11 @@ class ProfilePanel(ttk.Frame):
         session_box.bind("<<ComboboxSelected>>", refresh)
         pilots.configure(postcommand=refresh)
         pilots.bind("<<ComboboxSelected>>", select)
-        r = self.nr(box)
-        ttk.Button(box, text=tr("Сохранить тег"), command=save).grid(row=r, column=1, sticky="w", pady=4)
-        ttk.Button(box, text=tr("Удалить тег"), command=lambda: save(True)).grid(row=r, column=2, sticky="w", padx=(6, 0), pady=4)
-        ttk.Label(box, textvariable=status, style="Dim.TLabel", wraplength=390).grid(
+        actions = ttk.Frame(box)
+        actions.grid(row=self.nr(box), column=0, columnspan=3, sticky="w", pady=4)
+        ttk.Button(actions, text=tr("Сохранить тег"), command=save).pack(side="left")
+        ttk.Button(actions, text=tr("Удалить тег"), command=lambda: save(True)).pack(side="left", padx=(6, 0))
+        ttk.Label(box, textvariable=status, style="Dim.TLabel", wraplength=285).grid(
             row=self.nr(box), column=0, columnspan=3, sticky="w")
         refresh()
 
@@ -4502,10 +4403,12 @@ class ProfilePanel(ttk.Frame):
         ncols = min(ncols, 2)
         r0 = self.nr(box)
         for i, (k, name) in enumerate(items):
-            Toggle(box, name, vars_[k]).grid(row=r0 + i // ncols, column=i % ncols, sticky="w", padx=(0, 22), pady=2)
+            toggle = Toggle(box, name, vars_[k])
+            toggle.lbl.config(wraplength=94 if ncols == 2 else 250, justify="left")
+            toggle.grid(row=r0 + i // ncols, column=i % ncols, sticky="w", padx=(0, 5), pady=2)
         box._r = r0 + (len(items) + ncols - 1) // ncols
         for c in range(ncols):
-            box.columnconfigure(c, minsize=185 if c == 0 else 0)
+            box.columnconfigure(c, minsize=144 if ncols == 2 else 124)
 
     def colors(self, parent, keys, start_row):
         per = len(keys)
@@ -4524,7 +4427,7 @@ class ProfilePanel(ttk.Frame):
     def build_settings(self, key):
         p = self.settings
         L = ttk.Frame(p)
-        L.grid(row=0, column=0, sticky="nsew", padx=(14, 6))
+        L.grid(row=0, column=0, sticky="nsew", padx=(0, 5))
         R = L                                                    # все настройки — одним столбиком справа
         elem = next((e for k, _, e in PAGES if k == key), None)
         pct = lambda x: f"{x * 100:.0f}%"
@@ -4548,7 +4451,7 @@ class ProfilePanel(ttk.Frame):
             f = self.card("Шрифт и вид", L)
             r = self.lab(f, None, "Шрифт")
             fams = ["(авто)"] + sorted({x for x in tkfont.families() if not x.startswith("@")})
-            ttk.Combobox(f, textvariable=self.v["family"], values=fams, state="readonly", width=24).grid(row=r, column=1, columnspan=2, sticky="w", pady=4)
+            ttk.Combobox(f, textvariable=self.v["family"], values=fams, state="readonly", width=17).grid(row=r, column=1, columnspan=2, sticky="ew", pady=4)
             self.spin(f, None, "Размер шрифта", "font", 8, 28)
             self.tg(f, None, "Скрывать оверлей, когда машина в гараже", self.v["hide_garage"])
             if self.game == "lmu":
@@ -4557,10 +4460,10 @@ class ProfilePanel(ttk.Frame):
             sty = tk.Frame(f, bg=UI_BG)
             sty.grid(row=self.nr(f), column=0, columnspan=3, sticky="ew", pady=(0, 6))
             ttk.Label(f, text="Стиль оверлеев — один клик меняет цвета и вид окон. Дальше всё можно подправить ниже.",
-                      style="Dim.TLabel", wraplength=440, justify="left").grid(row=self.nr(f), column=0, columnspan=3, sticky="w", pady=(0, 8))
+                      style="Dim.TLabel", wraplength=290, justify="left").grid(row=self.nr(f), column=0, columnspan=3, sticky="w", pady=(0, 8))
             for i, (pn, pm, pw, pal) in enumerate(STYLE_PRESETS):
                 cv = tk.Canvas(sty, width=132, height=54, bg=UI_BG, highlightthickness=0, cursor="hand2")
-                cv.grid(row=i // 3, column=i % 3, padx=(0, 6), pady=(0, 6))
+                cv.grid(row=i // 2, column=i % 2, padx=(0, 6), pady=(0, 6))
                 cv.create_rectangle(1, 1, 131, 53, fill=pal["background"], outline=pal["border"])
                 cv.create_rectangle(1, 1, 131, 14, fill=pal["panel"], outline="")
                 cv.create_rectangle(1, 1, 4, 14, fill=pal["accent"] if pw != "minimal" else pal["panel"], outline="")
@@ -4576,15 +4479,19 @@ class ProfilePanel(ttk.Frame):
             self.slider(f, None, "Непрозрачность всех панелей", self.v["op_all"], 0.2, 1.0, pct, cmd=self.sync_op_all)
             self.mcombo(f, "Режим прозрачности", "opacity_mode")
             self.mcombo(f, "Раскладки окон", "layout_mode", width=34)
-            self.lay_info = ttk.Label(f, text="", style="Dim.TLabel", justify="left", wraplength=440)
+            self.lay_info = ttk.Label(f, text="", style="Dim.TLabel", justify="left", wraplength=290)
             self.lay_info.grid(row=self.nr(f), column=0, columnspan=3, sticky="w", pady=(2, 0))
             ttk.Button(f, text="Сбросить сохранённые раскладки", command=self.reset_layouts).grid(row=self.nr(f), column=0, columnspan=3, sticky="w", pady=(6, 0))
             self.refresh_layout_info()
             pf = self.card("Готовые наборы панелей", L)
+            presets = ttk.Frame(pf)
+            presets.grid(row=self.nr(pf), column=0, columnspan=3, sticky="w")
             for i, (pname, _) in enumerate(PRESETS):
-                Tip(ttk.Button(pf, text=pname, command=lambda n=pname: self.apply_preset(n)), "Набор: " + ", ".join(dict(ELEMENTS)[k] for k in PRESETS[i][1])).w.grid(row=self.nr(pf) if i == 0 else pf._r - 1, column=i, sticky="w", padx=(0, 8), pady=2)
+                btn = ttk.Button(presets, text=pname, command=lambda n=pname: self.apply_preset(n))
+                Tip(btn, "Набор: " + ", ".join(dict(ELEMENTS)[k] for k in PRESETS[i][1]))
+                btn.grid(row=i // 2, column=i % 2, sticky="w", padx=(0, 6), pady=2)
             ttk.Label(pf, text="Один клик включает нужные панели и выключает остальные. Положение окон не меняется.",
-                      style="Dim.TLabel", wraplength=440, justify="left").grid(row=pf._r, column=0, columnspan=4, sticky="w", pady=(4, 0))
+                      style="Dim.TLabel", wraplength=290, justify="left").grid(row=pf._r, column=0, columnspan=4, sticky="w", pady=(4, 0))
             pf._r += 1
             els = [e for e in ELEMENTS if not (self.game == "lmu" and e[0] == "lights")]
             self.toggles(self.card("Какие панели показывать", L), els, self.v, ncols=2)
@@ -4662,7 +4569,7 @@ class ProfilePanel(ttk.Frame):
                                                  ("none", "Никого рядом"), ("all", "Всё сразу"))):
                     ttk.Button(sc, text=lab, command=lambda n=code: self.radar_scenario(n)).grid(row=i // 2, column=i % 2, sticky="w", padx=(0, 8), pady=2)
                 ttk.Label(sc, text="Нажми — предпросмотр слева покажет, как радар выглядит в этой ситуации.", style="Dim.TLabel",
-                          wraplength=440, justify="left").grid(row=3, column=0, columnspan=2, sticky="w", pady=(4, 0))
+                          wraplength=290, justify="left").grid(row=3, column=0, columnspan=2, sticky="w", pady=(4, 0))
             g = self.card("Оформление", R)
             if self.game != "iracing":
                 self.tg(g, None, "Красные дуги, когда машина сбоку", self.v["radar_arcs"])
@@ -4725,7 +4632,7 @@ class ProfilePanel(ttk.Frame):
             if key == "micro":
                 self.spin(f, None, "Сколько кусков в круге", "micro_n", 5, 40)
                 ttk.Label(f, text="Фиолетовый — лучший кусок среди всех в твоём классе,\nзелёный — твой личный лучший, жёлтый — хуже твоего лучшего.\nПервый полный круг без боксов — только зелёный, дальше сравнение.",
-                          style="Dim.TLabel", justify="left").grid(row=self.nr(f), column=0, columnspan=3, sticky="w", pady=(2, 0))
+                          style="Dim.TLabel", wraplength=290, justify="left").grid(row=self.nr(f), column=0, columnspan=3, sticky="w", pady=(2, 0))
             if key == "clock":
                 self.tg(f, None, "Показывать секунды", self.v["clock_seconds"])
             if key == "alerts":
@@ -4757,13 +4664,12 @@ class ProfilePanel(ttk.Frame):
         box = self.card("Запускать вместе с оверлеем этой игры", L)
         self.app_status, self.custom_status, self.app_link = {}, {}, {}
         for i, (key, name) in enumerate(companions_for(self.game)):
+            self.tg(box, None, name + ("" if companion_runs(key, self.game) else tr(" (запускается только для iRacing)")),
+                    self.v["app_" + key])
             r = self.nr(box)
-            Toggle(box, name + ("" if companion_runs(key, self.game) else tr(" (запускается только для iRacing)")),
-                   self.v["app_" + key]).grid(row=r, column=0, columnspan=3, sticky="w", pady=(8, 0))
-            r = self.nr(box)
-            ttk.Entry(box, textvariable=app.app_vars[key], width=34).grid(row=r, column=0, columnspan=2, sticky="ew", pady=(2, 0))
+            ttk.Entry(box, textvariable=app.app_vars[key], width=20).grid(row=r, column=0, columnspan=2, sticky="ew", pady=(2, 0))
             ttk.Button(box, text="Обзор…", command=lambda k=key: app.browse_app(k)).grid(row=r, column=2, padx=6, pady=(2, 0))
-            lb = ttk.Label(box, text="", style="Dim.TLabel", wraplength=420, justify="left")
+            lb = ttk.Label(box, text="", style="Dim.TLabel", wraplength=290, justify="left")
             lb.grid(row=self.nr(box), column=0, columnspan=3, sticky="w")
             self.app_status[key] = lb
             lk = tk.Label(box, text=tr("Скачать программу"), bg=UI_PANEL, fg=UI_ACCENT, cursor="hand2",
@@ -4774,30 +4680,28 @@ class ProfilePanel(ttk.Frame):
         cbox = self.card("Свои программы", L)
         self.custom_vars = {}
         for it in app.cfg["custom_apps"]:
-            r = self.nr(cbox)
             en = tk.BooleanVar(value=self.game in it["games"])
             pv = tk.StringVar(value=it["path"])
             self.custom_vars[it["id"]] = (en, pv)
             en.trace_add("write", lambda *a, i=it["id"]: self.on_custom(i))
             pv.trace_add("write", lambda *a, i=it["id"]: self.on_custom(i))
-            Toggle(cbox, it["name"], en).grid(row=r, column=0, columnspan=3, sticky="w", pady=(8, 0))
+            self.tg(cbox, None, it["name"], en)
             r = self.nr(cbox)
-            ttk.Entry(cbox, textvariable=pv, width=30).grid(row=r, column=0, columnspan=2, sticky="ew", pady=(2, 0))
+            ttk.Entry(cbox, textvariable=pv, width=17).grid(row=r, column=0, columnspan=2, sticky="ew", pady=(2, 0))
             ttk.Button(cbox, text="Обзор…", command=lambda i=it["id"]: self.browse_custom(i)).grid(row=r, column=2, padx=6, pady=(2, 0))
             ttk.Button(cbox, text="×", width=3, command=lambda i=it["id"]: app.remove_custom(i)).grid(row=r, column=3, pady=(2, 0))
-            lb = ttk.Label(cbox, text="", style="Dim.TLabel", wraplength=420, justify="left")
+            lb = ttk.Label(cbox, text="", style="Dim.TLabel", wraplength=290, justify="left")
             lb.grid(row=self.nr(cbox), column=0, columnspan=3, sticky="w")
             self.custom_status[it["id"]] = lb
         if not app.cfg["custom_apps"]:
             ttk.Label(cbox, text="Здесь можно добавить любое приложение или ярлык — оно запустится вместе с оверлеем.",
-                      style="Dim.TLabel", wraplength=420, justify="left").grid(row=self.nr(cbox), column=0, columnspan=4, sticky="w", pady=(0, 4))
+                      style="Dim.TLabel", wraplength=290, justify="left").grid(row=self.nr(cbox), column=0, columnspan=4, sticky="w", pady=(0, 4))
         ttk.Button(cbox, text="+ Добавить программу…", style="Accent.TButton", command=app.add_custom).grid(
             row=self.nr(cbox), column=0, sticky="w", pady=(10, 0))
         obox = self.card("Параметры", L)
-        Toggle(obox, "Закрывать эти программы вместе с оверлеем", app.apps_close_var).grid(
-            row=self.nr(obox), column=0, columnspan=4, sticky="w", pady=4)
+        self.tg(obox, None, "Закрывать эти программы вместе с оверлеем", app.apps_close_var)
         ttk.Label(obox, text="Путь можно не указывать, если программа стоит в обычном месте — лаунчер найдёт её сам. "
-                  "Уже запущенные программы повторно не открываются.", style="Dim.TLabel", wraplength=440, justify="left").grid(
+                  "Уже запущенные программы повторно не открываются.", style="Dim.TLabel", wraplength=290, justify="left").grid(
             row=self.nr(obox), column=0, columnspan=4, sticky="w", pady=(4, 0))
         self.update_app_status()
 
@@ -4943,20 +4847,47 @@ class ProfilePanel(ttk.Frame):
             st["lights"] = False
         return st
 
-    def save(self, quiet=False):
+    def save(self, quiet=False, live=False):
+        self._saving = True
         try:
             st = self.merge_external(self.collect())
-            save_settings(self.game, st)
-            self.ed_write()
+            save_settings(self.game, st, self.ed_write)
+            self._ed_edits = {}
             self._base = {k: st[k] for k in self.sync_keys() if k in st}
             self.set_dirty(False)
         except OSError as e:
-            mb_error("Не удалось сохранить", str(e))
+            if live:
+                self.say(tr("Не удалось сохранить изменения оверлея."))
+            else:
+                mb_error("Не удалось сохранить", str(e))
             return False
+        finally:
+            self._saving = False
         if not quiet:
             self.say(f"Сохранено: {profile_path(self.game)}" + (" — оверлей применит на лету" if self.overlay_here() else ""))
             flash_saved(self.btn_save, self.show_save_btn)
         return True
+
+    def queue_live_settings(self):
+        if getattr(self, "_live_job", None) is not None:
+            return
+        self._live_job = self.after(160, self.apply_live_settings)
+
+    def apply_live_settings(self):
+        self._live_job = None
+        if not self._dirty:
+            return
+        try:
+            for var in self.v.values():
+                if isinstance(var, (tk.IntVar, tk.DoubleVar)):
+                    var.get()
+        except (tk.TclError, ValueError):
+            return                                      # поле числа ещё редактируется
+        if self.save(quiet=True, live=True):
+            self.say(tr("Изменения применяются на лету.") if self.overlay_here() else "")
+        elif getattr(self, "_live_retries", 0) < 2:
+            self._live_retries = getattr(self, "_live_retries", 0) + 1
+            self._live_job = self.after(400, self.apply_live_settings)
 
     def save_apply(self):
         """Сохраняем профиль; запущенный оверлей подхватывает его на лету (команда reload), перезапуск не нужен."""
@@ -5179,9 +5110,9 @@ class ProfilePanel(ttk.Frame):
             if q and q not in hay:
                 continue
             if pending is not None:
-                pending.pack(fill="x", pady=(10, 2))
+                pending.pack(fill="x", padx=13, pady=(12, 4))
                 pending = None
-            w.pack(fill="x", padx=8)
+            w.pack(fill="x", padx=8, pady=1)
             shown += 1
         if not shown and q:
             if not hasattr(self, "_nav_none"):
@@ -5314,8 +5245,10 @@ class ProfilePanel(ttk.Frame):
             pass
 
     def changed(self):
-        if getattr(self, "_armed", False):
+        if getattr(self, "_armed", False) and not getattr(self, "_saving", False):
             self.set_dirty(True)
+            self._live_retries = 0
+            self.queue_live_settings()
         if not self._pending:
             self._pending = True
             self.after(50, self.refresh)
@@ -5337,10 +5270,7 @@ class ProfilePanel(ttk.Frame):
         for key, _, elem in self.pages():
             if elem is None:
                 continue
-            row, lbl, dot, strip = self.rows_ui[key]
-            on = bool(self.v[elem].get())
-            dot.config(text="●" if on else "○", fg=UI_GREEN if on else UI_DIM)
-            lbl.config(fg=UI_FG if on else UI_DIM)
+            overlay_nav_status(self.rows_ui[key][2], bool(self.v[elem].get()))
         self.draw_preview()
 
     def on_click(self, e):
@@ -5355,7 +5285,7 @@ class ProfilePanel(ttk.Frame):
 
     def fit_settings_width(self, event):
         if event.width > 1:
-            width = min(self.RW, max(320, event.width * 51 // 100))
+            width = min(self.RW, max(360, event.width * 37 // 100))
             if width != self._settings_holder.winfo_reqwidth():
                 self._settings_holder.configure(width=width)
 
@@ -5376,17 +5306,17 @@ class ProfilePanel(ttk.Frame):
             cw, chh = self._center.winfo_width(), self._center.winfo_height()
             if cw < 100 or chh < 100:
                 return
-            nw = max(1, min(1180, cw - 2 * (self._pbox.off + 11) - 4))
-            self.note.config(wraplength=nw)
+            inset = 2 * (self._pbox.off + self.PREVIEW_PAD)
+            nw = max(1, min(1180, cw - inset - 4))
             _, _, _, row_h = self._center.grid_bbox(0, 2)
-            avail_h = max(1, row_h - 2 * (self._pbox.off + 11) - 4)
+            avail_h = max(1, row_h - inset - 4)
             gh = min(980, avail_h)
             ph = min(760, avail_h)
             if (nw, gh, ph) == (self.PW, self.GH, self.PH):
                 return
             self.PW, self.GH, self.PH = nw, gh, ph
             self.canvas.config(width=nw, height=min(190, ph) if self.page == "apps" else self.gen_h() if self.page == "general" else ph)
-            self._pbox.configure(width=nw + 22 + 2 * self._pbox.off)
+            self._pbox.configure(width=nw + inset)
             self.draw_preview()
         except tk.TclError:
             pass
@@ -5412,34 +5342,21 @@ class ProfilePanel(ttk.Frame):
                 return
         c.config(cursor="")
 
-    def is_simple(self):
-        return False                                    # «простой вид» убран: показываем все разделы
-
-    def is_adv(self, title):
-        return any(str(title).startswith(a) for a in ADV_CARDS)
-
-    def visible_cards(self):
-        cards = getattr(self, "_cards", [])
-        q = "" if getattr(self, "_sq_ph", True) else self.sq.get().strip()
-        if q or not self.is_simple() or len(cards) < 2:
-            return cards
-        return [c for c in cards if not self.is_adv(c["title"])]
-
     def open_all(self, on):
-        for c in self.visible_cards():
+        for c in self._cards:
             if len(self._cards) > 1:
                 self._open[c["key"]] = on
                 self.apply_card(c)
         self.sync_open_btn()
 
     def toggle_all(self):
-        cards = self.visible_cards()
+        cards = self._cards
         self.open_all(not (cards and all(self._open.get(c["key"], False) for c in cards)))
 
     def sync_open_btn(self):
         """Одна кнопка: «Развернуть всё», пока есть свёрнутые разделы, и «Свернуть всё», когда раскрыты все."""
         btn = getattr(self, "open_btn", None)
-        cards = self.visible_cards()
+        cards = getattr(self, "_cards", [])
         if btn is None:
             return
         try:
@@ -5448,8 +5365,8 @@ class ProfilePanel(ttk.Frame):
                 return
             all_open = all(self._open.get(c["key"], False) for c in cards)
             btn.config(text=tr("▸▸ Свернуть всё") if all_open else tr("▾▾ Развернуть всё"))
-            if not btn.winfo_ismapped():
-                btn.pack(side="left", padx=(6, 0), ipady=2)
+            if not btn.winfo_manager():
+                btn.pack(side="right", padx=(0, 5))
         except tk.TclError:
             pass
 
@@ -5466,77 +5383,6 @@ class ProfilePanel(ttk.Frame):
             e = _E()
             e.x, e.y = xy
             self.on_hover(e)
-
-    # ---------- поиск по настройкам страницы ----------
-    @staticmethod
-    def _texts(w):
-        out = []
-        try:
-            t = w.cget("text")
-            if t:
-                out.append(str(t))
-        except (tk.TclError, AttributeError):
-            pass
-        try:
-            for ch in w.winfo_children():
-                out += ProfilePanel._texts(ch)
-        except tk.TclError:
-            pass
-        return out
-
-    def settings_filter(self):
-        q = "" if getattr(self, "_sq_ph", False) else self.sq.get().strip().lower()
-        for w in getattr(self, "_sf_hidden", []):
-            try:
-                w.grid()
-            except tk.TclError:
-                pass
-        self._sf_hidden = []
-        cards = getattr(self, "_cards", [])
-        if len(cards) > 1:
-            for c in cards:
-                c["wrap"].pack_forget()
-        shown = 0
-        simple = self.is_simple() and not q and len(cards) > 1
-        for c in cards:
-            on = True
-            if simple and self.is_adv(c["title"]):
-                continue
-            if q:
-                title_hit = q in tr(c["title"]).lower()
-                rows = {}
-                for w in c["body"].winfo_children():
-                    try:
-                        gi = w.grid_info()
-                    except tk.TclError:
-                        continue
-                    if gi:
-                        rows.setdefault(int(gi.get("row", 0)), []).append(w)
-                hit_rows = 0
-                for r, ws in rows.items():
-                    txt = " ".join(t for w in ws for t in self._texts(w)).lower()
-                    if title_hit or q in txt:
-                        hit_rows += 1
-                    else:
-                        for w in ws:
-                            w.grid_remove()
-                            self._sf_hidden.append(w)
-                on = title_hit or hit_rows > 0
-            if on:
-                shown += 1
-                if len(cards) > 1:
-                    c["wrap"].pack(fill="x", pady=(0, 10))
-                if q:
-                    c["body"].pack(fill="x", padx=2, pady=(0, 2))
-                    c["sign"].config(text="▾", fg=UI_ACCENT)
-                elif len(cards) > 1:
-                    self.apply_card(c)
-        if q and not shown and cards:
-            self.msg.config(text=tr("Ничего не найдено на этой странице."))
-        elif getattr(self, "msg", None) is not None and self.msg.cget("text") == tr("Ничего не найдено на этой странице."):
-            self.msg.config(text="")
-        self.sync_open_btn()
-        self.scroll.yview_moveto(0)
 
     # ---------- предпросмотр ----------
     OV_H = 640                                          # высота общего предпросмотра в натуральную величину
@@ -5580,36 +5426,33 @@ class ProfilePanel(ttk.Frame):
         for k, v in self.theme.items():
             c = v.get()
             c = c if valid_hex(c) else THEME_DEFAULT[k]
-            th[k] = mix(SCENE_BASE[self.pv_light()], c, op) if whole or k in ("panel", "background", "border") else c
+            th[k] = mix(UI_BG, c, op) if whole or k in ("panel", "background", "border") else c
         self.th = th
 
-    def ph_col(self, i):
-        """Цвет пунктира (0) и подписи (1) у выключенной панели: на дневном фоне темнее, чтобы было видно."""
-        return (("#2b3440", "#232b36") if self.pv_light() else ("#4a5260", "#7b8594"))[i]
-
-    def pv_light(self):
-        return self.app.cfg.get("pv_bg", "dark") == "light"
-
-    def on_pv_bg(self):
-        """Фон предпросмотра переключили (здесь или на странице другой игры)."""
-        try:
-            self.btn_bg.config(text=tr("Фон: день") if self.pv_light() else tr("Фон: ночь"))
-            self.draw_preview()
-        except (tk.TclError, AttributeError):
-            pass
-
     def draw_preview(self):
+        if getattr(self, "_preview_entering", False):
+            self._preview_redraw_pending = True
+            return
         self._draw_preview_raw()
         self.reapply_hover()
 
+    def reveal_preview(self):
+        self._preview_entering = True
+        self._preview_redraw_pending = False
+
+        def done():
+            self._preview_entering = False
+            if self._preview_redraw_pending:
+                self.draw_preview()
+
+        animate_preview(self.canvas, self.canvas, done)
+
     def _draw_preview_raw(self):
         c = self.canvas
-        c.delete("all")
+        c.delete("!launcher_bg")
         self.hits = []
         ph = int(float(c.cget("height")))
-        if not (self.page == "general" and getattr(self, "editor_on", True)):
-            draw_scene(c, self.PW, ph, "track", self.pv_light())     # «экран игры» на заднем плане
-        scene = set(c.find_withtag("scene"))
+        draw_launcher_backdrop(c, self.PW, ph)
         if self.page == "general" and getattr(self, "editor_on", True):
             self.base_k = 1.0
             self.draw_editor()
@@ -5620,9 +5463,7 @@ class ProfilePanel(ttk.Frame):
             self.make_fonts(1.0)
             self.draw_overview()
             if abs(kk - 1.0) > 1e-3:
-                for item in c.find_all():
-                    if item in scene:
-                        continue
+                for item in c.find_withtag("!launcher_bg"):
                     c.scale(item, 0, 0, kk, kk)
                     c.move(item, (self.PW - 680 * kk) / 2, 0)
                 ox = (self.PW - 680 * kk) / 2
@@ -5643,7 +5484,7 @@ class ProfilePanel(ttk.Frame):
     SCALE_KEY = {"trackmap": "map_scale", "radar": "radar_scale", "fuel": "fuel_scale"}
 
     def tyres_size(self):
-        sizes = {"compact": (150, 190), "wear": (260, 92), "zones": TYRE_ZONES_SIZE}
+        sizes = {"compact": (150, 190), "wear": WEAR_PREVIEW_SIZE, "zones": TYRE_ZONES_SIZE}
         return sizes.get(self.mode_val("tyres_view"), (200, 160))
 
     def ed_elems(self):
@@ -5871,8 +5712,6 @@ class ProfilePanel(ttk.Frame):
         v = self.ed_view()
         vx, vy = ox + (v[0] - b[0]) * k, oy + (v[1] - b[1]) * k        # видимая часть на холсте
         fw, fh = v[2] * k, v[3] * k
-        draw_scene(c, int(fw), int(fh), "track", self.pv_light(), tag="edscene")
-        c.move("edscene", vx, vy)
         sig = self.ed_screen()[0]
         mons = self.ed_mons(sig)
         if len(mons) >= 3:                                   # рамки между мониторами — видно, где центральный экран
@@ -5885,30 +5724,20 @@ class ProfilePanel(ttk.Frame):
         self._ed_cache = (ox, oy, k, b, rects)
         self._ed_frame = (vx, vy, fw, fh)
         sel = getattr(self, "_ed_sel", None)
-        for e, label, fn, (dw, dh) in self.ed_elems():
+        elems = sorted(self.ed_elems(), key=lambda entry: (entry[0] == sel, bool(self.v[entry[0]].get())))
+        for e, label, fn, (dw, dh) in elems:
             x, y, w, h = rects[e]
             X, Y, W, H = ox + (x - b[0]) * k, oy + (y - b[1]) * k, max(8, w * k), max(6, h * k)
-            on = bool(self.v[e].get())
-            if not on and e != sel:
-                c.create_rectangle(X, Y, X + W, Y + H, outline=self.ph_col(0), dash=(3, 3), tags=("w_" + e,))
-                if W > 56 and H > 16:                        # подпись в пунктирной рамке выключенного окна, чтобы было понятно, что это
-                    c.create_text(X + W / 2, Y + H / 2, text=tr(label), fill=self.ph_col(1), font=("Segoe UI", 8), width=W - 6, justify="center", tags=("w_" + e,))
-                self.hits.append((e, X, Y, X + W, Y + H))
-                continue
             self.compute_theme(e)
             sx, sy = W / float(dw), H / float(dh)
-            if min(sx, sy) < 0.6 and on:                     # мелко — рисуем окно упрощённо: подложка, метка, название, главное число
+            if min(sx, sy) < 0.6:                     # мелко — рисуем окно упрощённо: подложка, метка, название, главное число
                 self.ed_box(e, label, X, Y, W, H)
                 self.hits.append((e, X, Y, X + W, Y + H))
                 continue
             self.make_fonts(min(sx, sy))
             self._pk = min(sx, sy)
             pre = set(c.find_all())
-            if on:
-                fn(0, 0, dw, dh)
-            else:
-                c.create_rectangle(0, 0, dw, dh, outline=self.ph_col(0), dash=(4, 4))
-                c.create_text(dw / 2, dh / 2, text=tr(label), fill=self.ph_col(1), font=self.f_t)
+            fn(0, 0, dw, dh)
             for it in [i for i in c.find_all() if i not in pre]:
                 c.scale(it, 0, 0, sx, sy)
                 c.move(it, X, Y)
@@ -5923,7 +5752,7 @@ class ProfilePanel(ttk.Frame):
                 c.create_rectangle(x0_, y0_, x1_, y1_, fill=bg, outline=bg)
         c.create_rectangle(vx - 1, vy - 1, vx + fw + 1, vy + fh + 1, outline=mix(UI_BORDER, UI_DIM, 0.4), width=2)
         self.ed_draw_sel()
-        c.create_text(vx + fw / 2, vy + fh + 14, anchor="center", fill=self.ph_col(1), font=("Segoe UI", 9),
+        c.create_text(vx + fw / 2, vy + fh + 14, anchor="center", fill=UI_DIM, font=("Segoe UI", 9),
                       text=tr("клик — выбрать · тащи — двигать · угол — размер · Shift — без магнита · двойной клик — настройки окна"))
 
     def ed_box(self, e, label, X, Y, W, H):
@@ -6059,8 +5888,11 @@ class ProfilePanel(ttk.Frame):
         sig, b = self.ed_screen()
         ed = self.__dict__.setdefault("_ed_edits", {}).setdefault(sig, {})
         el = d["e"]
+        original = self.__dict__.setdefault("_ed_originals", {}).setdefault((sig, el), {})
         if d["mode"] == "move":
             xk, yk = self.ELEM_POS[el]
+            original.setdefault(xk, round(d["r"][0]))
+            original.setdefault(yk, round(d["r"][1]))
             ed[xk], ed[yk] = int(round(d["new"][0])), int(round(d["new"][1]))
         else:
             data = read_json(profile_path(self.game))
@@ -6068,11 +5900,13 @@ class ProfilePanel(ttk.Frame):
             vals = dict(data) if sig == data.get("screen_last") else {}
             vals.update(ent.get("v") or {})
             sx0, sy0 = float(vals.get("sx_" + el, 1.0) or 1.0), float(vals.get("sy_" + el, 1.0) or 1.0)
+            original.setdefault("sx_" + el, sx0)
+            original.setdefault("sy_" + el, sy0)
             w0, h0 = d["r"][2], d["r"][3]
             ed["sx_" + el] = round(max(0.3, min(4.0, sx0 * d["new"][0] / w0)), 3)
             ed["sy_" + el] = round(max(0.3, min(4.0, sy0 * d["new"][1] / h0)), 3)
             ed["ew_" + el], ed["eh_" + el] = d["new"]
-        self.set_dirty(True)
+        self.changed()
         self.draw_preview()
         self.ed_inspect()
 
@@ -6161,13 +5995,14 @@ class ProfilePanel(ttk.Frame):
         try:
             if not self.winfo_exists():
                 return
-            if self.winfo_ismapped() and self.page == "general" and not getattr(self, "_ed_drag", None):
+            if self.winfo_ismapped() and not getattr(self, "_ed_drag", None):
                 st = self.ed_state()
                 key = (st.get("ts") and json.dumps([st.get("live"), st.get("wins"), st.get("sig")], sort_keys=True))
                 if key != getattr(self, "_ed_live_key", None):
                     self._ed_live_key = key
                     self.live = st.get("live") or None
-                    self.ed_bar_sync()
+                    if self.page == "general":
+                        self.ed_bar_sync()
                     self.draw_preview()
             self.after(1000, self.ed_live_tick)
         except tk.TclError:
@@ -6189,7 +6024,7 @@ class ProfilePanel(ttk.Frame):
         e = getattr(self, "_ed_sel", None)
         if not e or e not in self.v:
             ttk.Label(f, text=tr("Кликни окно на превью: здесь появятся его быстрые настройки. Двойной клик — все настройки окна."),
-                      style="Dim.TLabel", wraplength=330, justify="left").grid(row=0, column=0, columnspan=3, sticky="w", pady=4)
+                      style="Dim.TLabel", wraplength=290, justify="left").grid(row=0, column=0, columnspan=3, sticky="w", pady=4)
             return
         name = next((t for k, t, el in self.pages() if el == e), e)
         r = self.nr(f, None)
@@ -6213,28 +6048,32 @@ class ProfilePanel(ttk.Frame):
         bx.grid(row=r, column=0, columnspan=3, sticky="w", pady=(8, 2))
         pg = next((k_ for k_, _, el in self.pages() if el == e), None)
         if pg:
-            ttk.Button(bx, text="Все настройки окна →", command=lambda: self.show_page(pg)).pack(side="left")
+            ttk.Button(bx, text="Все настройки окна →", command=lambda: self.show_page(pg)).pack(anchor="w")
         sig = self.ed_screen()[0]
-        if any(k_ in getattr(self, "_ed_edits", {}).get(sig, {}) for k_ in self.ELEM_POS[e] + ("sx_" + e,)):
-            ttk.Button(bx, text="Вернуть как было", style="Ghost.TButton", command=lambda: self.ed_revert(e)).pack(side="left", padx=(8, 0))
+        if (sig, e) in getattr(self, "_ed_originals", {}):
+            ttk.Button(bx, text="Вернуть как было", style="Ghost.TButton", command=lambda: self.ed_revert(e)).pack(anchor="w", pady=(4, 0))
         translate_tree(f)
 
     def ed_revert(self, e):
         sig = self.ed_screen()[0]
-        ed = getattr(self, "_ed_edits", {}).get(sig, {})
-        for k_ in self.ELEM_POS[e] + ("sx_" + e, "sy_" + e, "ew_" + e, "eh_" + e):
-            ed.pop(k_, None)
+        original = self._ed_originals.pop((sig, e), {})
+        ed = self.__dict__.setdefault("_ed_edits", {}).setdefault(sig, {})
+        for key in ("ew_" + e, "eh_" + e):
+            ed.pop(key, None)
+        ed.update(original)
+        self.changed()
         self.draw_preview()
         self.ed_inspect()
 
-    def ed_write(self):
+    def ed_write(self, data):
         """При сохранении: положения и размеры, которые двигали в редакторе, — в профиль (раскладка этого набора мониторов,
         общие ключи, если это последний набор, и все раскладки по классам и сессиям — чтобы окно не прыгало назад)."""
         edits = getattr(self, "_ed_edits", {})
         if not any(edits.values()):
             return
-        data = read_json(profile_path(self.game))
-        sl = data.setdefault("screen_layouts", {}) if isinstance(data.get("screen_layouts"), dict) else data.setdefault("screen_layouts", {})
+        if not isinstance(data.get("screen_layouts"), dict):
+            data["screen_layouts"] = {}
+        sl = data["screen_layouts"]
         scr = dict(self.ed_screens())
         for sig, ed in edits.items():
             vals = {k_: v for k_, v in ed.items() if not k_.startswith(("ew_", "eh_"))}
@@ -6248,8 +6087,6 @@ class ProfilePanel(ttk.Frame):
                 for lay in (data.get("layouts") or {}).values():
                     if isinstance(lay, dict):
                         lay.update(vals)
-        write_json(profile_path(self.game), data)
-        self._ed_edits = {}
 
     def stand_cols(self):
         """Колонки таблицы в порядке оверлея: (ключ, ширина) только включённые."""
@@ -6298,11 +6135,7 @@ class ProfilePanel(ttk.Frame):
             if y + h > ph - 4:
                 h = max(30, ph - y - 4)
             self.compute_theme(key)
-            if self.v[key].get():
-                fn(x, y, w, h)
-            else:
-                c.create_rectangle(x, y, x + w, y + h, outline=self.ph_col(0), dash=(4, 4))
-                c.create_text(x + w / 2, y + h / 2, text=f"{label}\nвыключено", fill=self.ph_col(1), font=self.f_t, justify="center")
+            fn(x, y, w, h)
             self.hits.append((key, x, y, x + w, y + h))
         # нижние ряды: остальные панели рисуются в натуральную величину и уменьшаются целиком
         yb = max(t[3] + t[5] for t in layout) + 12
@@ -6324,11 +6157,7 @@ class ProfilePanel(ttk.Frame):
                 self.make_fonts(k)
                 before = set(c.find_all())
                 self._pk = k
-                if self.v[key].get():
-                    fns[key](0, 0, dw, dh)
-                else:
-                    c.create_rectangle(0, 0, dw, dh, outline=self.ph_col(0), dash=(4, 4))
-                    c.create_text(dw / 2, dh / 2, text="выключено", fill=self.ph_col(1), font=self.f_t)
+                fns[key](0, 0, dw, dh)
                 for item in [i for i in c.find_all() if i not in before]:
                     c.scale(item, 0, 0, k, k)
                     c.move(item, x, yb)
@@ -6337,7 +6166,7 @@ class ProfilePanel(ttk.Frame):
                 rh_ = max(rh_, dh * k)
             yb += rh_ + 10
         self.make_fonts(1.0)
-        c.create_text(self.PW - 8, ph - 8, text="клик по панели — включить / выключить", fill=self.ph_col(1), anchor="se", font=self.f_t)
+        c.create_text(self.PW - 8, ph - 8, text="клик по панели — включить / выключить", fill=UI_DIM, anchor="se", font=self.f_t)
 
     def draw_single(self, key):
         c = self.canvas
@@ -6377,11 +6206,7 @@ class ProfilePanel(ttk.Frame):
         self.make_fonts(k)
         before = set(c.find_all())
         self._pk = k
-        if key == "apps" or self.v[key].get():
-            fn(0, 0, dw, dh)
-        else:
-            c.create_rectangle(0, 0, dw, dh, outline=self.ph_col(0), dash=(4, 4))
-            c.create_text(dw / 2, dh / 2, text="выключено", fill=self.ph_col(1), font=self.f_t)
+        fn(0, 0, dw, dh)
         for item in [i for i in c.find_all() if i not in before]:
             c.scale(item, 0, 0, k, k)
             c.move(item, (self.PW - dw * k) / 2, (ph - dh * k) / 2)
@@ -7091,61 +6916,67 @@ class ProfilePanel(ttk.Frame):
         c, th = self.canvas, self.th
         self.panel(x, y, w, h)
         view = self.mode_val("tyres_view")
+        live = self.live or {}
+        wheels = live.get("wheels")
         if view == "zones":
             self.mark(c, x + 6, y + 6, x + 9, y + 18)
             c.create_text(x + 14, y + 12, text=tr("ТЕМПЕРАТУРА И ОСТАТОК"), fill=th["text"], anchor="w", font=self.f_t)
             sample = [{"temps": temps, "wear": wear} for temps, wear in (
                 ((82, 88, 94), 1.0), ((97, 91, 87), .75), ((87, 94, 102), .48), ((104, 96, 91), .23))]
             labels = ("FL", "FR", "RL", "RR") if LANG == "en" else ("ПЛ", "ПП", "ЗЛ", "ЗП")
-            draw_tyre_zones(c, x + 12, y + 25, w - 24, h - 29, sample, self.f_t, th["text"], labels)
+            draw_tyre_zones(c, x + 12, y + 25, w - 24, h - 29, sample if wheels is None else wheels,
+                           self.f_t, th["text"], labels)
             return
         if view == "wear":
             self.mark(c, x + 6, y + 6, x + 9, y + 18)
             c.create_text(x + 14, y + 12, text="ИЗНОС ШИН", fill=th["text"], anchor="w", font=self.f_t)
             c.create_text(x + w - 8, y + 12, text="M/M", fill=th["dim"], anchor="e", font=self.f_t)
-            cell = (w - 24) / 2
-            for i, (rem, lap, lc) in enumerate(((94.4, "1.6", "#ff5a4f"), (93.2, "0.8", "#2ee26d"), (92.2, "1.2", "#ffc107"), (91.2, "1.1", "#ffc107"))):
-                x0 = x + 8 + (i % 2) * (cell + 8)
-                cy = y + 36 + (i // 2) * 28
-                c.create_text(x0, cy, text=f"{rem:.1f}", fill="#2ee26d", anchor="w", font=self.f_s)
-                bx0, bx1 = x0 + 34, x0 + cell - 38
-                c.create_rectangle(bx0, cy - 5, bx1, cy + 5, fill="#262d38", outline="")
-                c.create_rectangle(bx0, cy - 5, bx0 + (bx1 - bx0) * rem / 100, cy + 5, fill="#2ee26d", outline="")
-                c.create_rectangle(x0 + cell - 34, cy - 4, x0 + cell - 26, cy + 4, fill=lc, outline="")
-                c.create_text(x0 + cell - 22, cy, text=lap, fill=th["text"], anchor="w", font=self.f_t)
+            draw_tyre_wear(c, x + 8, y + 24, w - 16, h - 38, wheels if wheels is not None else DEMO_WHEELS,
+                           live.get("tyre_loss") if wheels is not None else DEMO_WEAR,
+                           self.f_t, self.f_s, th["text"], th["dim"], "#262d38")
             c.create_text(x + w - 8, y + h - 8, text="остаток % и износ за круг", fill=th["dim"], anchor="e", font=self.f_t)
             return
+        if wheels is None:
+            wheels = [{"temp": t, "wear": wear, "press": pr, "brake": br} for t, wear, pr, br in (
+                (92, .93, 168, 498), (96, .91, 171, 509), (88, .92, 173, 668), (101, .9, 175, 829))]
         if view == "compact":
             self.mark(c, x + 6, y + 6, x + 9, y + 18)
             c.create_text(x + 14, y + 12, text="ШИНЫ", fill=th["text"], anchor="w", font=self.f_t)
             c.create_text(x + w - 8, y + 12, text="M/M", fill=th["dim"], anchor="e", font=self.f_t)
             tw, thh = (w - 24) * 0.40, (h - 40) / 2
             c.create_rectangle(x + w / 2 - tw * 0.3, y + 34, x + w / 2 + tw * 0.3, y + 34 + 2 * thh, fill="#161d27", outline=th["border"] if "border" in th else "#2a3340")
-            for i, (t, wear, pr, br) in enumerate(((92, .93, "1.68", 498), (96, .91, "1.71", 509), (88, .92, "1.73", 668), (101, .9, "1.75", 829))):
+            for i, wheel in enumerate(wheels):
+                t, pr, br = (wheel.get(key) or 0 for key in ("temp", "press", "brake"))
+                wear = wheel.get("wear") if wheel.get("wear_known", True) else None
                 x0 = x + 8 if i % 2 == 0 else x + w - 8 - tw
                 y0 = y + 30 + (i // 2) * (thh + 6)
                 col = "#2ee26d" if t < 105 else "#ffc107"
                 c.create_rectangle(x0, y0, x0 + tw, y0 + thh, fill="#0e131a", outline=col, width=2)
                 c.create_rectangle(x0 + 4, y0 + 4, x0 + 7, y0 + thh - 4, fill="#262d38", outline="")
-                c.create_rectangle(x0 + 4, y0 + thh - 4 - (thh - 8) * wear, x0 + 7, y0 + thh - 4, fill="#2ee26d", outline="")
+                if wear is not None:
+                    c.create_rectangle(x0 + 4, y0 + thh - 4 - (thh - 8) * wear, x0 + 7, y0 + thh - 4, fill="#2ee26d", outline="")
                 cx = x0 + tw / 2 + 3
-                c.create_text(cx, y0 + thh * 0.22, text=f"{t}°", fill=col, font=self.f_s)
-                c.create_text(cx, y0 + thh * 0.48, text=pr, fill=th["text"], font=self.f_t)
-                c.create_text(cx, y0 + thh * 0.68, text=f"{wear * 100:.0f}%", fill="#2ee26d", font=self.f_t)
-                c.create_text(cx, y0 + thh * 0.86, text=f"т{br}", fill=th["dim"], font=self.f_t)
+                c.create_text(cx, y0 + thh * 0.22, text=f"{t:.0f}°" if t else "—", fill=col, font=self.f_s)
+                c.create_text(cx, y0 + thh * 0.48, text=f"{pr / 100:.2f}" if pr else "—", fill=th["text"], font=self.f_t)
+                c.create_text(cx, y0 + thh * 0.68, text=f"{wear * 100:.0f}%" if wear is not None else "—", fill="#2ee26d", font=self.f_t)
+                c.create_text(cx, y0 + thh * 0.86, text=f"т{br:.0f}" if br else "—", fill=brake_color(br) if br else th["dim"], font=self.f_t)
             return
         self.mark(c, x + 6, y + 6, x + 9, y + 18)
         c.create_text(x + 14, y + 12, text="ШИНЫ И ТОРМОЗА", fill=th["text"], anchor="w", font=self.f_t)
         c.create_text(x + w - 8, y + 12, text="M/M", fill=th["dim"], anchor="e", font=self.f_t)
-        for i, (t, wear, br) in enumerate(((92, .93, 498), (96, .91, 509), (88, .92, 668), (101, .9, 829))):
+        for i, wheel in enumerate(wheels):
+            t, pr, br = (wheel.get(key) or 0 for key in ("temp", "press", "brake"))
+            wear = wheel.get("wear") if wheel.get("wear_known", True) else None
             cx0 = x + 8 + (i % 2) * (w / 2 - 4)
             cy0 = y + 34 + (i // 2) * 60
             col = "#2ee26d" if t < 105 else "#ffc107"
-            c.create_text(cx0, cy0, text=f"{t}°", fill=col, anchor="w", font=self.f_b)
-            c.create_text(cx0 + w / 2 - 14, cy0, text="1.68 бар", fill=th["text"], anchor="e", font=self.f_t)
+            c.create_text(cx0, cy0, text=f"{t:.0f}°" if t else "—", fill=col, anchor="w", font=self.f_b)
+            c.create_text(cx0 + w / 2 - 14, cy0, text=f"{pr / 100:.2f} бар" if pr else "—", fill=th["text"], anchor="e", font=self.f_t)
             c.create_rectangle(cx0, cy0 + 14, cx0 + w / 2 - 14, cy0 + 19, fill="#262d38", outline="")
-            c.create_rectangle(cx0, cy0 + 14, cx0 + (w / 2 - 14) * wear, cy0 + 19, fill="#2ee26d", outline="")
-            c.create_text(cx0, cy0 + 28, text=f"тормоз {br}°", fill=th["dim"], anchor="w", font=self.f_t)
+            if wear is not None:
+                c.create_rectangle(cx0, cy0 + 14, cx0 + (w / 2 - 14) * wear, cy0 + 19, fill="#2ee26d", outline="")
+            c.create_text(cx0, cy0 + 28, text=f"тормоз {br:.0f}°" if br else "тормоз —",
+                          fill=brake_color(br) if br else th["dim"], anchor="w", font=self.f_t)
 
     def d_pitplan(self, x, y, w, h):
         c, th = self.canvas, self.th
@@ -10663,7 +10494,7 @@ class SettingsPage(ttk.Frame):
             except OSError as e:
                 mb_error("Не удалось сохранить", str(e))
                 return
-        self.hk_msg.config(text=tr("Сохранено. Применится при следующем запуске оверлея."), foreground="")
+        self.hk_msg.config(text=tr("Изменения применяются на лету."), foreground="")
 
     def reset_hotkeys(self):
         for n, (m, k) in self.hk_vars.items():
@@ -12073,6 +11904,10 @@ class Sidebar(tk.Frame):
     def __init__(self, parent, app):
         super().__init__(parent, bg=UI_PANEL, width=199)
         self.pack_propagate(False)
+        backdrop = tk.Canvas(self, bg=UI_PANEL, height=1, width=1, highlightthickness=0, borderwidth=0)
+        backdrop.place(relwidth=1, relheight=1)
+        backdrop.bind("<Configure>", lambda e: draw_launcher_backdrop(backdrop, e.width, e.height, UI_PANEL))
+        backdrop.tk.call("lower", backdrop._w)
         brand = Brand(self, bg=UI_PANEL)
         brand.pack(anchor="w", padx=14, pady=(22, 20))
         actions = (
@@ -12154,6 +11989,10 @@ class HomePage(tk.Frame):
         self._found = None
         self._cui, self._mode = {}, None
         pad = 22
+        backdrop = tk.Canvas(self, bg=UI_BG, height=1, width=1, highlightthickness=0, borderwidth=0)
+        backdrop.place(relwidth=1, relheight=1)
+        backdrop.bind("<Configure>", lambda e: draw_launcher_backdrop(backdrop, e.width, e.height))
+        backdrop.tk.call("lower", backdrop._w)
         main = tk.Frame(self, bg=UI_BG)
         main.pack(fill="both", expand=True, padx=pad, pady=(18, 16))
         main.columnconfigure(0, weight=1)
@@ -13033,14 +12872,6 @@ class App:
         (mb_info if ok else mb_error)("Ярлык на рабочем столе", msg)
 
     # ---------- построение интерфейса ----------
-    def toggle_pv_bg(self):
-        """Фон предпросмотра «ночь / день» — общий для всех игр."""
-        self.cfg["pv_bg"] = "dark" if self.cfg.get("pv_bg", "dark") == "light" else "light"
-        self.save_cfg()
-        for p in list(self.panels.values()) + [getattr(self, "ets2_page", None)]:
-            if p is not None:
-                p.on_pv_bg()
-
     def accent_key(self):
         """Чей акцент показывать: открытая плитка, а на «Статистике» и «Настройках» — выбранная игра."""
         if self.view in ("ac", "ets2"):
@@ -13111,11 +12942,12 @@ class App:
         self.set_version_chip()
         content = ttk.Frame(self.root)
         content.pack(side="left", fill="both", expand=True)
-        tiles = ttk.Frame(content, padding=(16, 12, 16, 0))
+        tiles = tk.Canvas(content, height=1, width=1, bg=UI_BG, highlightthickness=0, borderwidth=0)
+        tiles.bind("<Configure>", lambda e: draw_launcher_backdrop(tiles, e.width, e.height))
         tiles.pack(fill="x")
         self.tiles = {}
         seg = RoundBox(tiles, radius=12, fill=UI_PANEL, border=UI_BORDER, outer=UI_BG, m=0)
-        seg.pack(side="left")
+        seg.pack(side="left", padx=16, pady=(12, 0))
         segi = seg.inner
         for game, name in GAMES.items():
             t = GameTile(segi, name, lambda g=game: self.pick_game(g), game=game)
@@ -13128,7 +12960,8 @@ class App:
             t = GameTile(segi, "ETS 2", self.show_ets2, game="ets2")
             t.pack(side="left")
             self.tiles["ets2"] = t
-        ttk.Button(tiles, text="▶  Запустить игру", style="Launch.TButton", command=lambda: self.launch_game()).pack(side="right")
+        ttk.Button(tiles, text="▶  Запустить игру", style="Launch.TButton", command=lambda: self.launch_game()).pack(
+            side="right", padx=16, pady=(12, 0))
 
         head = ttk.Frame(content, padding=(14, 8, 14, 2))
         head.pack(fill="x")
@@ -13151,7 +12984,7 @@ class App:
         self._chrome = (tiles, head, body)                 # шапка и тело: на «Главной» шапку и левое меню прячем
         body.columnconfigure(1, weight=1)
         body.rowconfigure(0, weight=1)
-        self.navhost = tk.Frame(body, bg=UI_BG, width=205)
+        self.navhost = tk.Frame(body, bg=UI_BG, width=227)
         self.navhost.grid(row=0, column=0, sticky="ns", padx=(0, 14), pady=(12, 12))
         self.navhost.pack_propagate(False)
         self.holder = ttk.Frame(body)

@@ -38,7 +38,7 @@ Standings Overlay (v5) — таблица результатов поверх Le
     Ctrl+Shift+Y  — вид шин (подробная / компактная / износ)
 Нужен режим игры «Окно без рамки» (Borderless) или «В окне».
 """
-APP_VERSION = "3.11.67"
+APP_VERSION = "3.11.68"
 import argparse
 import bisect
 import collections
@@ -56,7 +56,7 @@ import time
 import tkinter as tk
 import tkinter.font as tkfont
 from yassno_driver_tags import driver_identity, tag_badge, tag_kind
-from yassno_tyre_panel import draw_tyre_zones
+from yassno_tyre_panel import DEMO_WEAR, brake_color, draw_tyre_wear, draw_tyre_zones
 from yassno_native_map import NativeMap, RENDERER_FILE, install_renderer
 try:
     from PIL import Image, ImageChops, ImageDraw, ImageTk
@@ -6196,36 +6196,17 @@ class TyresWindow(SimpleWindow):
         return v if v in ("compact", "wear", "zones") else "table"
 
     def dims(self, view):
-        return {"compact": (19.5, 12.4), "wear": (40.0, 6.0), "zones": (34.0, 16.8)}.get(view, (38.0, 12.0))
+        return {"compact": (19.5, 12.4), "wear": (40.0, 6.65), "zones": (34.0, 16.8)}.get(view, (38.0, 12.0))
 
-    def draw_wear(self, c, wh, W, H, rh):
-        """Остаток протектора каждого колеса (число и полоса) и износ за круг справа от него."""
-        m, cw = self.main, self.cw
-        per = wear_tracker.per_lap()
-        if not self.main.locked and per is None:
-            per = [1.6, 0.8, 1.2, 1.1]                      # пример в режиме перемещения
-        avg = (sum(per) / 4.0) if per else 0.0
-        cell = (W - 28 - int(cw * 2)) // 2
-        for i, w in enumerate(wh):
-            x0 = 14 + (i % 2) * (cell + int(cw * 2))
-            cy = int(rh * 2.3) + (i // 2) * int(rh * 2.2)
-            pct = max(0.0, min(1.0, w["wear"]))
-            wc = "#2ee26d" if pct > 0.5 else "#ffc107" if pct > 0.25 else "#ff3b30"
-            vw = max(int(cw * 4.6), self.f_mid.measure("100.0") + 10)       # «100.0» в крупном шрифте шире прежней колонки
-            c.create_text(x0, cy, text=f"{pct * 100:.1f}", fill=wc, anchor="w", font=self.f_mid)
-            bx0, bx1 = x0 + vw, x0 + cell - int(cw * 5.4)
-            bh = max(6, int(rh * 0.55))
-            c.create_rectangle(bx0, cy - bh // 2, bx1, cy + bh // 2, fill=TRACK, outline="")
-            c.create_rectangle(bx0, cy - bh // 2, bx0 + (bx1 - bx0) * pct, cy + bh // 2, fill=wc, outline="")
-            if per:
-                v = per[i]
-                lc = "#2ee26d" if v <= avg * 0.9 else "#ff5a4f" if v >= avg * 1.15 else "#ffc107"
-                sq = max(5, int(rh * 0.38))
-                c.create_rectangle(x0 + cell - int(cw * 4.8), cy - sq // 2, x0 + cell - int(cw * 4.8) + sq, cy + sq // 2, fill=lc, outline="")
-                c.create_text(x0 + cell - int(cw * 4.8) + sq + 5, cy, text=f"{v:.1f}", fill=FG, anchor="w", font=m.small)
-            else:
-                c.create_text(x0 + cell - int(cw * 3.0), cy, text="—", fill=DIM, anchor="w", font=m.small)
-        c.create_text(W - 14, H - int(rh * 0.55), text="остаток % и износ за круг", fill=DIM, anchor="e", font=m.small)
+    def draw_wear(self, c, wheels, width, height, rh):
+        per_lap = wear_tracker.per_lap()
+        if not self.main.locked and per_lap is None:
+            per_lap = DEMO_WEAR
+        top = rh * 1.65
+        draw_tyre_wear(c, 14, top, width - 28, height - top - rh * .9, wheels, per_lap,
+                       self.main.small, self.f_mid, FG, DIM, TRACK)
+        c.create_text(width - 14, height - rh * .45, text="остаток % и износ за круг", fill=DIM,
+                      anchor="e", font=self.main.small)
 
     def draw_compact(self, c, wh, W, H, rh):
         """Машина сверху: четыре шины, внутри каждой температура, давление, остаток и тормоз."""
@@ -6257,7 +6238,7 @@ class TyresWindow(SimpleWindow):
                 c.create_text(tx, y0 + int(th * 0.50), text=f"{w['press'] / 100.0:.2f}", fill=FG, font=m.small)
             c.create_text(tx, y0 + int(th * 0.70), text=f"{pct * 100:.0f}%", fill=wc, font=m.small)
             if w["brake"] > 0:
-                bcol = "#4da3ff" if w["brake"] < 250 else "#2ee26d" if w["brake"] < 800 else "#ffc107" if w["brake"] < 950 else "#ff3b30"
+                bcol = brake_color(w["brake"])
                 c.create_text(tx, y0 + int(th * 0.88), text=f"т{w['brake']:.0f}", fill=bcol, font=m.small)
 
     def draw(self, frame):
@@ -6293,7 +6274,7 @@ class TyresWindow(SimpleWindow):
             c.create_rectangle(x0, by, x0 + (cw2 - 16) * pct, by + int(rh * 0.3), fill=wc, outline="")
             c.create_text(x0, y0 + int(rh * 2.25), text=f"остаток {pct * 100:.0f}%", fill=DIM, anchor="w", font=m.small)
             if w["brake"] > 0:
-                bcol = "#4da3ff" if w["brake"] < 250 else "#2ee26d" if w["brake"] < 800 else "#ffc107" if w["brake"] < 950 else "#ff3b30"
+                bcol = brake_color(w["brake"])
                 c.create_text(x0, y0 + int(rh * 2.95), text=f"тормоз {w['brake']:.0f}°", fill=bcol, anchor="w", font=m.small)
         c.create_line(14, int(rh * 6.15), W - 14, int(rh * 6.15), fill=BORDER)
 
@@ -7548,7 +7529,9 @@ class Overlay:
                 d = None
             g = int(inp.get("gear", 0) or 0)
             rnd = lambda v, n=2: round(v, n) if isinstance(v, (int, float)) else None
-            return {"fuel": rnd(me.get("fuel"), 1), "avg": rnd(d.get("avg")) if d else None, "last": rnd(d.get("last")) if d else None,
+            wheels = [{key: wheel.get(key) for key in ("wear", "brake", "temp", "temps", "press")}
+                      | {"wear_known": wheel.get("wear_known", True)} for wheel in (me.get("wheels") or ())[:4]]
+            return {"wheels": wheels, "tyre_loss": wear_tracker.per_lap(), "fuel": rnd(me.get("fuel"), 1), "avg": rnd(d.get("avg")) if d else None, "last": rnd(d.get("last")) if d else None,
                     "laps_fuel": rnd(d.get("laps_fuel"), 1) if d else None, "add": rnd(d.get("add"), 1) if d else None,
                     "delta": rnd(getattr(delta_tracker, "delta", None)), "spd": int((me.get("speed") or 0) * 3.6),
                     "gear": "R" if g < 0 else "N" if g == 0 else str(g),
@@ -8094,8 +8077,10 @@ class Overlay:
             "m": [list(r) for r in monitor_rects(self.root)]}
         self.cfg["screen_last"] = self.screen_sig
         try:
-            with open(CFG_PATH, "w", encoding="utf-8") as f:
+            tmp = CFG_PATH + ".overlay.tmp"
+            with open(tmp, "w", encoding="utf-8") as f:
                 json.dump(self.cfg, f)
+            os.replace(tmp, CFG_PATH)
             self.prof_mark()
         except OSError:
             pass
