@@ -743,6 +743,20 @@ class LauncherLook(unittest.TestCase):
             app.open_overlay()
             app.root.update()
             p = app.panels["lmu"]
+            p.show_page("general")
+            group, rows = p._nav_sections["Машина"]
+            row, _ = rows["tyres"]
+            self.assertFalse(row.winfo_manager())
+            group.invoke()
+            self.assertEqual(row.winfo_manager(), "pack")
+            group.invoke()
+            self.assertFalse(row.winfo_manager())
+            p.q.set("тормоза")
+            self.assertEqual(row.winfo_manager(), "pack")
+            p.q.set("")
+            self.assertFalse(row.winfo_manager())
+            self.assertIs(p.canvas.master, p._center)
+            self.assertTrue(p.canvas.find_withtag("launcher_bg"))
             p.show_page("fuel")
             self.assertTrue(p._preview_entering)
             p.show_page("general")

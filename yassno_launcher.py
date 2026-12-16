@@ -87,7 +87,7 @@ def _preload_pil():
 
 threading.Thread(target=_preload_pil, daemon=True).start()
 
-APP_VERSION = "3.11.68"
+APP_VERSION = "3.11.69"
 HERE = os.path.dirname(os.path.abspath(__file__))
 OVERLAY = os.path.join(HERE, "yassno_overlay.py")
 PROFILES = os.path.join(HERE, "profiles")
@@ -1291,7 +1291,7 @@ def ease(t):
     return 1.0 - (1.0 - max(0.0, min(1.0, t))) ** 3
 
 
-def animate(widget, key, ms, step, done=None):
+def animate(widget, key, ms, step, done=None, curve=ease):
     """Плавное изменение: step(p), p от 0 до 1, по таймеру widget.after. Новый запуск с тем же ключом отменяет прежний.
     При выключенных анимациях сразу step(1)."""
     reg = widget.__dict__.setdefault("_anims", {})
@@ -1313,7 +1313,7 @@ def animate(widget, key, ms, step, done=None):
             if not widget.winfo_exists():
                 return
             p = min(1.0, (time.perf_counter() - t0) * 1000.0 / ms)
-            step(ease(p))
+            step(curve(p))
             if p < 1.0:
                 reg[key] = widget.after(15, tick)
             else:
@@ -1329,55 +1329,127 @@ def animate_preview(c, clock, done):
     """Проявляет готовый кадр без повторной отрисовки панели на каждом шаге."""
     colors = {}
     images = []
+    root = c.winfo_toplevel()
+    width = max(1, root.winfo_width())
+    origin = c.winfo_rootx() - root.winfo_rootx()
     for item in c.find_withtag("!launcher_bg"):
         opts = c.itemconfigure(item)
-        colors[item] = {opt: opts[opt][-1] for opt in ("fill", "outline")
-                        if opt in opts and valid_hex(opts[opt][-1])}
+        bounds = c.bbox(item)
+        if bounds:
+            x = origin + (bounds[0] + bounds[2]) / 2
+            bg = launcher_glow(UI_BG, x / width)
+            colors[item] = (bg, {opt: opts[opt][-1] for opt in ("fill", "outline")
+                                 if opt in opts and valid_hex(opts[opt][-1])})
         if c.type(item) == "image":
             images.append(item)
-    offset = 0.0
     images_visible = True
 
     def step(p):
-        nonlocal offset, images_visible
-        dy = 9.0 * (1.0 - p)
-        c.move("!launcher_bg", 0, dy - offset)
-        offset = dy
-        for item, opts in colors.items():
+        nonlocal images_visible
+        for item, (bg, opts) in colors.items():
             if opts:
-                c.itemconfigure(item, **{k: mix(UI_BG, color, p) for k, color in opts.items()})
+                c.itemconfigure(item, **{k: mix(bg, color, p) for k, color in opts.items()})
         if images_visible != (p >= 0.6):
             images_visible = p >= 0.6
             for item in images:
                 c.itemconfigure(item, state="normal" if images_visible else "hidden")
 
-    animate(clock, "enter", 210, step, done)
+    animate(clock, "enter", 340, step, done, curve=lambda t: t * t * (3 - 2 * t))
 
 
-def draw_launcher_backdrop(canvas, width, height, base=None):
-    """Мягкий свет и тонкие линии на нейтральном фоне лаунчера."""
+def launcher_glow(base, x):
+    glow = "#d6deed" if UI_THEME_NAME == "light" else "#303b52"
+    return mix(base, glow, max(0, min(1, x)) ** 2 * .64)
+
+
+def draw_launcher_backdrop(canvas, width, height, base=None, viewport=None, scroll=(0, 0)):
+    """Рисует участок общего фона в координатах окна лаунчера."""
     base = base or UI_BG
-    key = (width, height, base, UI_THEME_NAME)
-    if width < 2 or height < 2 or key == getattr(canvas, "_backdrop_key", None):
+    x, y, full_w, full_h = viewport or (0, 0, width, height)
+    key = (width, height, base, UI_THEME_NAME, x, y, full_w, full_h, scroll)
+    tag = "launcher_bg"
+    if width < 2 or height < 2 or (key == getattr(canvas, "_backdrop_key", None) and canvas.find_withtag(tag)):
         return
     canvas._backdrop_key = key
-    tag = "launcher_bg"
     canvas.delete(tag)
-    light = UI_THEME_NAME == "light"
-    glow = "#d6deed" if light else "#303b52"
-    for i in range(24):
-        start = width * i / 24
-        end = width * (i + 1) / 24
-        strength = (i / 23) ** 2 * .64
-        canvas.create_rectangle(start, 0, end + 1, height, fill=mix(base, glow, strength), outline="", tags=tag)
-    ink = mix(base, "#93a5c1", .28 if light else .23)
-    limit = min(8, max(2, height // 28))
-    for i in range(limit):
-        dx = i * max(12, width * .042)
-        canvas.create_line(width * .36 + dx, height + 4, width * .64 + dx, height * .64,
-                           width * .77 + dx, height * .63, width * .96 + dx, -4,
-                           smooth=True, width=1, fill=ink, tags=tag)
+    sx, sy = scroll
+    for i in range(48):
+        start = max(0, full_w * i / 48 - x)
+        end = min(width, full_w * (i + 1) / 48 + 1 - x)
+        if end > start:
+            canvas.create_rectangle(start + sx, sy, end + sx, height + sy,
+                                    fill=launcher_glow(base, i / 47), outline="", tags=tag)
+    ink = mix(base, "#93a5c1", .28 if UI_THEME_NAME == "light" else .23)
+    for i in range(8):
+        dx = i * max(12, full_w * .036) - x + sx
+        dy = sy - y
+        canvas.create_line(full_w * .29 + dx, full_h + 4 + dy, full_w * .58 + dx, full_h * .64 + dy,
+                           full_w * .73 + dx, full_h * .63 + dy, full_w * .96 + dx, -4 + dy,
+                           smooth=True, splinesteps=24, width=1, fill=ink, tags=tag)
     canvas.tag_lower(tag)
+
+
+def paint_launcher_backdrop(canvas):
+    root = canvas.winfo_toplevel()
+    viewport = (canvas.winfo_rootx() - root.winfo_rootx(), canvas.winfo_rooty() - root.winfo_rooty(),
+                root.winfo_width(), root.winfo_height())
+    draw_launcher_backdrop(canvas, canvas.winfo_width(), canvas.winfo_height(),
+                           viewport=viewport, scroll=(canvas.canvasx(0), canvas.canvasy(0)))
+
+
+def watch_launcher_backdrop(canvas):
+    root = canvas.winfo_toplevel()
+    if not hasattr(root, "_backdrop_canvases"):
+        root._backdrop_canvases = weakref.WeakSet()
+        root._backdrop_job = None
+
+        def redraw():
+            root._backdrop_job = None
+            for surface in list(root._backdrop_canvases):
+                if surface.winfo_exists() and surface.winfo_viewable():
+                    paint_launcher_backdrop(surface)
+
+        def queue(event=None):
+            if event is not None and event.widget is not root and event.widget not in root._backdrop_canvases:
+                return
+            if root._backdrop_job is None:
+                root._backdrop_job = root.after_idle(redraw)
+
+        root._queue_backdrop = queue
+        root.bind("<Configure>", queue, add="+")
+        root.bind("<Map>", queue, add="+")
+    root._backdrop_canvases.add(canvas)
+    root._queue_backdrop()
+
+
+class LauncherBackdrop(tk.Canvas):
+    """Контейнер для виджетов с общим фоном лаунчера."""
+
+    def __init__(self, parent, **options):
+        options = {"width": 1, "height": 1, "bg": UI_BG, "highlightthickness": 0, "borderwidth": 0, **options}
+        super().__init__(parent, **options)
+        watch_launcher_backdrop(self)
+
+    def set_scrollbar(self, scrollbar):
+        def on_scroll(first, last):
+            scrollbar.set(first, last)
+            self.winfo_toplevel()._queue_backdrop()
+
+        self.configure(yscrollcommand=on_scroll)
+
+
+def place_launcher_backdrop(parent):
+    backdrop = LauncherBackdrop(parent)
+    backdrop.place(relwidth=1, relheight=1, bordermode="ignore")
+    backdrop.tk.call("lower", backdrop._w)
+
+
+def launcher_caption(parent, text, font, color):
+    canvas = LauncherBackdrop(parent)
+    item = canvas.create_text(1, 1, text=tr(text), fill=color, anchor="nw", font=font)
+    _, _, right, bottom = canvas.bbox(item)
+    canvas.configure(width=right + 1, height=bottom + 1)
+    return canvas
 
 
 def flash_saved(btn, restore):
@@ -2545,6 +2617,20 @@ def overlay_nav_heading(parent, title):
     return heading
 
 
+class OverlayNavGroup(tk.Button):
+    def __init__(self, parent, title, command):
+        self.title = tr(title)
+        super().__init__(parent, command=command, anchor="w", bg=UI_FIELD, fg=UI_FG, activebackground=UI_ACTIVE,
+                         activeforeground=UI_FG, font=("Segoe UI Semibold", 10), borderwidth=0, relief="flat",
+                         cursor="hand2", padx=10, pady=5)
+        self.bind("<Return>", lambda e: self.invoke())
+        self.mark(False)
+
+    def mark(self, expanded, selected=False):
+        caret = "▾" if expanded else "▸"
+        self.configure(text=f"{caret}   {self.title}", bg=UI_ACTIVE if expanded or selected else UI_FIELD)
+
+
 def nav_search(parent, var, bg):
     """2.14: поле поиска в левом меню — значок лупы и подсказка, пока поле пустое."""
     box = tk.Frame(parent, bg=UI_FIELD, highlightthickness=1, highlightbackground=UI_BORDER, highlightcolor=UI_BORDER)
@@ -2732,6 +2818,7 @@ class AcSoonPage(ttk.Frame):
 
     def __init__(self, parent, app):
         super().__init__(parent, padding=18)
+        place_launcher_backdrop(self)
         self.app = app
         ttk.Label(self, text="Assetto Corsa: AC, ACC и EVO — одна плашка", style="Head.TLabel").pack(anchor="w")
         ttk.Label(self, text="Оверлей будет сам определять, какая из трёх игр запущена, и работать с одним общим профилем настроек. "
@@ -2768,6 +2855,7 @@ class Ets2Page(ttk.Frame):
 
     def __init__(self, parent, app):
         super().__init__(parent, padding=12)
+        place_launcher_backdrop(self)
         self.app = app
         self.proc = None
         self.busy = False
@@ -2797,24 +2885,22 @@ class Ets2Page(ttk.Frame):
         self.columnconfigure(1, minsize=self.RW)
         self.rowconfigure(0, weight=1)
         # --- центр: запуск, заголовок, предпросмотр ---
-        center = ttk.Frame(self)
+        center = LauncherBackdrop(self)
         center.grid(row=0, column=0, sticky="nsew", padx=(0, 14))
         center.columnconfigure(0, weight=1)
         self.title = ttk.Label(center, text="", style="Title.TLabel")
         self.title.grid(row=0, column=0, sticky="w")
         self.note = ttk.Label(center, text="", style="Dim.TLabel", wraplength=640, justify="left")
         self.note.grid(row=1, column=0, sticky="w", pady=(2, 10))
-        self.pbox = RoundBox(center, radius=16, fill=UI_BG, border=UI_BORDER)
-        self.pbox.grid(row=2, column=0, sticky="n")
-        self.pwrap = tk.Canvas(self.pbox.inner, bg=UI_BG, highlightthickness=0, borderwidth=0, width=200, height=120)
+        self.pwrap = LauncherBackdrop(center, width=200, height=120)
         self.pwrap._no_tint = True
-        self.pwrap.pack(padx=11, pady=11)
+        self.pwrap.grid(row=2, column=0, sticky="n")
         self._pv_child, self._scene_key = None, None
-        self.ctrl = ttk.Frame(center)
+        self.ctrl = LauncherBackdrop(center)
         self.ctrl.grid(row=3, column=0, sticky="w", pady=(10, 0))
         # --- снизу, как у остальных игр: сохранить слева, запуск/перемещение/«Ещё» справа, статус строкой ниже ---
         tk.Frame(self, bg=UI_BORDER, height=1).grid(row=1, column=0, columnspan=2, sticky="new", pady=(10, 0))
-        bar = ttk.Frame(self)
+        bar = LauncherBackdrop(self)
         bar.grid(row=1, column=0, columnspan=2, sticky="ew", pady=(21, 0))
         more = ttk.Menubutton(bar, text=tr("Ещё"), style="Ghost.TMenubutton")
         mm = tk.Menu(more, tearoff=0, bg=UI_PANEL, fg=UI_FG, activebackground=UI_ACCENT, activeforeground=UI_ACCENT_FG, bd=0, font=("Segoe UI", 10))
@@ -2839,9 +2925,9 @@ class Ets2Page(ttk.Frame):
         holder.grid_propagate(False)
         holder.columnconfigure(0, weight=1)
         holder.rowconfigure(0, weight=1)
-        self.scroll = tk.Canvas(holder, bg=UI_BG, highlightthickness=0, borderwidth=0)
+        self.scroll = LauncherBackdrop(holder)
         sb = ttk.Scrollbar(holder, orient="vertical", command=self.scroll.yview)
-        self.scroll.configure(yscrollcommand=sb.set)
+        self.scroll.set_scrollbar(sb)
         self.scroll.grid(row=0, column=0, sticky="nsew")
         sb.grid(row=0, column=1, sticky="ns")
         self.settings = ttk.Frame(self.scroll)
@@ -2864,20 +2950,29 @@ class Ets2Page(ttk.Frame):
         tk.Label(nav, text=tr("Панели оверлея"), bg=UI_PANEL, fg=UI_FG, font=("Segoe UI Semibold", 12),
                  anchor="w").pack(fill="x", padx=16, pady=(12, 8))
         titles = dict(self.PAGES)
-        for group, keys in self.GROUPS:
-            if group:
-                overlay_nav_heading(nav, group).pack(fill="x", padx=13, pady=(12, 4))
-            for key in keys:
-                parts = overlay_nav_row(nav, titles[key], lambda k=key: self.open_page(k), key in self.WIN,
-                                        self.ICONS.get(key, "•"))
-                parts[0].pack(fill="x", padx=8, pady=1)
-                self.rows_ui[key] = parts
+        parts = overlay_nav_row(nav, titles["general"], lambda: self.open_page("general"), False, self.ICONS["general"])
+        parts[0].pack(fill="x", padx=8, pady=1)
+        self.rows_ui["general"] = parts
+        self._nav_windows = tk.Frame(nav, bg=UI_PANEL)
+        self._nav_windows_btn = OverlayNavGroup(nav, self.GROUPS[1][0], self.toggle_nav_windows)
+        self._nav_windows_btn.pack(fill="x", padx=8, pady=(8, 3))
+        for key in self.GROUPS[1][1]:
+            parts = overlay_nav_row(self._nav_windows, titles[key], lambda k=key: self.open_page(k), True, self.ICONS[key])
+            parts[0].pack(fill="x", padx=(10, 8), pady=1)
+            self.rows_ui[key] = parts
         program = tk.Frame(nav, bg=UI_PANEL)
         program.pack(side="bottom", fill="x", pady=(0, 6))
         overlay_nav_heading(program, "Программа").pack(fill="x", padx=13, pady=(12, 4))
         for title, command, icon in (("Статистика", self.app.show_stats, "▤"), ("Настройки лаунчера", self.app.show_settings, "⚙")):
             overlay_nav_row(program, title, command, False, icon)[0].pack(fill="x", padx=8, pady=1)
         self.refresh_dots()
+
+    def toggle_nav_windows(self):
+        if self._nav_windows.winfo_manager():
+            self._nav_windows.pack_forget()
+        else:
+            self._nav_windows.pack(fill="x", after=self._nav_windows_btn)
+        self._nav_windows_btn.mark(bool(self._nav_windows.winfo_manager()), self.key in self.WIN)
 
     def refresh_dots(self):
         for key, (row, label, status) in self.rows_ui.items():
@@ -2890,6 +2985,9 @@ class Ets2Page(ttk.Frame):
         changed = key != self.key
         animate(self.pwrap, "enter", 0, lambda _: None)
         self.key = key
+        if changed and key in self.WIN and not self._nav_windows.winfo_manager():
+            self.toggle_nav_windows()
+        self._nav_windows_btn.mark(bool(self._nav_windows.winfo_manager()), key in self.WIN)
         self.title.config(text=tr(dict(self.PAGES)[key]))
         self.note.config(text=tr(self.NOTES[key]))
         for w in self.settings.winfo_children():
@@ -3133,6 +3231,7 @@ class Ets2Page(ttk.Frame):
 
     def place_preview(self, child):
         self._pv_child, self._scene_key = child, None
+        watch_launcher_backdrop(child)
         self.fit_scene()
 
     def fit_scene(self):
@@ -3142,6 +3241,7 @@ class Ets2Page(ttk.Frame):
             if ch is None or not ch.winfo_exists():
                 return
             ch.configure(bg=UI_BG)
+            paint_launcher_backdrop(ch)
             w, h = int(float(ch.cget("width"))), int(float(ch.cget("height")))
             mw, mh = getattr(self, "_pv_min", (0, 0))
             key = (w, h, str(ch), mw, mh)
@@ -3152,7 +3252,6 @@ class Ets2Page(ttk.Frame):
             cv = self.pwrap
             cv.delete("!launcher_bg")
             cv.config(width=W, height=H)
-            draw_launcher_backdrop(cv, W, H)
             cv.create_window((W - w) // 2, (H - h) // 2, window=ch, anchor="nw")
         except tk.TclError:
             pass
@@ -3681,7 +3780,6 @@ class ProfilePanel(ttk.Frame):
     GH = 640                                            # высота общего предпросмотра
     PW, PH = 680, 440                                   # размер предпросмотра
     RW = 390                                            # максимальная ширина настроек справа
-    PREVIEW_PAD = 6
     NAMES = ["A. FUOCO", "S. BUEMI", "K. ESTRE", "VLADIMIR", "A. LYNN", "F. ALBU", "J. ALOMAR", "P. KUBICA",
              "R. LIETZ", "D. HARPER", "N. CATSB", "N. MOLLER", "J. LOPEZ", "M. CRESS"]
     CLS = ["#ff4d4d", "#ff4d4d", "#ff4d4d", "#2fd27e", "#ff4d4d", "#3a8dff", "#3a8dff", "#3a8dff",
@@ -3941,6 +4039,7 @@ class ProfilePanel(ttk.Frame):
 
     # ---------- каркас ----------
     def build_ui(self):
+        place_launcher_backdrop(self)
         self.columnconfigure(0, weight=1)
         self.rowconfigure(1, weight=1)
         nav = self.nav = tk.Frame(self.app.navhost, bg=UI_PANEL)
@@ -3964,50 +4063,48 @@ class ProfilePanel(ttk.Frame):
         ncv.bind("<Configure>", lambda e: ncv.itemconfigure(nwin, width=e.width))
         inner.bind("<Configure>", lambda e: ncv.configure(scrollregion=ncv.bbox("all")))
         enable_wheel(ncv, mid)
-        self._navitems = []                               # (ключ страницы, заголовок группы или None, виджет)
+        self._nav_sections = {}
+        self._nav_expanded = set()
+        self._nav_search_folded = set()
+        self._nav_last_query = ""
         pages = {k: (t, elem) for k, t, elem in self.pages()}
         for gname, keys in PAGE_GROUPS:
             ks = [k for k in keys if k in pages]
             if not ks:
                 continue
-            if gname:
-                self._navitems.append((None, gname, overlay_nav_heading(inner, gname)))
+            heading = OverlayNavGroup(inner, gname, lambda group=gname: self.toggle_nav_group(group)) if gname else None
+            items = {}
             for key in ks:
                 title, elem = pages[key]
                 self.rows_ui[key] = overlay_nav_row(inner, title, lambda k=key: self.open_page(k), elem is not None, NAV_ICONS.get(key, "•"))
-                self._navitems.append((key, gname, self.rows_ui[key][0]))
+                haystack = " ".join((tr(title), title, tr(gname), PAGE_WORDS.get(key, ""))).casefold()
+                items[key] = (self.rows_ui[key][0], haystack)
                 if key in NAV_TIPS:
                     Tip(self.rows_ui[key][1], NAV_TIPS[key])
+            self._nav_sections[gname] = heading, items
         self._nav_inner, self._nav_canvas = inner, ncv
         self.nav_filter("")
-        head = tk.Frame(self, bg=UI_BG)
+        head = self._page_header = LauncherBackdrop(self, height=34)
         head.grid(row=0, column=0, columnspan=2, sticky="ew", pady=(0, 16))
-        self.title = tk.Label(head, text="", bg=UI_BG, fg=UI_FG, anchor="w", font=("Segoe UI Semibold", 19))
-        self.title.pack(fill="x")
-        self.note = tk.Label(head, text="", bg=UI_BG, fg=UI_DIM, anchor="w", justify="left",
-                             font=("Segoe UI", 9), wraplength=480)
-        self.note.pack(fill="x", pady=(2, 0))
-        head.bind("<Configure>", lambda e: self.note.config(wraplength=max(200, e.width - 34)))
+        self._page_title = head.create_text(1, 1, anchor="nw", fill=UI_FG, font=("Segoe UI Semibold", 19))
+        self._page_note = head.create_text(1, 32, anchor="nw", fill=UI_DIM, font=("Segoe UI", 9), width=480)
+        head.bind("<Configure>", lambda e: self.fit_page_header(e.width))
 
-        center = ttk.Frame(self)
+        center = LauncherBackdrop(self)
         center.grid(row=1, column=0, sticky="nsew", padx=(0, 14))
         center.grid_propagate(False)
         center.columnconfigure(0, weight=1)
         center.rowconfigure(2, weight=1)
-        preview_bar = tk.Frame(center, bg=UI_BG)
+        preview_bar = LauncherBackdrop(center)
         preview_bar.grid(row=0, column=0, sticky="ew", pady=(0, 8))
-        tk.Label(preview_bar, text=tr("Предпросмотр"), bg=UI_BG, fg=UI_FG,
-                 font=("Segoe UI Semibold", 11)).pack(side="left")
+        launcher_caption(preview_bar, "Предпросмотр", ("Segoe UI Semibold", 11), UI_FG).pack(side="left")
         self._center = center
         center.bind("<Configure>", lambda e: self.fit_later())
-        self.ed_bar = tk.Frame(center, bg=UI_BG)                     # 3.1: мониторы и «живые данные» над редактором раскладки
-        pbox = RoundBox(center, radius=12, fill=UI_BG, border=UI_BORDER, shadow=0, autow=False)
-        pbox.configure(width=self.PW + 2 * (self.PREVIEW_PAD + pbox.off))
-        self._pbox = pbox
-        pbox.grid(row=2, column=0, sticky="n")                      # по центру колонки, предпросмотр в скруглённой рамке
-        self.canvas = TrCanvas(pbox.inner, width=self.PW, height=self.PH, bg=UI_BG, highlightthickness=0)
+        self.ed_bar = LauncherBackdrop(center)
+        self.canvas = TrCanvas(center, width=self.PW, height=self.PH, bg=UI_BG, highlightthickness=0, borderwidth=0)
         self.canvas._no_tint = True                         # цвета предпросмотра — цвета оверлея, акцент лаунчера их не трогает
-        self.canvas.pack(padx=self.PREVIEW_PAD, pady=self.PREVIEW_PAD)
+        self.canvas.grid(row=2, column=0, sticky="n")
+        watch_launcher_backdrop(self.canvas)
         self.canvas.bind("<Button-1>", self.on_click)
         self.canvas.bind("<B1-Motion>", lambda e: self.ed_motion(e) if self.page == "general" else None)
         self.canvas.bind("<ButtonRelease-1>", lambda e: self.ed_release(e) if self.page == "general" else None)
@@ -4015,20 +4112,20 @@ class ProfilePanel(ttk.Frame):
         self.canvas.bind("<Motion>", self.on_hover)
         self.canvas.bind("<Leave>", self.on_leave)
 
-        holder = ttk.Frame(self, width=self.RW)
+        holder = LauncherBackdrop(self, width=self.RW)
         self._settings_holder = holder
         self.bind("<Configure>", self.fit_settings_width, add="+")
         holder.grid(row=1, column=1, sticky="nsew")
         holder.grid_propagate(False)
         holder.columnconfigure(0, weight=1)
         holder.rowconfigure(1, weight=1)
-        sbar = tk.Frame(holder, bg=UI_BG)
+        sbar = LauncherBackdrop(holder)
         sbar.grid(row=0, column=0, columnspan=2, sticky="ew", pady=(0, 8))
-        tk.Label(sbar, text=tr("Настройки"), bg=UI_BG, fg=UI_FG, font=("Segoe UI Semibold", 11)).pack(side="left")
+        launcher_caption(sbar, "Настройки", ("Segoe UI Semibold", 11), UI_FG).pack(side="left")
         self.open_btn = ttk.Button(sbar, text="", style="Mini.TButton", command=self.toggle_all)
-        self.scroll = tk.Canvas(holder, bg=UI_BG, highlightthickness=0, borderwidth=0)
+        self.scroll = LauncherBackdrop(holder)
         sb = ttk.Scrollbar(holder, orient="vertical", command=self.scroll.yview)
-        self.scroll.configure(yscrollcommand=sb.set)
+        self.scroll.set_scrollbar(sb)
         self.scroll.grid(row=1, column=0, sticky="nsew")
         sb.grid(row=1, column=1, sticky="ns")
         self.settings = ttk.Frame(self.scroll)
@@ -4041,7 +4138,7 @@ class ProfilePanel(ttk.Frame):
 
         # 2.13: нижняя панель — слева статус сохранения, справа тихие действия, затем «Сохранить» и одна главная кнопка
         tk.Frame(self, bg=UI_BORDER, height=1).grid(row=2, column=0, columnspan=2, sticky="new", pady=(10, 0))
-        bar = ttk.Frame(self)
+        bar = LauncherBackdrop(self)
         bar.grid(row=2, column=0, columnspan=2, sticky="ew", pady=(21, 0))
         st = tk.Frame(bar, bg=UI_BG)
         st.pack(side="left")
@@ -4084,11 +4181,27 @@ class ProfilePanel(ttk.Frame):
         for k, (row, lbl, _) in self.rows_ui.items():
             overlay_nav_select(row, lbl, in_game and k == self.page)
 
+    def fit_page_header(self, width):
+        head = self._page_header
+        title_bottom = head.bbox(self._page_title)[3]
+        head.coords(self._page_note, 1, title_bottom + 5)
+        head.itemconfigure(self._page_note, width=max(240, width - 18))
+        bottom = head.bbox(self._page_note)[3] if head.itemcget(self._page_note, "text") else title_bottom
+        if int(head.cget("height")) != bottom + 2:
+            head.configure(height=bottom + 2)
+
     def show_page(self, key):
         changed = key != self.page
         self._preview_entering = False
         animate(self.canvas, "enter", 0, lambda _: None)
         self.page = key
+        if changed:
+            for group, (_, items) in self._nav_sections.items():
+                if group and key in items:
+                    self._nav_expanded.add(group)
+                    self._nav_search_folded.discard(group)
+                    break
+            self.nav_filter(self.q.get())
         self.mark_view(self.game)
         try:
             self.app.mark_tabs()
@@ -4096,22 +4209,20 @@ class ProfilePanel(ttk.Frame):
             pass
         self.canvas.config(height=min(190, self.PH) if key == "apps" else self.gen_h() if key == "general" else self.PH)
         self.scroll.yview_moveto(0)
-        self.title.config(text=tr(next(t for k, t, _ in PAGES if k == key)))
-        try:
-            if key == "general" and getattr(self, "editor_on", True):
-                self.note.pack_forget()
-                self.ed_bar.grid(row=1, column=0, sticky="ew", pady=(4, 10))
-                self.ed_bar_sync()
-            else:
-                self.ed_bar.grid_remove()
-                if not self.note.winfo_manager():
-                    self.note.pack(fill="x", pady=(2, 0))
-        except (tk.TclError, AttributeError):
-            pass
+        self._page_header.itemconfigure(self._page_title, text=tr(next(t for k, t, _ in PAGES if k == key)))
+        editing = key == "general" and getattr(self, "editor_on", True)
+        if editing:
+            self.ed_bar.grid(row=1, column=0, sticky="ew", pady=(4, 10))
+            self.ed_bar_sync()
+        else:
+            self.ed_bar.grid_remove()
         IR_NOTES = {"radar": "Вы в центре. Красная размытая полоса сбоку — машина рядом, её высота показывает, насколько она впереди или позади. "
                              "Жёлтое свечение спереди/сзади — расстояние до машины. Пропадает, когда рядом никого нет."}
-        self.note.config(text=tr((IR_NOTES.get(key) if self.game == "iracing" else None) or PAGE_NOTES.get(key, "Все панели оверлея сразу. Клик по панели в предпросмотре включает или выключает её. "
-                                                      "Шрифт и цвета общие для всего оверлея.")))
+        note = (IR_NOTES.get(key) if self.game == "iracing" else None) or PAGE_NOTES.get(
+            key, "Все панели оверлея сразу. Клик по панели в предпросмотре включает или выключает её. "
+                 "Шрифт и цвета общие для всего оверлея.")
+        self._page_header.itemconfigure(self._page_note, text="" if editing else tr(note))
+        self.fit_page_header(self._page_header.winfo_width())
         self.fit_later()
         t_build = time.perf_counter()
         self.scroll.itemconfigure(self._swin, state="hidden")        # страница собирается скрытой: без промежуточных перерисовок, показываем готовой
@@ -5094,27 +5205,41 @@ class ProfilePanel(ttk.Frame):
         except tk.TclError:
             pass
 
+    def toggle_nav_group(self, group):
+        state = self._nav_search_folded if self.q.get().strip() else self._nav_expanded
+        if group in state:
+            state.remove(group)
+        else:
+            state.add(group)
+        self.nav_filter(self.q.get())
+
     def nav_filter(self, text):
-        """Поиск по списку панелей: название, группа и ключевые слова страницы."""
-        q = text.strip().lower()
-        for _, _, w in self._navitems:
-            w.pack_forget()
-        shown = 0
-        pending = None
-        for key, gname, w in self._navitems:
-            if key is None:
-                pending = w
+        """При поиске показывает совпадения и раскрывает их разделы."""
+        query = text.strip().casefold()
+        if query != self._nav_last_query:
+            self._nav_last_query = query
+            self._nav_search_folded.clear()
+            self._nav_canvas.yview_moveto(0)
+        found = False
+        for group, (heading, items) in self._nav_sections.items():
+            if heading is not None:
+                heading.pack_forget()
+            matches = []
+            for row, haystack in items.values():
+                row.pack_forget()
+                if query in haystack:
+                    matches.append(row)
+            if not matches:
                 continue
-            title = next((t for k, t, _ in self.pages() if k == key), key)
-            hay = " ".join((tr(title), title, tr(gname or ""), PAGE_WORDS.get(key, ""))).lower()
-            if q and q not in hay:
-                continue
-            if pending is not None:
-                pending.pack(fill="x", padx=13, pady=(12, 4))
-                pending = None
-            w.pack(fill="x", padx=8, pady=1)
-            shown += 1
-        if not shown and q:
+            found = True
+            expanded = group not in self._nav_search_folded if query else group in self._nav_expanded
+            if heading is not None:
+                heading.mark(expanded, self.page in items)
+                heading.pack(fill="x", padx=8, pady=(7, 3))
+            if heading is None or expanded:
+                for row in matches:
+                    row.pack(fill="x", padx=(10 if heading is not None else 8, 8), pady=1)
+        if not found and query:
             if not hasattr(self, "_nav_none"):
                 self._nav_none = tk.Label(self._nav_inner, text=tr("Ничего не найдено"), bg=UI_PANEL, fg=UI_DIM, font=("Segoe UI", 10), anchor="w", padx=14, pady=8)
             self._nav_none.pack(fill="x")
@@ -5306,17 +5431,15 @@ class ProfilePanel(ttk.Frame):
             cw, chh = self._center.winfo_width(), self._center.winfo_height()
             if cw < 100 or chh < 100:
                 return
-            inset = 2 * (self._pbox.off + self.PREVIEW_PAD)
-            nw = max(1, min(1180, cw - inset - 4))
+            nw = max(1, min(1180, cw))
             _, _, _, row_h = self._center.grid_bbox(0, 2)
-            avail_h = max(1, row_h - inset - 4)
+            avail_h = max(1, row_h)
             gh = min(980, avail_h)
             ph = min(760, avail_h)
             if (nw, gh, ph) == (self.PW, self.GH, self.PH):
                 return
             self.PW, self.GH, self.PH = nw, gh, ph
             self.canvas.config(width=nw, height=min(190, ph) if self.page == "apps" else self.gen_h() if self.page == "general" else ph)
-            self._pbox.configure(width=nw + inset)
             self.draw_preview()
         except tk.TclError:
             pass
@@ -5452,7 +5575,6 @@ class ProfilePanel(ttk.Frame):
         c.delete("!launcher_bg")
         self.hits = []
         ph = int(float(c.cget("height")))
-        draw_launcher_backdrop(c, self.PW, ph)
         if self.page == "general" and getattr(self, "editor_on", True):
             self.base_k = 1.0
             self.draw_editor()
@@ -9621,6 +9743,7 @@ class StatsPage(ttk.Frame):
 
     def __init__(self, parent, app):
         super().__init__(parent, padding=12)
+        place_launcher_backdrop(self)
         self.app = app
         self.sessions, self.current, self._mtime = [], None, 0.0
         self.subject, self.shown, self._rrows = None, None, []
@@ -10082,6 +10205,7 @@ class SettingsPage(ttk.Frame):
 
     def __init__(self, parent, app):
         super().__init__(parent, padding=12)
+        place_launcher_backdrop(self)
         self.app = app
         cfg = app.cfg
         self.v = {
@@ -10261,9 +10385,9 @@ class SettingsPage(ttk.Frame):
 
     def scroller(self, parent, maxw, center=True):
         """Прокручиваемая область; содержимое по центру, шириной не больше maxw."""
-        sc = tk.Canvas(parent, bg=UI_BG, highlightthickness=0, borderwidth=0)
+        sc = LauncherBackdrop(parent)
         sbar = ttk.Scrollbar(parent, orient="vertical", command=sc.yview)
-        sc.configure(yscrollcommand=sbar.set)
+        sc.set_scrollbar(sbar)
         body = ttk.Frame(sc)
         win = sc.create_window(0, 0, window=body, anchor="nw")
 
@@ -10272,14 +10396,14 @@ class SettingsPage(ttk.Frame):
             sc.itemconfigure(win, width=w)
             sc.coords(win, max(0, (e.width - w) // 2) if center else 0, 0)
         sc.bind("<Configure>", fit)
-        body.bind("<Configure>", lambda e: sc.configure(scrollregion=sc.bbox("all")))
+        body.bind("<Configure>", lambda e: sc.configure(scrollregion=sc.bbox(win)))
         enable_wheel(sc, parent)
         return sc, sbar, body
 
     def build_frame(self):
         """Вкладки настроек и прокручиваемая область выбранной категории."""
         self.cat_rows, self.cat_key = {}, "look"
-        wrap = ttk.Frame(self)
+        wrap = LauncherBackdrop(self)
         wrap.grid(row=0, column=0, sticky="nsew")
         wrap.columnconfigure(0, weight=1)
         wrap.rowconfigure(2, weight=1)
@@ -10737,18 +10861,19 @@ class ScrollPage(ttk.Frame):
 
     def __init__(self, parent, app):
         super().__init__(parent, padding=12)
+        place_launcher_backdrop(self)
         self.app = app
         self.columnconfigure(0, weight=1)
         self.rowconfigure(0, weight=1)
-        sc = tk.Canvas(self, bg=UI_BG, highlightthickness=0, borderwidth=0)
+        sc = LauncherBackdrop(self)
         sbar = ttk.Scrollbar(self, orient="vertical", command=sc.yview)
-        sc.configure(yscrollcommand=sbar.set)
+        sc.set_scrollbar(sbar)
         sc.grid(row=0, column=0, sticky="nsew")
         sbar.grid(row=0, column=1, sticky="ns")
         self.holder = ttk.Frame(sc)
         win = sc.create_window(0, 0, window=self.holder, anchor="nw")
         sc.bind("<Configure>", lambda e: sc.itemconfigure(win, width=e.width))
-        self.holder.bind("<Configure>", lambda e: sc.configure(scrollregion=sc.bbox("all")))
+        self.holder.bind("<Configure>", lambda e: sc.configure(scrollregion=sc.bbox(win)))
         self.sc = sc
         enable_wheel(sc, self)
 
@@ -11904,11 +12029,8 @@ class Sidebar(tk.Frame):
     def __init__(self, parent, app):
         super().__init__(parent, bg=UI_PANEL, width=199)
         self.pack_propagate(False)
-        backdrop = tk.Canvas(self, bg=UI_PANEL, height=1, width=1, highlightthickness=0, borderwidth=0)
-        backdrop.place(relwidth=1, relheight=1)
-        backdrop.bind("<Configure>", lambda e: draw_launcher_backdrop(backdrop, e.width, e.height, UI_PANEL))
-        backdrop.tk.call("lower", backdrop._w)
-        brand = Brand(self, bg=UI_PANEL)
+        place_launcher_backdrop(self)
+        brand = Brand(self)
         brand.pack(anchor="w", padx=14, pady=(22, 20))
         actions = (
             ("home", "Главная", app.show_home),
@@ -11920,23 +12042,23 @@ class Sidebar(tk.Frame):
         )
         self.tabs = {}
         for key, label, action in actions:
-            row = tk.Frame(self, bg=UI_PANEL)
+            row = tk.Frame(self, bg=UI_BG)
             row.pack(fill="x", padx=10, pady=3)
-            stripe = tk.Frame(row, bg=UI_PANEL, width=3)
+            stripe = tk.Frame(row, bg=UI_BG, width=3)
             stripe.pack(side="left", fill="y")
             button = tk.Button(row, text=tr(label), command=action, anchor="w", bd=0, relief="flat",
-                               bg=UI_PANEL, fg=UI_DIM, activebackground=UI_ACTIVE, activeforeground=UI_FG,
+                               bg=UI_BG, fg=UI_DIM, activebackground=UI_ACTIVE, activeforeground=UI_FG,
                                font=("Segoe UI Semibold", 10), padx=12, pady=9, cursor="hand2")
             button.pack(side="left", fill="x", expand=True)
             self.tabs[key] = button, stripe
-        footer = tk.Frame(self, bg=UI_PANEL)
+        footer = tk.Frame(self, bg=UI_BG)
         footer.pack(side="bottom", fill="x", padx=12, pady=14)
-        self.ver = StatusChip(footer, bg=UI_PANEL, max_width=175)
+        self.ver = StatusChip(footer, bg=UI_BG, max_width=175)
         self.ver.pack(anchor="w")
         self.ver.set(f"{tr('Версия')} {APP_VERSION}", "off")
         self.ver.configure(cursor="hand2")
         self.ver.bind("<Button-1>", lambda event: app.on_version_click())
-        self.prog = tk.Canvas(footer, height=6, bg=UI_PANEL, highlightthickness=0)
+        self.prog = tk.Canvas(footer, height=6, bg=UI_BG, highlightthickness=0)
         self.prog.pack(fill="x", pady=(3, 0))
         self._pf = None
         self.prog.bind("<Configure>", lambda event: self.show_progress(self._pf))
@@ -11972,8 +12094,8 @@ class Sidebar(tk.Frame):
             on = n == name
             try:
                 lb.config(fg=UI_FG if on else UI_DIM, cursor="arrow" if on else "hand2")
-                lb.config(bg=UI_ACTIVE if on else UI_PANEL)
-                line.config(bg=UI_ACCENT if on else UI_PANEL)
+                lb.config(bg=UI_ACTIVE if on else UI_BG)
+                line.config(bg=UI_ACCENT if on else UI_BG)
             except tk.TclError:
                 pass
 
@@ -11989,17 +12111,14 @@ class HomePage(tk.Frame):
         self._found = None
         self._cui, self._mode = {}, None
         pad = 22
-        backdrop = tk.Canvas(self, bg=UI_BG, height=1, width=1, highlightthickness=0, borderwidth=0)
-        backdrop.place(relwidth=1, relheight=1)
-        backdrop.bind("<Configure>", lambda e: draw_launcher_backdrop(backdrop, e.width, e.height))
-        backdrop.tk.call("lower", backdrop._w)
-        main = tk.Frame(self, bg=UI_BG)
+        place_launcher_backdrop(self)
+        main = LauncherBackdrop(self)
         main.pack(fill="both", expand=True, padx=pad, pady=(18, 16))
         main.columnconfigure(0, weight=1)
         ttk.Label(main, text=tr("Главная"), style="Title.TLabel").grid(
             row=0, column=0, sticky="w", pady=(0, 8))
         # --- ряд игр ---
-        gr = tk.Frame(main, bg=UI_BG)
+        gr = LauncherBackdrop(main)
         gr.grid(row=1, column=0, sticky="ew")
         self.cards = {}
         games = list(GAMES.items()) + [("ac", "Assetto Corsa")] + ([("ets2", "ETS 2")] if ETS2 is not None else [])
@@ -12011,7 +12130,7 @@ class HomePage(tk.Frame):
             self.cards[g] = c
 
         # --- карточка игры и статус ---
-        mid = tk.Frame(main, bg=UI_BG)
+        mid = LauncherBackdrop(main)
         mid.grid(row=2, column=0, sticky="ew", pady=(14, 0))
         mid.columnconfigure(0, weight=1)
         self.hero = tk.Canvas(mid, height=300, bg=UI_BG, highlightthickness=0, borderwidth=0)
@@ -12940,10 +13059,9 @@ class App:
         self.topbar = Sidebar(self.root, self)
         self.topbar.pack(side="left", fill="y")
         self.set_version_chip()
-        content = ttk.Frame(self.root)
+        content = LauncherBackdrop(self.root)
         content.pack(side="left", fill="both", expand=True)
-        tiles = tk.Canvas(content, height=1, width=1, bg=UI_BG, highlightthickness=0, borderwidth=0)
-        tiles.bind("<Configure>", lambda e: draw_launcher_backdrop(tiles, e.width, e.height))
+        tiles = LauncherBackdrop(content)
         tiles.pack(fill="x")
         self.tiles = {}
         seg = RoundBox(tiles, radius=12, fill=UI_PANEL, border=UI_BORDER, outer=UI_BG, m=0)
@@ -12963,10 +13081,10 @@ class App:
         ttk.Button(tiles, text="▶  Запустить игру", style="Launch.TButton", command=lambda: self.launch_game()).pack(
             side="right", padx=16, pady=(12, 0))
 
-        head = ttk.Frame(content, padding=(14, 8, 14, 2))
+        head = LauncherBackdrop(content)
         head.pack(fill="x")
         chips = tk.Frame(head, bg=UI_BG)                    # живой статус: игра, оверлей, телеметрия
-        chips.pack(side="left")
+        chips.pack(side="left", padx=(14, 0), pady=(8, 2))
         self.chip_game, self.chip_ov, self.chip_tel = StatusChip(chips), StatusChip(chips), StatusChip(chips)
         self.chip_game.pack(side="left", padx=(0, 8))
         self.chip_ov.pack(side="left", padx=(0, 8))
@@ -12975,11 +13093,13 @@ class App:
             self._pulse_on = True
             self.root.after(400, self.pulse_tick)
 
-        ttk.Button(head, text="Процессы игр…", command=self.edit_procs).pack(side="right")
-        Toggle(head, "Закрывать оверлей вместе с игрой", self.close_var, command=self.save_cfg).pack(side="right", padx=(0, 22))
-        Toggle(head, "Сам определять игру и запускать оверлей с её профилем", self.auto_var, command=self.save_cfg).pack(side="right", padx=(0, 22))
+        ttk.Button(head, text="Процессы игр…", command=self.edit_procs).pack(side="right", padx=(0, 14), pady=(8, 2))
+        Toggle(head, "Закрывать оверлей вместе с игрой", self.close_var, command=self.save_cfg).pack(
+            side="right", padx=(0, 22), pady=(8, 2))
+        Toggle(head, "Сам определять игру и запускать оверлей с её профилем", self.auto_var, command=self.save_cfg).pack(
+            side="right", padx=(0, 22), pady=(8, 2))
 
-        body = ttk.Frame(content)
+        body = LauncherBackdrop(content)
         body.pack(fill="both", expand=True, padx=14, pady=(2, 10))
         self._chrome = (tiles, head, body)                 # шапка и тело: на «Главной» шапку и левое меню прячем
         body.columnconfigure(1, weight=1)
@@ -12987,7 +13107,7 @@ class App:
         self.navhost = tk.Frame(body, bg=UI_BG, width=227)
         self.navhost.grid(row=0, column=0, sticky="ns", padx=(0, 14), pady=(12, 12))
         self.navhost.pack_propagate(False)
-        self.holder = ttk.Frame(body)
+        self.holder = LauncherBackdrop(body)
         self.holder.grid(row=0, column=1, sticky="nsew")
         self.holder_gen = getattr(self, "holder_gen", 0) + 1
         self.make_panel(self.selected)                     # остальные игры достраиваем уже после показа окна
@@ -13120,7 +13240,7 @@ class App:
                 p.pack(fill="both", expand=True)
                 if fresh:
                     p.update_idletasks()
-                    slide_in(p.scroll, p._swin, p.title, still=p.page == "general")
+                    slide_in(p.scroll, p._swin, still=p.page == "general")
             else:
                 p.pack_forget()
         self.update_tiles()
