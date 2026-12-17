@@ -87,7 +87,7 @@ def _preload_pil():
 
 threading.Thread(target=_preload_pil, daemon=True).start()
 
-APP_VERSION = "3.11.70"
+APP_VERSION = "3.11.71"
 HERE = os.path.dirname(os.path.abspath(__file__))
 OVERLAY = os.path.join(HERE, "yassno_overlay.py")
 PROFILES = os.path.join(HERE, "profiles")
@@ -1362,6 +1362,61 @@ def launcher_glow(base, x):
     return mix(base, glow, max(0, min(1, x)) ** 2 * .64)
 
 
+def backdrop_curve(points):
+    a, b, c, d = points
+    middle = ((b[0] + c[0]) / 2, (b[1] + c[1]) / 2)
+    for start, control, end in ((a, b, middle), (middle, c, d)):
+        for i in range(25):
+            t = i / 24
+            u = 1 - t
+            yield tuple(u * u * start[j] + 2 * u * t * control[j] + t * t * end[j] for j in (0, 1))
+
+
+def clip_backdrop_curve(points, rect):
+    """Обрезает монотонную линию фона по границам прямоугольника."""
+    clipped = []
+    for (ax, ay), (bx, by) in zip(points, points[1:]):
+        lo, hi = 0.0, 1.0
+        for a, b, low, high in ((ax, bx, rect[0], rect[2]), (ay, by, rect[1], rect[3])):
+            if a == b:
+                if not low <= a <= high:
+                    lo, hi = 1, 0
+                continue
+            t0, t1 = sorted(((low - a) / (b - a), (high - a) / (b - a)))
+            lo, hi = max(lo, t0), min(hi, t1)
+        if lo > hi:
+            continue
+        start = (ax + (bx - ax) * lo, ay + (by - ay) * lo)
+        end = (ax + (bx - ax) * hi, ay + (by - ay) * hi)
+        if not clipped:
+            clipped.append(start)
+        clipped.append(end)
+    return clipped
+
+
+def draw_backdrop_region(canvas, rect, base, viewport, scroll, tag):
+    x, y, full_w, full_h = viewport
+    sx, sy = scroll
+    left, top, right, bottom = rect
+    for i in range(48):
+        start = max(left, full_w * i / 48 - x)
+        end = min(right, full_w * (i + 1) / 48 + 1 - x)
+        if end > start:
+            canvas.create_rectangle(start + sx, top + sy, end + sx, bottom + sy,
+                                    fill=launcher_glow(base, i / 47), outline="", tags=tag)
+    ink = mix(base, "#93a5c1", .28 if UI_THEME_NAME == "light" else .23)
+    for i in range(8):
+        dx = i * max(12, full_w * .036) - x
+        points = list(backdrop_curve(((full_w * .29 + dx, full_h + 4 - y),
+                                      (full_w * .58 + dx, full_h * .64 - y),
+                                      (full_w * .73 + dx, full_h * .63 - y),
+                                      (full_w * .96 + dx, -4 - y))))
+        clipped = clip_backdrop_curve(points, rect)
+        if len(clipped) >= 2:
+            coords = [coord for px, py in clipped for coord in (px + sx, py + sy)]
+            canvas.create_line(*coords, width=1, fill=ink, tags=tag)
+
+
 def draw_launcher_backdrop(canvas, width, height, base=None, viewport=None, scroll=(0, 0)):
     """Рисует участок общего фона в координатах окна лаунчера."""
     base = base or UI_BG
@@ -1372,20 +1427,7 @@ def draw_launcher_backdrop(canvas, width, height, base=None, viewport=None, scro
         return
     canvas._backdrop_key = key
     canvas.delete(tag)
-    sx, sy = scroll
-    for i in range(48):
-        start = max(0, full_w * i / 48 - x)
-        end = min(width, full_w * (i + 1) / 48 + 1 - x)
-        if end > start:
-            canvas.create_rectangle(start + sx, sy, end + sx, height + sy,
-                                    fill=launcher_glow(base, i / 47), outline="", tags=tag)
-    ink = mix(base, "#93a5c1", .28 if UI_THEME_NAME == "light" else .23)
-    for i in range(8):
-        dx = i * max(12, full_w * .036) - x + sx
-        dy = sy - y
-        canvas.create_line(full_w * .29 + dx, full_h + 4 + dy, full_w * .58 + dx, full_h * .64 + dy,
-                           full_w * .73 + dx, full_h * .63 + dy, full_w * .96 + dx, -4 + dy,
-                           smooth=True, splinesteps=24, width=1, fill=ink, tags=tag)
+    draw_backdrop_region(canvas, (0, 0, width, height), base, (x, y, full_w, full_h), scroll, tag)
     canvas.tag_lower(tag)
 
 
@@ -5868,10 +5910,14 @@ class ProfilePanel(ttk.Frame):
         self.make_fonts(1.0)
         self.hits = [h_ for h_ in self.hits if h_[3] > vx and h_[1] < vx + fw and h_[4] > vy and h_[2] < vy + fh]   # за краем — не кликается
         cw, chh = self.PW, int(float(c.cget("height")))
-        bg = str(c.cget("bg"))
-        for x0_, y0_, x1_, y1_ in ((0, 0, vx, chh), (vx + fw, 0, cw, chh), (0, 0, cw, vy), (0, vy + fh, cw, chh)):
-            if x1_ > x0_ and y1_ > y0_:                    # окна за краем видимой части не вылезают на рамку
-                c.create_rectangle(x0_, y0_, x1_, y1_, fill=bg, outline=bg)
+        root = c.winfo_toplevel()
+        viewport = (c.winfo_rootx() - root.winfo_rootx(), c.winfo_rooty() - root.winfo_rooty(),
+                    root.winfo_width(), root.winfo_height())
+        left, top = max(0, min(cw, vx)), max(0, min(chh, vy))
+        right, bottom = max(left, min(cw, vx + fw)), max(top, min(chh, vy + fh))
+        for rect in ((0, 0, cw, top), (0, bottom, cw, chh), (0, top, left, bottom), (right, top, cw, bottom)):
+            if rect[2] > rect[0] and rect[3] > rect[1]:
+                draw_backdrop_region(c, rect, UI_BG, viewport, (0, 0), "editor_mask")
         c.create_rectangle(vx - 1, vy - 1, vx + fw + 1, vy + fh + 1, outline=mix(UI_BORDER, UI_DIM, 0.4), width=2)
         self.ed_draw_sel()
         c.create_text(vx + fw / 2, vy + fh + 14, anchor="center", fill=UI_DIM, font=("Segoe UI", 9),
@@ -6109,8 +6155,8 @@ class ProfilePanel(ttk.Frame):
             tb.bind("<Button-1>", lambda ev, w_=tb: self.ed_triple_menu(w_))
             Tip(tb, "Подготовить раскладку для трёх мониторов заранее: оверлей возьмёт её, когда запустится на трипл-скрине.")
         live = bool(self.ed_state().get("live"))
-        tk.Label(bar, text=("● " + tr("Живые данные")) if live else tr("Демо — игра не запущена"), bg=UI_BG,
-                 fg=UI_GREEN if live else UI_DIM, font=("Segoe UI Semibold", 9)).pack(side="right")
+        launcher_caption(bar, ("● " + tr("Живые данные")) if live else tr("Демо — игра не запущена"),
+                         ("Segoe UI Semibold", 9), UI_GREEN if live else UI_DIM).pack(side="right")
 
     def ed_live_tick(self):
         """Раз в секунду: пока оверлей шлёт живые числа или окна, обновляем редактор (если не тащим окно)."""
