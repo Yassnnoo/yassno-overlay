@@ -20,7 +20,7 @@ SRC = os.path.dirname(os.path.abspath(__file__))
 PKG = "/tmp/y/yassno-overlay"                      # папка, из которой собирается zip
 DEPLOY = "/mnt/user-data/outputs/deploy"           # то, что кладётся на ПК
 OUT = "/mnt/user-data/outputs"
-CODE = ["yassno_overlay.py", "yassno_launcher.py", "yassno_svgmap.py", "yassno_readers.py", "yassno_driver_tags.py", "yassno_native_map.py", "yassno-map-rust.exe", "yassno_tyre_panel.py", "yassno_wheels.py", "yassno_setups.py", "yassno_ets2.py", "yassno_ets2_save.py", "yassno_ets2_stats.py", "yassno_rf2_cars.py", "yassno_vcr.py", "yassno_route.py", "ets2_roads.txt", "ets2_cities.txt", "README.txt", "version.json"]
+CODE = ["yassno_overlay.py", "yassno_launcher.py", "yassno_svgmap.py", "yassno_readers.py", "yassno_driver_tags.py", "yassno_native_map.py", "yassno-map-rust.exe", "yassno_tyre_panel.py", "yassno_wheels.py", "yassno_setups.py", "yassno_ets2.py", "yassno_ets2_save.py", "yassno_ets2_stats.py", "yassno_rf2_cars.py", "yassno_vcr.py", "yassno_route.py", "yassno_lmu_schedule.py", "yassno_ir_schedule.py", "ets2_roads.txt", "ets2_cities.txt", "README.txt", "version.json"]
 
 
 def fail(msg):
@@ -93,6 +93,9 @@ def main():
     if os.path.isdir(os.path.join(SRC, "plugins")):
         for dst in (PKG, DEPLOY):
             shutil.copytree(os.path.join(SRC, "plugins"), os.path.join(dst, "plugins"), dirs_exist_ok=True)
+    if os.path.isdir(os.path.join(SRC, "artwork")):
+        for dst in (PKG, DEPLOY):
+            shutil.copytree(os.path.join(SRC, "artwork"), os.path.join(dst, "artwork"), dirs_exist_ok=True)
     if os.path.isdir(os.path.join(SRC, "logos")):
         shutil.copytree(os.path.join(SRC, "logos"), os.path.join(PKG, "logos"), dirs_exist_ok=True)
     shutil.copytree(os.path.join(SRC, "tests"), os.path.join(PKG, "tests"), dirs_exist_ok=True, ignore=shutil.ignore_patterns("__pycache__"))

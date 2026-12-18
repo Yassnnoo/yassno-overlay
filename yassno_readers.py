@@ -542,10 +542,62 @@ def parse_ir_session(text):
     tid = _yget(wk, "TrackID")
     return {"track": _yget(wk, "TrackDisplayName") or _yget(wk, "TrackName"),
             "track_id": int(tid) if tid.isdigit() else 0, "track_slug": _yget(wk, "TrackName"),
+            "category": _yget(wk, "Category"),
             "track_len": tl * (1609.344 if "mi" in _yget(wk, "TrackLength").split()[-1:] else 1000.0),
             "air": _yfloat(wk, "TrackAirTemp"), "track_temp": _yfloat(wk, "TrackSurfaceTemp"),
-            "me": int(_yfloat(di, "DriverCarIdx", -1)), "redline": _yfloat(di, "DriverCarRedLine", 8000.0),
+            "me": int(_yfloat(di, "DriverCarIdx", -1)),
+            "user_id": int(_yfloat(di, "DriverUserID", -1)),
+            "team_racing": _yget(wk, "TeamRacing").casefold() in ("1", "true", "yes"), "redline": _yfloat(di, "DriverCarRedLine", 8000.0),
             "drivers": drivers, "sessions": sessions, "sectors": sectors or [0.0, 0.33, 0.66]}
+
+
+def ir_profile(info):
+    """Only return the local member's values, never the active teammate's rating."""
+    user_id = str(info.get("user_id", ""))
+    if not user_id.isdigit() or int(user_id) <= 0:
+        return None
+    driver = next((d for d in info.get("drivers", {}).values() if d.get("driver_id") == user_id), None)
+    if not driver or driver.get("spec") or driver.get("pace"):
+        return None
+    licence = str(driver.get("lic", "")).strip()
+    rating = int(driver.get("irating", 0))
+    if rating <= 0 and not licence:
+        return None
+    return {"user_id": user_id, "name": driver.get("name", ""), "irating": rating,
+            "licence": licence, "category": info.get("category", "")}
+
+
+def read_ir_profile():
+    """Read only the local iRacing SDK session metadata; no login or web request."""
+    mapping = SharedMemoryMap(IR_MAP_NAME, IR_MAP_SIZE)
+    try:
+        mapping.open()
+        raw = mapping.snapshot()
+        if len(raw) < 24:
+            return None
+        _, status, _, _, length, offset = struct.unpack_from("<6i", raw)
+        if not status & 1 or length <= 0 or offset <= 0 or offset + length > len(raw):
+            return None
+        text = raw[offset:offset+length].split(b"\0")[0].decode("cp1252", "replace")
+        return ir_profile(parse_ir_session(text))
+    except (NotRunning, LayoutMismatch, OSError, ValueError, struct.error):
+        return None
+    finally:
+        mapping.close()
+
+
+def ir_teammate_driving(info, player_index, on_track, car_in_world):
+    """The YAML car entry changes UserID when a teammate takes the wheel."""
+    if not info.get("team_racing") or on_track or not car_in_world or player_index < 0:
+        return False
+    if player_index != info.get("me"):
+        return False
+    try:
+        local_id = int(info.get("user_id", -1))
+        active_id = int(info.get("drivers", {}).get(player_index, {}).get("driver_id", -1))
+    except (TypeError, ValueError):
+        return False
+    return local_id > 0 and active_id > 0 and local_id != active_id
 
 
 class IracingReader:
@@ -644,6 +696,7 @@ class IracingReader:
         if info_upd != self._info_tick or self._info is None:     # описание сессии (yaml)
             txt = raw[info_off:info_off + info_len].split(b"\0")[0].decode("cp1252", "replace")
             self._info = parse_ir_session(txt)
+            self._info["local_profile"] = ir_profile(self._info)
             self._info_tick = info_upd
         frame = self._frame(raw, base)
         self._seq += 1
@@ -694,6 +747,8 @@ class IracingReader:
         px, pz = self._player_xz(f)
         pct_me = pct[pidx] if 0 <= pidx < len(pct) else 0.0
         in_world = surf[pidx] != -1 if 0 <= pidx < len(surf) else True
+        on_track = bool(f("IsOnTrack"))
+        teammate_driving = ir_teammate_driving(info, pidx, on_track, 0 <= pidx < len(surf) and in_world)
         if in_world and px is not None and not f("IsInGarage") and pct_me >= 0:
             self._line[int(max(0.0, min(0.9999, pct_me)) * 2000)] = (px, pz)
         sec = info["sectors"]
@@ -763,7 +818,7 @@ class IracingReader:
                    "best": b, "last": ls, "last_s1": cs["s1"], "last_s2": cs["s2"], "tyre_wear": None, "wheels": None,
                    "place": place, "sector": s % 3, "player": c["me"],
                    "in_pits": bool(onpit[idx]) if idx < len(onpit) else False,
-                   "garage": bool(f("IsInGarage")) or (surf[idx] == -1 if idx < len(surf) else False) if c["me"] else False,
+                   "garage": (not teammate_driving and bool(f("IsInGarage")) or (surf[idx] == -1 if idx < len(surf) else False)) if c["me"] else False,
                    "pit_state": 3 if (idx < len(onpit) and onpit[idx]) else 0, "control": 0 if c["me"] else 2, "flag": 0,
                    "pitstops": cs["stops"], "penalties": 1 if fl & (0x10000 | 0x80000) else 0,
                    "radio": idx == radio_idx,
@@ -809,7 +864,8 @@ class IracingReader:
                 "wind": (wv * math.sin(wd), wv * math.cos(wd)),
                 "air": float(f("AirTemp", 0, info["air"])), "track_temp": float(f("TrackTempCrew", 0, info["track_temp"])),
                 "rain": float(f("Precipitation")) if "Precipitation" in V else 0.0, "track_len": L,
-                "options_location": 3, "game": "iracing", "in_realtime": bool(f("IsOnTrack")),
+                "options_location": 3, "game": "iracing", "in_realtime": on_track,
+                "teammate_driving": teammate_driving, "ir_profile": info.get("local_profile"),
                 "track_id": info.get("track_id", 0), "track_slug": info.get("track_slug", ""),
                 "side_state": int(f("CarLeftRight")) if "CarLeftRight" in V and player else 0,
                 "session_start": self._sess, "scoring_event": int(self._last_tick or 0),

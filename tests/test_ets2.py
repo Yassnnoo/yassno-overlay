@@ -760,7 +760,10 @@ class LauncherLook(unittest.TestCase):
             p.show_page("fuel")
             self.assertTrue(p._preview_entering)
             p.show_page("general")
-            self.assertEqual(list(map(float, p.scroll.coords(p._swin))), [0.0, 0.0])
+            if p.modern:
+                self.assertEqual(p.scroll.yview()[0], 0.0)
+            else:
+                self.assertEqual(list(map(float, p.scroll.coords(p._swin))), [0.0, 0.0])
             self.assertNotIn("slide", getattr(p.scroll, "_anims", {}))
             n = [0]
             raw = p._draw_preview_raw

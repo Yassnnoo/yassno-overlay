@@ -28,6 +28,10 @@ import traceback
 import urllib.request
 import weakref
 import webbrowser
+import unicodedata
+import yassno_lmu_schedule as lmu_schedule
+import yassno_ir_schedule as ir_schedule
+from yassno_readers import read_ir_profile
 import tkinter as tk
 import tkinter.font as tkfont
 from yassno_driver_tags import PRESETS as DRIVER_TAG_PRESETS, driver_identity, tag_kind
@@ -87,7 +91,7 @@ def _preload_pil():
 
 threading.Thread(target=_preload_pil, daemon=True).start()
 
-APP_VERSION = "3.11.71"
+APP_VERSION = "4.0.0"
 HERE = os.path.dirname(os.path.abspath(__file__))
 OVERLAY = os.path.join(HERE, "yassno_overlay.py")
 PROFILES = os.path.join(HERE, "profiles")
@@ -564,7 +568,8 @@ DEFAULTS = {**{k: True for k, _ in ELEMENTS}, "font": 13, "family": "", "rows": 
             "stand_mode": "table", "ticker_w": 1000, "ticker_speed": 70, "map_mode": "full", "map_renderer": "python", "map_radius": 500,
             "map_headup": True, "delta_ref": "best", "delta_range": 1.0, "delta_view": "full", "delta_theme": "full", "delta_show_session": True, "delta_show_mine": True, "delta_show_pred": True, "tyres_view": "table", "layout_mode": "off", "wheel_style": "round"}
 DEFAULTS.update({"panel_renderer": "rust", "map_ir_svg": True, "weather_view": "cards", "map_style": "classic", "map_one_color": False, "map_bg": True,
-                 **{"hg_" + k: True for k, _ in ELEMENTS if k not in ("standings", "shiftlight")}})
+                 **{"hg_" + k: True for k, _ in ELEMENTS if k not in ("standings", "shiftlight")},
+                 **{"ht_" + k: True for k, _ in ELEMENTS if k != "shiftlight"}})
 DEFAULTS.update({"tyres": False, "pitplan": False, "gaps": False, "engine": False, "engine_view": "table", "delta_sec_bar": True,
                  "sesstime": False, "clock": False, "speedo": False, "laplog": False, "micro": False, "bestlap": False, "bestlap_hold": 6, "bestlap_class": False, "bestlap_plate": False, "micro_n": 20, "laplog_count": 5, "laplog_best": True, "laplog_delta": True, "laplog_temp": True,
                  "laplog_ref": "prev", "laplog_newest": True, "laplog_record": True, "speedo_view": "arc", "speedo_max": 340, "clock_seconds": True, "st_session": True, "st_timer": True, "st_clock": True, "st_poscol": True, "st_battle": True, "st_pitinfo": True, "st_radio": True,
@@ -657,6 +662,10 @@ def write_json(path, data):
 def load_settings(game):
     data = read_json(profile_path(game))
     st = {k: data.get(k, v) for k, v in DEFAULTS.items()}
+    if game == "iracing":
+        for k, _ in ELEMENTS:
+            if k != "shiftlight" and "ht_" + k not in data:
+                st["ht_" + k] = bool(data.get("hide_garage" if k == "standings" else "hg_" + k, True))
     if data.get("opacity_mode") not in ("background", "window"):
         st["opacity_mode"] = "background" if data.get("op_bg_only", True) else "window"
     if "layout_mode" not in data and data.get("session_layouts"):
@@ -760,7 +769,7 @@ def default_launcher():
     return {"autostart": True, "close_with_game": True, "theme": "dark", "lang": "ru", "win_start": False,
             "start_min": False, "min_tray": False, "close_tray": False, "stop_on_exit": False, "poll_sec": 2.5,
             "apps_close": True, "launch_with_game": True, "telemetry": True, "i2_path": "", "tel_strips": [],
-            "auto_update": True, "shortcut_asked": False, "last_view": "", "intro_anim": True, "ui_anim": True, "accent_by_game": True, "shadows": True, "perf_log": False, "rf2_dir": ""}
+            "auto_update": True, "shortcut_asked": False, "last_view": "", "intro_anim": True, "ui_anim": True, "accent_by_game": True, "shadows": True, "perf_log": False, "rf2_dir": "", "home_covers": {}, "last_launched_game": ""}
 
 
 def load_launcher():
@@ -1115,6 +1124,12 @@ def setup_style(root):
     st.configure(".", background=UI_BG, foreground=UI_FG, fieldbackground=UI_FIELD, bordercolor=UI_BORDER,
                  lightcolor=UI_PANEL, darkcolor=UI_PANEL, troughcolor=UI_FIELD, focuscolor=UI_BG)
     st.configure("TFrame", background=UI_BG)
+    st.configure("Card.TFrame", background=UI_PANEL)
+    st.configure("Card.TLabel", background=UI_PANEL, foreground=UI_FG)
+    st.configure("CardDim.TLabel", background=UI_PANEL, foreground=UI_DIM)
+    st.configure("Card.Treeview", background=UI_PANEL, fieldbackground=UI_PANEL, foreground=UI_FG, rowheight=27, borderwidth=0)
+    st.configure("Card.Treeview.Heading", background=UI_FIELD, foreground=UI_DIM, font=("Segoe UI Semibold", 9), relief="flat")
+    st.map("Card.Treeview", background=[("selected", UI_ACTIVE)], foreground=[("selected", UI_FG)])
     st.configure("TLabel", background=UI_BG, foreground=UI_FG)
     st.configure("Dim.TLabel", foreground=UI_DIM)
     st.configure("Head.TLabel", font=("Segoe UI Semibold", 11))
@@ -1433,10 +1448,25 @@ def draw_launcher_backdrop(canvas, width, height, base=None, viewport=None, scro
 
 def paint_launcher_backdrop(canvas):
     root = canvas.winfo_toplevel()
-    viewport = (canvas.winfo_rootx() - root.winfo_rootx(), canvas.winfo_rooty() - root.winfo_rooty(),
-                root.winfo_width(), root.winfo_height())
-    draw_launcher_backdrop(canvas, canvas.winfo_width(), canvas.winfo_height(),
-                           viewport=viewport, scroll=(canvas.canvasx(0), canvas.canvasy(0)))
+    x = canvas.winfo_rootx() - root.winfo_rootx()
+    y = canvas.winfo_rooty() - root.winfo_rooty()
+    # Координаты внутри прокручиваемого содержимого не меняются при движении колеса.
+    parent = canvas.master
+    while parent is not None and parent is not root:
+        if getattr(parent, "_backdrop_scrollable", False):
+            x += parent.canvasx(0)
+            y += parent.canvasy(0)
+        elif isinstance(parent, HomeViewport):
+            y += parent._placed_offset
+        parent = getattr(parent, "master", None)
+    width, height = canvas.winfo_width(), canvas.winfo_height()
+    if getattr(canvas, "_backdrop_scrollable", False):
+        region = canvas.tk.splitlist(canvas.cget("scrollregion"))
+        if len(region) == 4:
+            width = max(width, int(float(region[2])))
+            height = max(height, int(float(region[3])))
+    viewport = (x, y, root.winfo_width(), root.winfo_height())
+    draw_launcher_backdrop(canvas, width, height, viewport=viewport)
 
 
 def watch_launcher_backdrop(canvas):
@@ -1473,11 +1503,295 @@ class LauncherBackdrop(tk.Canvas):
         watch_launcher_backdrop(self)
 
     def set_scrollbar(self, scrollbar):
+        self._backdrop_scrollable = True
+        self._backdrop_region = None
+
         def on_scroll(first, last):
             scrollbar.set(first, last)
-            self.winfo_toplevel()._queue_backdrop()
+            region = self.cget("scrollregion")
+            if region != self._backdrop_region:
+                self._backdrop_region = region
+                self.winfo_toplevel()._queue_backdrop()
 
-        self.configure(yscrollcommand=on_scroll)
+        self.configure(yscrollcommand=on_scroll, yscrollincrement=24)
+
+
+class BackdropText(LauncherBackdrop):
+    """Theme-aligned text on the launcher background, with automatic wrapping."""
+
+    def __init__(self, parent, text, font, color, initial_width=200):
+        super().__init__(parent, width=initial_width, height=28)
+        self.item = self.create_text(1, 1, text=tr(text), font=font, fill=color, anchor="nw", justify="left", width=initial_width-4)
+        self.bind("<Configure>", self._fit, add="+")
+
+    def _fit(self, event=None):
+        width = max(40, self.winfo_width()-4)
+        if int(float(self.itemcget(self.item, "width"))) != width:
+            self.itemconfigure(self.item, width=width)
+        bbox = self.bbox(self.item)
+        if bbox and int(self.cget("height")) != bbox[3]+3:
+            self.configure(height=bbox[3]+3)
+
+    def set_text(self, text):
+        self.itemconfigure(self.item, text=tr(text))
+        self._fit()
+
+
+class HomeViewport(LauncherBackdrop):
+    """Smooth document scrolling using canvas items while the native controls remain stationary."""
+
+    def __init__(self, parent):
+        super().__init__(parent)
+        self._content = None
+        self._scrollbar = None
+        self._home_offset = self._placed_offset = 0
+        self._extent = 1
+        self._pad = 18
+        self._target = 0
+        self._scroll_job = None
+        self._settle_job = None
+        self._hide_job = None
+        self._mirror = None
+        self._mirror_items = {}
+        self.bind("<Configure>", self._resize_viewport, add="+")
+
+    def set_scrollbar(self, scrollbar):
+        self._scrollbar = scrollbar
+        self._sync_scrollbar()
+
+    def mount(self, content, pad):
+        self._content = content
+        self._pad = pad
+        content.place(x=pad, y=16, width=max(1, self.winfo_width() - 2 * pad), anchor="nw")
+        content.bind("<Configure>", self._resize_content, add="+")
+
+    def _resize_viewport(self, event):
+        self._finish_scroll(immediate=True)
+        if self._content is not None:
+            self._content.place_configure(width=max(1, event.width - 2 * self._pad))
+        self._set_offset(self._home_offset)
+
+    def _resize_content(self, event):
+        extent = event.height + 32
+        if extent != self._extent:
+            self._extent = extent
+            self._finish_scroll(immediate=True)
+            self._set_offset(self._home_offset)
+
+    def _limit(self):
+        return max(0, self._extent - self.winfo_height())
+
+    def _sync_scrollbar(self):
+        if self._scrollbar is not None:
+            self._scrollbar.set(*self.yview())
+
+    def _move_content(self):
+        if self._content is not None and self._placed_offset != self._home_offset:
+            self._placed_offset = self._home_offset
+            self._content.place_configure(y=16 - self._placed_offset)
+
+    def _set_offset(self, value):
+        self._home_offset = min(self._limit(), max(0, round(value)))
+        if self._mirror is not None:
+            self._mirror.yview_moveto(self._home_offset / max(1, self._extent))
+        else:
+            self._move_content()
+        self._sync_scrollbar()
+
+    def _cancel_scroll(self):
+        if self._scroll_job is not None:
+            self.after_cancel(self._scroll_job)
+            self._scroll_job = None
+        self._target = self._home_offset
+
+    def _cancel_settle(self):
+        for key in ("_settle_job", "_hide_job"):
+            job = getattr(self, key)
+            if job is not None:
+                self.after_cancel(job)
+                setattr(self, key, None)
+
+    def _finish_scroll(self, immediate=False):
+        self._cancel_settle()
+        if self._mirror is None:
+            return
+        self._move_content()
+        if immediate:
+            self._remove_mirror()
+        else:
+            # Keep the composed frame visible until the controls finish repainting at their new position.
+            self._hide_job = self.after(110, self._remove_mirror)
+
+    def _remove_mirror(self):
+        self._hide_job = None
+        if self._mirror is not None:
+            self._mirror.destroy()
+            self._mirror = None
+            self._mirror_items.clear()
+
+    def _start_mirror(self):
+        self._cancel_settle()
+        if self._mirror is not None or not self._content or not self._content.winfo_viewable():
+            return
+        mirror = tk.Canvas(self, bg=UI_BG, highlightthickness=0, borderwidth=0, yscrollincrement=1,
+                           scrollregion=(0, 0, self.winfo_width(), self._extent))
+        origin_x = self._content.winfo_rootx() - self._pad
+        origin_y = self._content.winfo_rooty() - 16
+        self._mirror_items = {}
+
+        def render(widget):
+            if not widget.winfo_ismapped():
+                return
+            x, y = widget.winfo_rootx() - origin_x, widget.winfo_rooty() - origin_y
+            w, h = widget.winfo_width(), widget.winfo_height()
+            if w < 1 or h < 1:
+                return
+            if isinstance(widget, tk.Canvas):
+                if not widget.find_withtag("launcher_bg"):
+                    mirror.create_rectangle(x, y, x + w, y + h, fill=widget.cget("bg"), outline="")
+                ox, oy = x - widget.canvasx(0), y - widget.canvasy(0)
+                for item in widget.find_all():
+                    kind = widget.type(item)
+                    if kind == "window" or widget.itemcget(item, "state") == "hidden":
+                        continue
+                    coords = [value + (ox if i % 2 == 0 else oy) for i, value in enumerate(widget.coords(item))]
+                    opts = {key: value[-1] for key, value in widget.itemconfigure(item).items()
+                            if isinstance(value, (tuple, list)) and len(value) >= 5 and key != "tags"}
+                    try:
+                        copy = getattr(mirror, "create_" + kind)(*coords, **opts)
+                    except (tk.TclError, AttributeError):
+                        continue
+                    if kind == "text":
+                        self._mirror_items[(widget, item)] = copy
+            elif isinstance(widget, (tk.Label, tk.Button, ttk.Label, ttk.Button, ttk.Combobox, ttk.Entry, ttk.Spinbox, tk.Entry, tk.Spinbox, ttk.Checkbutton)):
+                style = ttk.Style(widget)
+                def option(name, default):
+                    try:
+                        return widget.cget(name) or default
+                    except tk.TclError:
+                        try:
+                            style_name = widget.cget("style") or widget.winfo_class()
+                            return style.lookup(style_name, name) or default
+                        except tk.TclError:
+                            return default
+                bg, fg = option("background", UI_PANEL), option("foreground", UI_FG)
+                font = option("font", ("Segoe UI", 10))
+                mirror.create_rectangle(x, y, x + w, y + h, fill=bg, outline="")
+                image = option("image", "")
+                editable = isinstance(widget, (ttk.Entry, ttk.Spinbox, tk.Entry, tk.Spinbox, ttk.Combobox))
+                text = widget.get() if editable else option("text", "")
+                if editable:
+                    bg = UI_FIELD
+                    mirror.create_rectangle(x, y, x + w, y + h, fill=bg, outline=UI_BORDER)
+                anchor = "w" if editable else str(option("anchor", "center"))
+                padx, pady = 2, 1
+                try:
+                    padx += int(widget.cget("padx")); pady += int(widget.cget("pady"))
+                except (tk.TclError, ValueError, TypeError):
+                    pass
+                tx = x + padx if anchor in ("w", "nw", "sw") else x + w - padx if anchor in ("e", "ne", "se") else x + w / 2
+                ty = y + pady if anchor in ("n", "nw", "ne") else y + h - pady if anchor in ("s", "sw", "se") else y + h / 2
+                if image and not text:
+                    try:
+                        mirror.create_image(tx, ty, image=image, anchor=anchor)
+                    except tk.TclError:
+                        pass
+                elif text:
+                    try:
+                        wrap = int(float(option("wraplength", 0)))
+                        # Native labels clip to their window; keep long captions within the same card.
+                        if not wrap:
+                            f = tkfont.Font(font=font)
+                            current = str(text)
+                            while len(current) > 1 and f.measure(current) > w - 2 * padx:
+                                current = current[:-1]
+                            if current != str(text):
+                                current = current.rstrip() + "…"
+                            text = current
+                        mirror.create_text(tx, ty, text=text, anchor=anchor, font=font, fill=fg,
+                                           width=wrap, justify=option("justify", "left"))
+                    except (tk.TclError, ValueError):
+                        pass
+                if isinstance(widget, (ttk.Combobox, ttk.Spinbox, tk.Spinbox)):
+                    mirror.create_text(x + w - 9, y + h / 2, text="▾", fill=fg, anchor="e")
+            elif isinstance(widget, (ttk.Scale, tk.Scale)):
+                try:
+                    lo, hi, val = float(widget.cget("from")), float(widget.cget("to")), float(widget.get())
+                    ratio = max(0, min(1, (val-lo)/(hi-lo))) if hi!=lo else 0
+                    mirror.create_rectangle(x+1,y+h*.28,x+w-1,y+h*.72,fill=UI_FIELD,outline=UI_BORDER)
+                    mirror.create_rectangle(x+1,y+h*.28,x+max(2,(w-2)*ratio),y+h*.72,fill=UI_ACCENT,outline="")
+                    thumb=x+max(3,min(w-3,w*ratio))
+                    mirror.create_rectangle(thumb-4,y+2,thumb+4,y+h-2,fill=UI_ACCENT,outline=UI_BORDER)
+                except (tk.TclError, ValueError, TypeError):
+                    pass
+            elif isinstance(widget, (tk.Frame, ttk.Frame)):
+                try:
+                    color = widget.cget("bg")
+                except tk.TclError:
+                    style = ttk.Style(widget)
+                    color = style.lookup(widget.cget("style") or "TFrame", "background") or UI_BG
+                mirror.create_rectangle(x, y, x + w, y + h, fill=color, outline="")
+            for child in widget.winfo_children():
+                render(child)
+
+        render(self._content)
+        self._mirror = mirror
+        mirror.place(x=0, y=0, relwidth=1, relheight=1)
+        tk.Misc.lift(mirror)
+        mirror.yview_moveto(self._home_offset / max(1, self._extent))
+        mirror.bind("<Button-1>", lambda e: (self._cancel_scroll(), self._finish_scroll(immediate=True)))
+
+    def update_mirror_text(self, widget, item, text):
+        if self._mirror is not None:
+            copy = self._mirror_items.get((widget, item))
+            if copy is not None:
+                self._mirror.itemconfigure(copy, text=text)
+
+    def yview(self, *args):
+        if not args:
+            if self._extent <= self.winfo_height():
+                return (0.0, 1.0)
+            return (self._home_offset / self._extent, min(1.0, (self._home_offset + self.winfo_height()) / self._extent))
+        if args[0] == "moveto":
+            self._cancel_scroll()
+            self._start_mirror()
+            self._set_offset(float(args[1]) * self._extent)
+            self._target = self._home_offset
+            self._settle_job = self.after(120, self._finish_scroll)
+        elif args[0] == "scroll":
+            self.yview_scroll(int(args[1]), args[2])
+
+    def yview_moveto(self, fraction):
+        self._cancel_scroll()
+        self._finish_scroll(immediate=True)
+        self._set_offset(float(fraction) * self._extent)
+        self._target = self._home_offset
+
+    def yview_scroll(self, number, units):
+        step = 24 if units == "units" else max(24, self.winfo_height() - 48)
+        target = self._target if self._scroll_job is not None else self._home_offset
+        self._cancel_scroll()
+        self._target = min(self._limit(), max(0, target + number * step))
+        start = self._home_offset
+        if self._target == start:
+            self._finish_scroll()
+            return
+        self._start_mirror()
+        started = time.monotonic()
+        progress = 0.0
+
+        def frame():
+            nonlocal progress
+            self._scroll_job = None
+            progress = min(1.0, progress + .28, (time.monotonic() - started) / .18)
+            self._set_offset(start + (self._target - start) * (1 - (1 - progress) ** 3))
+            if progress < 1:
+                self._scroll_job = self.after(16, frame)
+            else:
+                self._target = self._home_offset
+                self._finish_scroll()
+
+        self._scroll_job = self.after(0, frame)
 
 
 def place_launcher_backdrop(parent):
@@ -1757,6 +2071,7 @@ EN.update({
     "Показывать эту панель": "Show this panel", "Непрозрачность": "Opacity", "Шрифт": "Font", "Размер шрифта": "Font size",
     "Скрывать оверлей, когда машина в гараже": "Hide the overlay while the car is in the garage",
     "Какие панели показывать": "Panels to show", "Строк в таблице": "Rows in the table", "Только мой класс": "My class only",
+    "Напарник за рулём — скрыть": "Hide while teammate drives",
     "Скрывать, когда машина в гараже": "Hide while the car is in the garage", "Колонки таблицы": "Table columns",
     "Сохранено, оверлей перезапущен.": "Saved, overlay restarted.",
     "Сохранить и применить": "Save and apply", "Перезапустить оверлей": "Restart overlay", "Оверлей перезапущен.": "Overlay restarted.",
@@ -1792,6 +2107,10 @@ EN.update({
     "Сохранить и перезапустить оверлей": "Save and restart the overlay", "Не сохранено": "Not saved", "Трипл": "Triple", "1 монитор": "1 monitor", "Весь трипл": "Whole triple", "Только центр": "Centre only", "план": "plan", "Два монитора": "Two monitors", "Трипл-скрин": "Triple screen",
     "Подготовить раскладку для трёх мониторов заранее: оверлей возьмёт её, когда запустится на трипл-скрине.": "Prepare a layout for three monitors in advance: the overlay picks it up when it starts on a triple screen.",
     "Главная": "Home", "Оверлей": "Overlay", "Сетапы": "Setups", "Статистика": "Statistics", "Программы": "Programs",
+    "Твоя статистика": "Your statistics", "Время на кругах": "Lap time total", "Дистанция по кругам": "Lap distance",
+    "Недавние заезды": "Recent sessions", "Машины": "Cars", "Трассы": "Tracks", "Сессии": "Sessions",
+    "Своя обложка": "Custom cover", "Выбрать обложку": "Choose cover", "Выбрать обложку…": "Choose cover…",
+    "Обложка игры": "Game artwork", "Нет записанных сессий": "No recorded sessions",
     "Версия": "Version", "Запущена": "Running", "Найдена · Steam": "Found · Steam", "Не найдена в Steam": "Not found in Steam",
     "Найдена · плагин включён": "Found · plugin on", "Найдена · плагин выключен": "Found · plugin off", "Готова к запуску": "Ready",
     "Найдена · нужен плагин": "Found · plugin needed", "Установить плагин rF2": "Install rF2 plugin", "Включить плагин rF2": "Enable rF2 plugin",
@@ -2027,7 +2346,11 @@ def enable_wheel(canvas, area):
                         _WHEEL["areas"].remove((cv, ar))
                     elif w is ar:
                         if cv.yview() != (0.0, 1.0):
-                            cv.yview_scroll(-1 if e.delta > 0 else 1, "units")
+                            # Плавно перемещаем страницу короткими шагами; фон остаётся в координатах содержимого.
+                            if isinstance(cv, LauncherBackdrop):
+                                cv.yview_scroll(-2 if e.delta > 0 else 2, "units")
+                            else:
+                                cv.yview_scroll(-1 if e.delta > 0 else 1, "units")
                         return "break"
                 w = getattr(w, "master", None)
         root.bind_all("<MouseWheel>", handler)
@@ -2453,9 +2776,42 @@ class RoundBox(tk.Canvas):
                x0, y1, x0, y1 - r, x0, y0 + r, x0, y0]
         self.create_polygon(pts, smooth=True, fill=self.fill, outline=self.border, tags="box")
         self.tag_lower("box")
+        if self.find_withtag("launcher_bg"):
+            self.tag_lower("launcher_bg")
         self.itemconfigure(self._win, width=max(1, w - 2 * self.off))
         if self.fillh:
             self.itemconfigure(self._win, height=max(1, h - 2 * self.off))
+
+
+class HomeRoundBox(RoundBox):
+    """Сглаженная карточка главного экрана с прозрачными углами."""
+
+    def _redraw(self, e=None):
+        width, height = self.winfo_width(), self.winfo_height()
+        if width < 8 or height < 8:
+            return
+        key = (width, height, self.rad, self.fill, self.border)
+        if key != getattr(self, "_surface_key", None):
+            try:
+                from PIL import Image, ImageDraw, ImageTk
+                scale = 2
+                size = (width * scale, height * scale)
+                surface = Image.new("RGBA", size, (0, 0, 0, 0))
+                ImageDraw.Draw(surface).rounded_rectangle((2, 2, size[0] - 3, size[1] - 3),
+                    radius=self.rad * scale, fill=self.fill, outline=self.border, width=scale)
+                self._surface = ImageTk.PhotoImage(surface.resize((width, height), Image.LANCZOS), master=self)
+                self._surface_key = key
+            except (ImportError, OSError, ValueError, tk.TclError):
+                super()._redraw(e)
+                return
+        self.delete("box")
+        self.create_image(0, 0, image=self._surface, anchor="nw", tags="box")
+        self.tag_lower("box")
+        if self.find_withtag("launcher_bg"):
+            self.tag_lower("launcher_bg")
+        self.itemconfigure(self._win, width=max(1, width - 2 * self.off))
+        if self.fillh:
+            self.itemconfigure(self._win, height=max(1, height - 2 * self.off))
 
 
 class _SecInner(ttk.Frame):
@@ -2482,6 +2838,32 @@ def section(parent, title):
     inner._outer = rb
     ttk.Frame.pack(inner, fill="x")
     return inner
+
+
+def launcher_card_section(parent, title, radius=20):
+    box = HomeRoundBox(parent, radius=radius, fill=UI_PANEL, border=mix(UI_BORDER, UI_DIM, .12), outer=UI_BG, autow=False, fillh=True)
+    watch_launcher_backdrop(box)
+    tk.Label(box.inner, text=tr(title), bg=UI_PANEL, fg=UI_FG, font=("Segoe UI Semibold", 13),
+             anchor="w", padx=12, pady=9).pack(fill="x")
+    inner = _SecInner(box.inner, padding=(12, 0, 12, 10), style="Card.TFrame")
+    inner._outer = box
+    inner._modern_card = True
+    ttk.Frame.pack(inner, fill="x")
+    inner.columnconfigure(0, weight=1)
+    return inner
+
+
+def style_card_tree(widget, inside=False):
+    """Match the native controls inside a card to its surface color."""
+    inside = inside or getattr(widget, "_modern_card", False)
+    if inside and isinstance(widget, ttk.Label):
+        style = widget.cget("style")
+        if style in ("", "TLabel", "Dim.TLabel", "Card.TLabel", "CardDim.TLabel"):
+            widget.configure(style="CardDim.TLabel" if style in ("Dim.TLabel", "CardDim.TLabel") else "Card.TLabel")
+    elif inside and isinstance(widget, ttk.Frame):
+        widget.configure(style="Card.TFrame")
+    for child in widget.winfo_children():
+        style_card_tree(child, inside)
 
 
 class Intro:
@@ -2615,8 +2997,14 @@ class Intro:
             cv.create_text(cx, ty + 98, text="v" + APP_VERSION, font=self.f3, fill=mix(UI_BG, UI_DIM, q))
 
 
-def overlay_nav_row(parent, text, cmd, has_status, icon):
-    row = tk.Frame(parent, bg=UI_PANEL, cursor="hand2")
+def overlay_nav_row(parent, text, cmd, has_status, icon, modern=False):
+    if modern:
+        wrapper = HomeRoundBox(parent, radius=13, fill=UI_PANEL, border=UI_PANEL, outer=UI_PANEL, autow=False, m=0)
+        row = wrapper.inner
+        row.configure(cursor="hand2")
+    else:
+        row = tk.Frame(parent, bg=UI_PANEL, cursor="hand2")
+        wrapper = row
     ic = tk.Label(row, text=icon, bg=UI_PANEL, fg=UI_DIM, font=("Segoe UI Symbol", 11), width=2, anchor="center",
                   cursor="hand2")
     ic.pack(side="left", padx=(9, 3))
@@ -2630,11 +3018,30 @@ def overlay_nav_row(parent, text, cmd, has_status, icon):
     lbl.pack(side="left", fill="x", expand=True)
     lbl.bind("<Configure>", lambda e: lbl.config(wraplength=max(32, e.width - 4))
              if int(lbl.cget("wraplength")) != max(32, e.width - 4) else None)
-    for w in (row, lbl, status, ic):
+    for w in (wrapper, row, lbl, status, ic):
         w.bind("<Button-1>", lambda e: cmd())
-        w.bind("<Enter>", lambda e: nav_hover(row, (row, lbl, ic), lbl, True))
-        w.bind("<Leave>", lambda e: nav_hover(row, (row, lbl, ic), lbl, False))
-    return row, lbl, status
+        if modern:
+            w.bind("<Enter>", lambda e: modern_nav_hover(wrapper, lbl, True))
+            w.bind("<Leave>", lambda e: modern_nav_hover(wrapper, lbl, False))
+        else:
+            w.bind("<Enter>", lambda e: nav_hover(row, (row, lbl, ic), lbl, True))
+            w.bind("<Leave>", lambda e: nav_hover(row, (row, lbl, ic), lbl, False))
+    if modern:
+        wrapper._icon = ic
+        wrapper._row = row
+        wrapper._selected = False
+    return wrapper, lbl, status
+
+
+def modern_nav_hover(wrapper, label, hot):
+    if getattr(wrapper, "_selected", False):
+        return
+    color = mix(UI_PANEL, UI_FG, .04) if hot else UI_PANEL
+    wrapper.fill = color
+    wrapper.border = UI_BORDER if hot else UI_PANEL
+    for widget in (wrapper._row, label, wrapper._icon):
+        widget.configure(bg=color)
+    wrapper._redraw()
 
 
 def overlay_nav_status(status, on):
@@ -2645,6 +3052,17 @@ def overlay_nav_status(status, on):
 
 
 def overlay_nav_select(row, label, selected):
+    if isinstance(row, HomeRoundBox):
+        row._selected = selected
+        bg = mix(UI_PANEL, UI_ACCENT, .12) if selected else UI_PANEL
+        row.fill = bg
+        row.border = mix(UI_ACCENT, UI_PANEL, .35) if selected else UI_PANEL
+        for widget in (row._row, label, row._icon):
+            widget.configure(bg=bg)
+        label.configure(font=("Segoe UI Semibold" if selected else "Segoe UI", 10))
+        _nav_icon(row, selected)
+        row._redraw()
+        return
     bg = UI_FIELD if selected else UI_PANEL
     for widget in (row, label, row._icon):
         widget.config(bg=bg)
@@ -2671,6 +3089,29 @@ class OverlayNavGroup(tk.Button):
     def mark(self, expanded, selected=False):
         caret = "▾" if expanded else "▸"
         self.configure(text=f"{caret}   {self.title}", bg=UI_ACTIVE if expanded or selected else UI_FIELD)
+
+
+class ModernNavGroup(HomeRoundBox):
+    def __init__(self, parent, title, command):
+        super().__init__(parent, radius=13, fill=UI_FIELD, border=UI_BORDER, outer=UI_PANEL, m=0, autow=False)
+        self.title = tr(title)
+        self.button = tk.Button(self.inner, command=command, anchor="w", bg=UI_FIELD, fg=UI_FG,
+                                activebackground=UI_ACTIVE, activeforeground=UI_FG, font=("Segoe UI Semibold", 10),
+                                borderwidth=0, relief="flat", cursor="hand2", padx=8, pady=5)
+        self.button.pack(fill="x")
+        self.button.bind("<Return>", lambda e: self.invoke())
+        self.mark(False)
+
+    def invoke(self):
+        return self.button.invoke()
+
+    def mark(self, expanded, selected=False):
+        color = mix(UI_PANEL, UI_ACCENT, .09) if expanded or selected else UI_FIELD
+        self.fill = color
+        self.border = mix(UI_ACCENT, UI_PANEL, .45) if selected else UI_BORDER
+        self.inner.configure(bg=color)
+        self.button.configure(text=("▾" if expanded else "▸") + "   " + self.title, bg=color)
+        self._redraw()
 
 
 def nav_search(parent, var, bg):
@@ -3831,6 +4272,7 @@ class ProfilePanel(ttk.Frame):
     def __init__(self, parent, app, game):
         super().__init__(parent)
         self.app, self.game = app, game
+        self.modern = game in ("lmu", "iracing")
         self._open, self._cards = {}, []
         st = load_settings(game)
         self.v = {}
@@ -4114,11 +4556,11 @@ class ProfilePanel(ttk.Frame):
             ks = [k for k in keys if k in pages]
             if not ks:
                 continue
-            heading = OverlayNavGroup(inner, gname, lambda group=gname: self.toggle_nav_group(group)) if gname else None
+            heading = (ModernNavGroup if self.modern else OverlayNavGroup)(inner, gname, lambda group=gname: self.toggle_nav_group(group)) if gname else None
             items = {}
             for key in ks:
                 title, elem = pages[key]
-                self.rows_ui[key] = overlay_nav_row(inner, title, lambda k=key: self.open_page(k), elem is not None, NAV_ICONS.get(key, "•"))
+                self.rows_ui[key] = overlay_nav_row(inner, title, lambda k=key: self.open_page(k), elem is not None, NAV_ICONS.get(key, "•"), modern=self.modern)
                 haystack = " ".join((tr(title), title, tr(gname), PAGE_WORDS.get(key, ""))).casefold()
                 items[key] = (self.rows_ui[key][0], haystack)
                 if key in NAV_TIPS:
@@ -4128,7 +4570,7 @@ class ProfilePanel(ttk.Frame):
         self.nav_filter("")
         head = self._page_header = LauncherBackdrop(self, height=34)
         head.grid(row=0, column=0, columnspan=2, sticky="ew", pady=(0, 16))
-        self._page_title = head.create_text(1, 1, anchor="nw", fill=UI_FG, font=("Segoe UI Semibold", 19))
+        self._page_title = head.create_text(1, 1, anchor="nw", fill=UI_FG, font=("Segoe UI Semibold", 21 if self.modern else 19))
         self._page_note = head.create_text(1, 32, anchor="nw", fill=UI_DIM, font=("Segoe UI", 9), width=480)
         head.bind("<Configure>", lambda e: self.fit_page_header(e.width))
 
@@ -4165,17 +4607,20 @@ class ProfilePanel(ttk.Frame):
         sbar.grid(row=0, column=0, columnspan=2, sticky="ew", pady=(0, 8))
         launcher_caption(sbar, "Настройки", ("Segoe UI Semibold", 11), UI_FG).pack(side="left")
         self.open_btn = ttk.Button(sbar, text="", style="Mini.TButton", command=self.toggle_all)
-        self.scroll = LauncherBackdrop(holder)
+        self.scroll = HomeViewport(holder) if self.modern else LauncherBackdrop(holder)
         sb = ttk.Scrollbar(holder, orient="vertical", command=self.scroll.yview)
         self.scroll.set_scrollbar(sb)
         self.scroll.grid(row=1, column=0, sticky="nsew")
         sb.grid(row=1, column=1, sticky="ns")
-        self.settings = ttk.Frame(self.scroll)
+        self.settings = LauncherBackdrop(self.scroll) if self.modern else ttk.Frame(self.scroll)
         self.settings.columnconfigure(0, weight=1)
-        win = self._swin = self.scroll.create_window(0, 0, window=self.settings, anchor="nw")
-        self.scroll.bind("<Configure>", lambda e: self.scroll.itemconfigure(win, width=e.width))
-        # область прокрутки — по размеру самих настроек, а не по bbox: иначе въезд страницы сбоку сдвигал бы вид
-        self.settings.bind("<Configure>", lambda e: self.scroll.configure(scrollregion=(0, 0, e.width, e.height)))
+        if self.modern:
+            self._swin = None
+            self.scroll.mount(self.settings, 2)
+        else:
+            win = self._swin = self.scroll.create_window(0, 0, window=self.settings, anchor="nw")
+            self.scroll.bind("<Configure>", lambda e: self.scroll.itemconfigure(win, width=e.width))
+            self.settings.bind("<Configure>", lambda e: self.scroll.configure(scrollregion=(0, 0, e.width, e.height)))
         enable_wheel(self.scroll, holder)
 
         # 2.13: нижняя панель — слева статус сохранения, справа тихие действия, затем «Сохранить» и одна главная кнопка
@@ -4267,23 +4712,32 @@ class ProfilePanel(ttk.Frame):
         self.fit_page_header(self._page_header.winfo_width())
         self.fit_later()
         t_build = time.perf_counter()
-        self.scroll.itemconfigure(self._swin, state="hidden")        # страница собирается скрытой: без промежуточных перерисовок, показываем готовой
+        if self.modern:
+            self.settings.place_forget()
+        else:
+            self.scroll.itemconfigure(self._swin, state="hidden")
         for w in self.settings.winfo_children():
             w.destroy()
         self.swatches, self.value_lbls, self._cards = [], [], []
         self.build_settings(key)
         self.finish_cards(key)
+        if self.modern:
+            style_card_tree(self.settings)
         self.sync_open_btn()
         translate_tree(self.settings)
         t_built = time.perf_counter()
-        self.scroll.itemconfigure(self._swin, state="normal")
+        if self.modern:
+            self.settings.place(x=2, y=16, width=max(1, self.scroll.winfo_width()-4), anchor="nw")
+        else:
+            self.scroll.itemconfigure(self._swin, state="normal")
         self.refresh()
         if changed and key not in ("general", "apps") and UI_ANIM and self.canvas.winfo_viewable():
             self.reveal_preview()
         t_ref = time.perf_counter()
         # тяжёлую страницу не анимируем: въезд большой колонки на медленной отрисовке только тормозит (быстрые страницы въезжают как раньше)
         heavy = (t_built - t_build) > 0.11
-        slide_in(self.scroll, self._swin, still=key == "general" or heavy)
+        if not self.modern:
+            slide_in(self.scroll, self._swin, still=key == "general" or heavy)
         if getattr(self, "_armed", False) and read_json(LAUNCHER_CFG).get("perf_log"):     # замер включён: отдельно меряем раскладку и отрисовку (без замера её не форсируем — иначе окно показывается раньше заставки)
             t_idle = time.perf_counter()
             self.update_idletasks()
@@ -4310,7 +4764,11 @@ class ProfilePanel(ttk.Frame):
 
     def card(self, title, side):
         """Раздел настроек под спойлером: заголовок со знаком +/−, внутри — сетка элементов."""
-        wrap = RoundBox(side, radius=9, fill=UI_BG, border=UI_BORDER, shadow=0)
+        if self.modern:
+            wrap = HomeRoundBox(side, radius=18, fill=UI_PANEL, border=mix(UI_BORDER, UI_DIM, .12), outer=UI_BG, autow=False)
+            watch_launcher_backdrop(wrap)
+        else:
+            wrap = RoundBox(side, radius=9, fill=UI_BG, border=UI_BORDER, shadow=0)
         wrap.pack(fill="x", pady=(0, 10))
         hdr = tk.Frame(wrap.inner, bg=UI_PANEL, cursor="hand2")
         hdr.pack(fill="x", padx=2, pady=(2, 0))
@@ -4319,7 +4777,8 @@ class ProfilePanel(ttk.Frame):
         lb.pack(side="left", fill="x", expand=True)
         sign = tk.Label(hdr, text="▸", bg=UI_PANEL, fg=UI_DIM, font=("Segoe UI", 11), padx=12, cursor="hand2")
         sign.pack(side="right")
-        f = ttk.Frame(wrap.inner, padding=(11, 6, 11, 10))
+        f = ttk.Frame(wrap.inner, padding=(10, 4, 10, 10), style="Card.TFrame" if self.modern else "TFrame")
+        f._modern_card = self.modern
         f.columnconfigure(0, minsize=124)
         f._r = 0
         key = (self.page, title)
@@ -4335,7 +4794,7 @@ class ProfilePanel(ttk.Frame):
 
     def apply_card(self, c):
         on = self._open.get(c["key"], False)
-        bg = mix(UI_PANEL, UI_FIELD, 0.45) if on else UI_PANEL
+        bg = (UI_PANEL if self.modern else mix(UI_PANEL, UI_FIELD, 0.45)) if on else UI_PANEL
         for widget in (c["hdr"], c["lb"], c["sign"]):
             widget.config(bg=bg)
         c["sign"].config(text="▾" if on else "▸", fg=UI_ACCENT if on else UI_DIM)
@@ -4373,7 +4832,19 @@ class ProfilePanel(ttk.Frame):
 
     def tg(self, parent, r, text, var, c=0, span=3, bg=None):
         r = self.nr(parent, r)
-        t_ = Toggle(parent, text, var, bg=bg)
+        modern = getattr(parent, "_modern_card", False)
+        if modern and c == 0 and span >= 3 and bg is None:
+            row = tk.Frame(parent, bg=UI_PANEL)
+            row.grid(row=r, column=c, columnspan=span, sticky="ew", pady=3)
+            toggle = Toggle(row, "", var, bg=UI_PANEL)
+            toggle.pack(side="right", padx=(5, 0))
+            label = tk.Label(row, text=text, bg=UI_PANEL, fg=UI_FG, font=("Segoe UI", 10), anchor="w", justify="left", wraplength=238, cursor="hand2")
+            label.pack(side="left", fill="x", expand=True)
+            label.bind("<Button-1>", toggle.flip)
+            if text in TIPS:
+                Tip(label, TIPS[text])
+            return
+        t_ = Toggle(parent, text, var, bg=bg or (UI_PANEL if modern else None))
         t_.lbl.config(wraplength=250, justify="left")
         t_.grid(row=r, column=c, columnspan=span, sticky="w", pady=2)
         if text in TIPS:
@@ -4579,7 +5050,7 @@ class ProfilePanel(ttk.Frame):
 
     def build_settings(self, key):
         p = self.settings
-        L = ttk.Frame(p)
+        L = LauncherBackdrop(p) if self.modern else ttk.Frame(p)
         L.grid(row=0, column=0, sticky="nsew", padx=(0, 5))
         R = L                                                    # все настройки — одним столбиком справа
         elem = next((e for k, _, e in PAGES if k == key), None)
@@ -4596,6 +5067,8 @@ class ProfilePanel(ttk.Frame):
                 self.slider(f, None, "Непрозрачность", self.v["op_" + key], 0.2, 1.0, pct)
                 if ("hg_" + key) in self.v:
                     self.tg(f, None, "Скрывать, когда машина в гараже", self.v["hg_" + key])
+                if self.game == "iracing" and "ht_" + elem in self.v:
+                    self.tg(f, None, "Напарник за рулём — скрыть", self.v["ht_" + elem])
             return f
 
         if key == "general":
@@ -4812,12 +5285,15 @@ class ProfilePanel(ttk.Frame):
             cf = self.card("Цвета (общие для всего оверлея)", R)
             self.colors(cf, keys, 0)
 
-    def build_apps(self, L, R):
+    def build_apps(self, L, R, individual=False):
         app = self.app
-        box = self.card("Запускать вместе с оверлеем этой игры", L)
+        box = None if individual else self.card("Запускать вместе с оверлеем этой игры", L)
         self.app_status, self.custom_status, self.app_link = {}, {}, {}
         for i, (key, name) in enumerate(companions_for(self.game)):
-            self.tg(box, None, name + ("" if companion_runs(key, self.game) else tr(" (запускается только для iRacing)")),
+            if individual:
+                box = self.card(name, L)
+                box.columnconfigure(0, weight=1)
+            self.tg(box, None, ("Запускать с оверлеем" if individual else name) + ("" if companion_runs(key, self.game) else tr(" (запускается только для iRacing)")),
                     self.v["app_" + key])
             r = self.nr(box)
             ttk.Entry(box, textvariable=app.app_vars[key], width=20).grid(row=r, column=0, columnspan=2, sticky="ew", pady=(2, 0))
@@ -6205,6 +6681,8 @@ class ProfilePanel(ttk.Frame):
             self.slider(f, None, "Размер", self.v[sk], 0.5, 3.0, lambda x: f"{x:.2f}×")
         if ("hg_" + e) in self.v:
             self.tg(f, None, "Скрывать, когда машина в гараже", self.v["hg_" + e])
+        if self.game == "iracing" and "ht_" + e in self.v:
+            self.tg(f, None, "Напарник за рулём — скрыть", self.v["ht_" + e])
         ox, oy, k, b, rects = getattr(self, "_ed_cache", (0, 0, 1, (0, 0, 1, 1), {}))
         if e in rects:
             x, y = rects[e][0], rects[e][1]
@@ -9784,6 +10262,85 @@ class TelemetryView(ttk.Frame):
         self.build_ld(path, done)
 
 
+class SessionBrowser(tk.Canvas):
+    """Two-line session cards, drawn directly on a single scrolling surface."""
+    CARD_H = 75
+
+    def __init__(self, parent, command):
+        super().__init__(parent, bg=UI_PANEL, height=290, highlightthickness=0, borderwidth=0, yscrollincrement=24, takefocus=True)
+        self.command = command
+        self.sessions, self.selected = [], None
+        self.bind("<Configure>", lambda e: self.draw())
+        self.bind("<Button-1>", self.click)
+        self.bind("<Up>", lambda e: self.move(-1))
+        self.bind("<Down>", lambda e: self.move(1))
+
+    def set_sessions(self, sessions, index):
+        self.sessions, self.selected = sessions, index
+        self.draw()
+        self.see(index)
+
+    def see(self, index):
+        if index is None or not self.sessions:
+            return
+        top, bottom = self.yview()
+        height = len(self.sessions)*self.CARD_H
+        if index*self.CARD_H < top*height:
+            self.yview_moveto(index*self.CARD_H/height)
+        elif (index+1)*self.CARD_H > bottom*height:
+            self.yview_moveto(max(0, ((index+1)*self.CARD_H-self.winfo_height())/height))
+
+    def select(self, index):
+        if 0 <= index < len(self.sessions):
+            self.selected = index
+            self.draw()
+            self.see(index)
+            self.command(index)
+
+    def move(self, delta):
+        self.select(min(len(self.sessions)-1, max(0, (self.selected or 0)+delta)))
+        return "break"
+
+    def click(self, event):
+        self.focus_set()
+        self.select(int(self.canvasy(event.y)//self.CARD_H))
+
+    def draw(self):
+        self.delete("all")
+        width = self.winfo_width()
+        if width < 40:
+            return
+        if not self.sessions:
+            self.create_text(width/2, 28, text="Нет сессий", fill=UI_DIM, font=("Segoe UI", 10))
+        font = tkfont.Font(family="Segoe UI Semibold", size=10)
+        for i, (_, data) in enumerate(self.sessions):
+            y = i*self.CARD_H
+            selected = i == self.selected
+            color = mix(UI_PANEL, UI_ACCENT, .11) if selected else mix(UI_PANEL, UI_FG, .025)
+            edge = mix(UI_ACCENT, UI_PANEL, .35) if selected else UI_BORDER
+            x0,y0,x1,y1,radius = 2,y+2,width-3,y+self.CARD_H-4,10
+            points=[x0+radius,y0,x1-radius,y0,x1,y0,x1,y0+radius,x1,y1-radius,x1,y1,x1-radius,y1,x0+radius,y1,x0,y1,x0,y1-radius,x0,y0+radius,x0,y0,x0+radius,y0]
+            self.create_polygon(points, smooth=True, fill=color, outline=edge)
+            game={"lmu":"LMU","rf2":"rF2","iracing":"iRacing","import":"Импорт"}.get(data.get("game"),data.get("game") or "—")
+            stamp=str(data.get("started") or "")[5:16]
+            self.create_text(12,y+10,text=f"{game}  ·  {stamp}",fill=UI_ACCENT if selected else UI_DIM, font=("Segoe UI Semibold",9),anchor="nw")
+            track=str(data.get("track") or "—")
+            words=track.split(); line=""; lines=[]
+            for word in words:
+                candidate=(line+" "+word).strip()
+                if font.measure(candidate)>width-25 and line:
+                    lines.append(line); line=word
+                else:
+                    line=candidate
+            if line: lines.append(line)
+            title="\n".join(lines[:2]); title=title+("…" if len(lines)>2 else "")
+            self.create_text(12,y+27,text=title,fill=UI_FG,font=font,anchor="nw")
+            if len(lines)<2:
+                detail=(str(data.get("label") or data.get("kind") or "")+" · "+str(len(data.get("laps",[])))+" кр.").strip(" ·")
+                self.create_text(12,y+51,text=detail,fill=UI_DIM,font=("Segoe UI",9),anchor="nw")
+        self.configure(scrollregion=(0,0,width,max(self.winfo_height(),len(self.sessions)*self.CARD_H)))
+
+
 class StatsPage(ttk.Frame):
     """Вкладка «Статистика»: сохранённые сессии, круги, сектора, топливо, шины, скорость."""
 
@@ -9795,17 +10352,27 @@ class StatsPage(ttk.Frame):
         self.subject, self.shown, self._rrows = None, None, []
         self.columnconfigure(1, weight=1)
         self.rowconfigure(0, weight=1)
-        left = self.left = ttk.Frame(self)
+        left = self.left = LauncherBackdrop(self, width=255)
         left.grid(row=0, column=0, sticky="ns", padx=(0, 14))
+        left.pack_propagate(False)
         self.track_host = ttk.Frame(self)
-        ttk.Label(left, text="Сессии", style="Head.TLabel").pack(anchor="w")
-        lbox = RoundBox(left, radius=12, fill=UI_BG, border=mix(UI_BORDER, UI_DIM, 0.35), fillh=True)
+        launcher_caption(left, "Сессии", ("Segoe UI Semibold", 14), UI_FG).pack(anchor="w", pady=(0, 6))
+        lbox = HomeRoundBox(left, radius=19, fill=UI_PANEL, border=mix(UI_BORDER, UI_DIM, .12), outer=UI_BG, fillh=True, autow=False)
+        watch_launcher_backdrop(lbox)
         lbox.pack(fill="both", expand=True, pady=(4, 8))
-        self.lst = tk.Listbox(lbox.inner, width=40, height=24, bg=UI_BG, fg=UI_FG, selectbackground=UI_ACCENT,
-                              selectforeground=UI_ACCENT_FG, highlightthickness=0,
-                              relief="flat", activestyle="none", exportselection=False, font=("Segoe UI", 10))
-        self.lst.pack(fill="both", expand=True, padx=4, pady=4)
-        self.lst.bind("<<ListboxSelect>>", lambda e: self.on_select())
+        self.session_filter = tk.StringVar(value="Все игры")
+        choice = ttk.Combobox(lbox.inner, textvariable=self.session_filter, values=("Все игры", "Le Mans Ultimate", "rFactor 2", "iRacing", "Импорт"), state="readonly")
+        choice.pack(fill="x", padx=5, pady=(4, 6))
+        choice.bind("<<ComboboxSelected>>", lambda e: self.reload())
+        listing = tk.Frame(lbox.inner, bg=UI_PANEL)
+        listing.pack(fill="both", expand=True, padx=4, pady=(0, 4))
+        self.lst = SessionBrowser(listing, self.on_select)
+        scrollbar = ttk.Scrollbar(listing, orient="vertical", command=self.lst.yview)
+        self.lst.configure(yscrollcommand=scrollbar.set)
+        scrollbar.pack(side="right", fill="y")
+        self.lst.pack(side="left", fill="both", expand=True)
+        enable_wheel(self.lst, listing)
+        self.visible_sessions = []
         ttk.Button(left, text="Обновить", command=self.reload).pack(fill="x", pady=2)
         ttk.Button(left, text="Экспорт в CSV…", command=self.export).pack(fill="x", pady=2)
         ttk.Button(left, text="Все сессии в один CSV…", command=self.export_all).pack(fill="x", pady=2)
@@ -9813,29 +10380,30 @@ class StatsPage(ttk.Frame):
         ttk.Button(left, text="Открыть папку статистики", command=self.open_dir).pack(fill="x", pady=2)
         ttk.Button(left, text="Очистить папку статистики", command=self.clear_all).pack(fill="x", pady=2)
 
-        right = ttk.Frame(self)
+        right = LauncherBackdrop(self)
         right.grid(row=0, column=1, sticky="nsew")
         right.columnconfigure(0, weight=1)
-        right.rowconfigure(2, weight=1)
-        self.title = ttk.Label(right, text="Статистика сессий", style="Title.TLabel")
-        self.title.grid(row=0, column=0, sticky="w")
-        ibar = ttk.Frame(right)
+        right.rowconfigure(3, weight=1)
+        self.title = BackdropText(right, "Статистика сессий", ("Segoe UI Semibold", 20), UI_FG, initial_width=600)
+        self.title.grid(row=0, column=0, sticky="ew")
+        ibar = LauncherBackdrop(right)
         ibar.grid(row=1, column=0, sticky="ew", pady=(2, 6))
-        self.info = ttk.Label(ibar, text="", style="Dim.TLabel")
-        self.info.pack(side="left")
+        self.info = BackdropText(ibar, " ", ("Segoe UI", 9), UI_DIM, initial_width=180)
+        self.info.pack(side="left", fill="x", expand=True)
         self.back_btn = ttk.Button(ibar, text=tr("← Мои круги"), command=lambda: self.pick_subject(None))
         self.view_btns = {}
         for k, name in (("tel", "Телеметрия"), ("res", "Результаты"), ("laps", "Круги")):
             self.view_btns[k] = ttk.Button(ibar, text=tr(name), command=lambda k=k: self.set_view(k))
             self.view_btns[k].pack(side="right", padx=(4, 0))
         self.vmode = "laps"
-        tbox = RoundBox(right, radius=12, fill=UI_BG, border=mix(UI_BORDER, UI_DIM, 0.35), fillh=True)
-        tbox.grid(row=2, column=0, sticky="nsew")
-        wrap = ttk.Frame(tbox.inner)
+        tbox = HomeRoundBox(right, radius=19, fill=UI_PANEL, border=mix(UI_BORDER, UI_DIM, .12), outer=UI_BG, fillh=True, autow=False)
+        watch_launcher_backdrop(tbox)
+        tbox.grid(row=3, column=0, sticky="nsew")
+        wrap = ttk.Frame(tbox.inner, style="Card.TFrame")
         wrap.pack(fill="both", expand=True, padx=2, pady=2)
         wrap.columnconfigure(0, weight=1)
         wrap.rowconfigure(0, weight=1)
-        self.tree = ttk.Treeview(wrap, columns=[k for k, _, _, _ in STAT_COLS], show="headings", height=8)
+        self.tree = ttk.Treeview(wrap, columns=[k for k, _, _, _ in STAT_COLS], show="headings", height=8, style="Card.Treeview")
         for k, name, w, anchor in STAT_COLS:
             self.tree.heading(k, text=tr(name))
             self.tree.column(k, width=w, minwidth=w, anchor=anchor, stretch=False)
@@ -9845,7 +10413,7 @@ class StatsPage(ttk.Frame):
         sbx = ttk.Scrollbar(wrap, orient="horizontal", command=self.tree.xview)
         sbx.grid(row=1, column=0, sticky="ew")
         self.tree.configure(yscrollcommand=sb.set, xscrollcommand=sbx.set)
-        self.rtree = ttk.Treeview(wrap, columns=[k for k, _, _, _ in self.RES_COLS], show="headings", height=8)
+        self.rtree = ttk.Treeview(wrap, columns=[k for k, _, _, _ in self.RES_COLS], show="headings", height=8, style="Card.Treeview")
         for k, name, w, anchor in self.RES_COLS:
             self.rtree.heading(k, text=tr(name))
             grow = k in ("driver", "cls", "car", "state")
@@ -9860,17 +10428,21 @@ class StatsPage(ttk.Frame):
         self.tree.tag_configure("sum", foreground=UI_ACCENT)
         self.wrap = tbox
         self.tel = TelemetryView(right, self)
-        self.cards = ttk.Frame(right)
-        self.cards.grid(row=3, column=0, sticky="ew", pady=(8, 0))
-        tabs = ttk.Frame(right)
+        self.cards = LauncherBackdrop(right)
+        self.cards.grid(row=2, column=0, sticky="ew", pady=(4, 10))
+        self.cards.bind("<Configure>", lambda e: self.layout_stat_cards(e.width))
+        tabs = LauncherBackdrop(right)
         tabs.grid(row=4, column=0, sticky="ew", pady=(8, 0))
         self.ctab, self.tab_btns, self._plot = "time", {}, None
         for k, name in self.CHART_TABS:
             self.tab_btns[k] = ttk.Button(tabs, text=name, command=lambda k=k: self.set_tab(k))
             self.tab_btns[k].pack(side="left", padx=(0, 4))
         self.tabs = tabs
-        self.chart = tk.Canvas(right, height=230, bg=UI_FIELD, highlightthickness=1, highlightbackground=UI_BORDER)
-        self.chart.grid(row=5, column=0, sticky="ew", pady=(4, 0))
+        self.chart_box = HomeRoundBox(right, radius=19, fill=UI_PANEL, border=mix(UI_BORDER, UI_DIM, .12), outer=UI_BG, autow=False)
+        watch_launcher_backdrop(self.chart_box)
+        self.chart_box.grid(row=5, column=0, sticky="ew", pady=(4, 0))
+        self.chart = tk.Canvas(self.chart_box.inner, height=190, bg=UI_PANEL, highlightthickness=0)
+        self.chart.pack(fill="x", padx=5, pady=5)
         self.chart.bind("<Configure>", lambda e: self.draw_chart())
         self.chart.bind("<Motion>", self.chart_hover)
         self.chart.bind("<Leave>", lambda e: self.chart.delete("hover"))
@@ -9883,19 +10455,20 @@ class StatsPage(ttk.Frame):
         previous = self.current[0] if self.current else None
         sel = session_path if session_path is not None else (previous if keep else None)
         self.sessions = load_sessions()
-        self.lst.delete(0, "end")
-        for path, d in self.sessions:
-            n = len(d.get("laps", []))
-            self.lst.insert("end", f"{d.get('started', '')[5:16]}  {session_title(d)}  ({n})")
-        if not self.sessions:
+        filters = {"Le Mans Ultimate":"lmu", "rFactor 2":"rf2", "iRacing":"iracing", "Импорт":"import"}
+        game = filters.get(self.session_filter.get())
+        self.visible_sessions = [(path, data) for path, data in self.sessions if game is None or data.get("game") == game]
+        if session_path and all(path != session_path for path, _ in self.visible_sessions):
+            self.session_filter.set("Все игры")
+            self.visible_sessions = list(self.sessions)
+        if not self.visible_sessions:
+            self.lst.set_sessions([], None)
             self.current = None
             self.show(None)
             return
-        idx = next((i for i, (p, _) in enumerate(self.sessions) if p == sel), 0)
-        self.lst.selection_clear(0, "end")
-        self.lst.selection_set(idx)
-        self.lst.see(idx)
-        self.current = self.sessions[idx]
+        idx = next((i for i, (path, _) in enumerate(self.visible_sessions) if path == sel), 0)
+        self.lst.set_sessions(self.visible_sessions, idx)
+        self.current = self.visible_sessions[idx]
         if session_path is not None or self.current[0] != previous:
             self.subject = None
         if session_path is not None:
@@ -9924,7 +10497,7 @@ class StatsPage(ttk.Frame):
         res = self.vmode == "res"
         tel = self.vmode == "tel"
         if tel:
-            for w in (self.wrap, self.cards, self.tabs, self.chart):
+            for w in (self.wrap, self.cards, self.tabs, self.chart_box):
                 w.grid_remove()
             self.tel.grid(row=2, column=0, rowspan=4, sticky="nsew")
             if self.current:
@@ -9934,7 +10507,7 @@ class StatsPage(ttk.Frame):
         else:
             self.tel.close_track()
             self.tel.grid_remove()
-            for w in (self.wrap, self.cards, self.tabs, self.chart):
+            for w in (self.wrap, self.cards, self.tabs, self.chart_box):
                 w.grid()
         for k, b in self.view_btns.items():
             b.configure(style="Accent.TButton" if k == self.vmode else "TButton")
@@ -9998,12 +10571,11 @@ class StatsPage(ttk.Frame):
         self.ctab = k
         self.draw_chart()
 
-    def on_select(self):
-        sel = self.lst.curselection()
-        if sel and sel[0] < len(self.sessions):
-            if self.current is None or self.sessions[sel[0]][0] != self.current[0]:
+    def on_select(self, index):
+        if 0 <= index < len(self.visible_sessions):
+            if self.current is None or self.visible_sessions[index][0] != self.current[0]:
                 self.subject = None
-            self.current = self.sessions[sel[0]]
+            self.current = self.visible_sessions[index]
             self.show(self.current[1])
 
     def auto_refresh(self):
@@ -10022,6 +10594,8 @@ class StatsPage(ttk.Frame):
             self.tree.delete(i)
         for w in self.cards.winfo_children():
             w.destroy()
+        self._stat_cards = []
+        self._stat_cols = 0
         self.fill_results(d)
         base = d
         d = driver_view(d, self.subject) if (d is not None and self.subject) else d
@@ -10035,12 +10609,12 @@ class StatsPage(ttk.Frame):
             self.back_btn.pack_forget()
         self.apply_view()
         if d is None:
-            self.title.config(text=tr("Статистика сессий"))
-            self.info.config(text=tr("Пока пусто. Статистика пишется, пока работает оверлей: каждый круг сохраняется в папку stats."))
+            self.title.set_text("Статистика сессий")
+            self.info.set_text("Пока пусто. Статистика пишется, пока работает оверлей: каждый круг сохраняется в папку stats.")
             self.draw_chart()
             return
-        self.title.config(text=session_title(d) + (f" — {d.get('driver', '')}" if self.subject else ""))
-        self.info.config(text=f"{d.get('car', '')}   {d.get('cls', '')}   {tr('начало')}: {d.get('started', '')}")
+        self.title.set_text(session_title(d) + (f" — {d.get('driver', '')}" if self.subject else ""))
+        self.info.set_text(f"{d.get('car', '')}   {d.get('cls', '')}   {tr('начало')}: {d.get('started', '')}")
         sm = summarize(d)
         laps = [x for x in d["laps"] if isinstance(x, dict)]
         for x in laps:
@@ -10057,12 +10631,28 @@ class StatsPage(ttk.Frame):
         cards = [("Круги", str(sm["laps"])), ("Лучший круг", fmt_time(sm["best"])), ("Средний (без пит)", fmt_time(sm["avg"])),
                  ("Топливо, л/круг", fmt_num(sm["fuel"], 2)), ("Износ шин, %/круг", fmt_num(sm["wear"], 2)),
                  ("Макс. скорость", fmt_num(sm["vmax"], 0, " км/ч")), ("Мин. скорость", fmt_num(sm["vmin"], 0, " км/ч"))]
+        self._stat_cards = []
+        self._stat_cols = 0
         for i, (name, val) in enumerate(cards):
-            box = tk.Frame(self.cards, bg=UI_PANEL, padx=10, pady=5, highlightthickness=1, highlightbackground=UI_BORDER)
-            box.grid(row=0, column=i, padx=(0, 6), sticky="w")
-            tk.Label(box, text=tr(name), bg=UI_PANEL, fg=UI_DIM, font=("Segoe UI", 8)).pack(anchor="w")
-            tk.Label(box, text=tr(val) if val.endswith("км/ч") else val, bg=UI_PANEL, fg=UI_FG, font=("Segoe UI Semibold", 12)).pack(anchor="w")
+            box = HomeRoundBox(self.cards, radius=16, fill=UI_PANEL, border=mix(UI_BORDER, UI_DIM, .12), outer=UI_BG, autow=False, fillh=True)
+            watch_launcher_backdrop(box)
+            tk.Label(box.inner, text=tr(name), bg=UI_PANEL, fg=UI_DIM, font=("Segoe UI", 9), anchor="w").pack(fill="x", padx=8, pady=(4, 0))
+            tk.Label(box.inner, text=tr(val) if val.endswith("км/ч") else val, bg=UI_PANEL, fg=UI_ACCENT if i == 1 else UI_FG,
+                     font=("Segoe UI Semibold", 15), anchor="w").pack(fill="x", padx=8, pady=(0, 4))
+            self._stat_cards.append(box)
+        self.layout_stat_cards(self.cards.winfo_width())
         self.draw_chart()
+
+    def layout_stat_cards(self, width):
+        cards = getattr(self, "_stat_cards", [])
+        cols = 7 if width >= 1050 else 4
+        if not cards or cols == getattr(self, "_stat_cols", 0):
+            return
+        self._stat_cols = cols
+        for col in range(7):
+            self.cards.columnconfigure(col, weight=1 if col < cols else 0, uniform="stat" if col < cols else "")
+        for i, card in enumerate(cards):
+            card.grid(row=i//cols, column=i%cols, sticky="nsew", padx=(0, 7 if i%cols != cols-1 else 0), pady=(0, 6))
 
     CHART_TABS = [("time", "Время круга"), ("sect", "Сектора"), ("fuel", "Топливо"), ("tyres", "Остаток шин"),
                   ("wear", "Износ за круг"), ("speed", "Скорость")]
@@ -10253,6 +10843,10 @@ class SettingsPage(ttk.Frame):
         super().__init__(parent, padding=12)
         place_launcher_backdrop(self)
         self.app = app
+        style = ttk.Style(self)
+        style.configure("SettingsCard.TFrame", background=UI_PANEL)
+        style.configure("SettingsCard.TLabel", background=UI_PANEL, foreground=UI_FG)
+        style.configure("SettingsDim.TLabel", background=UI_PANEL, foreground=UI_DIM)
         cfg = app.cfg
         self.v = {
             "win_start": tk.BooleanVar(value=bool(cfg["win_start"])),
@@ -10280,37 +10874,42 @@ class SettingsPage(ttk.Frame):
         P = self.build_frame()                           # P[категория] — рамка, куда складываются разделы этой категории
 
         look = P["look"]
-        look.columnconfigure(0, weight=3, uniform="appearance")
-        look.columnconfigure(1, weight=2, uniform="appearance")
-        appearance = ttk.Frame(look)
-        appearance.grid(row=0, column=0, sticky="nsew", padx=(0, 12))
-        box = section(appearance, "Внешний вид лаунчера")
-        box.pack(fill="x", pady=(0, 10))
-        ttk.Label(box, text="Тема лаунчера").grid(row=0, column=0, sticky="w", padx=(0, 12), pady=4)
-        cb = ttk.Combobox(box, textvariable=self.theme_var, values=[tr(n) for _, n in self.THEMES], state="readonly", width=24)
-        cb.grid(row=0, column=1, sticky="w")
-        cb.bind("<<ComboboxSelected>>", self.on_theme)
-        ttk.Label(box, text="Язык").grid(row=1, column=0, sticky="w", padx=(0, 12), pady=4)
-        cb2 = ttk.Combobox(box, textvariable=self.lang_var, values=[n for _, n in self.LANGS], state="readonly", width=16)
-        cb2.grid(row=1, column=1, sticky="w")
+        look.columnconfigure(0, weight=1, uniform="appearance")
+        look.columnconfigure(1, weight=1, uniform="appearance")
+        box = self.settings_card(look, "Тема лаунчера")
+        box.grid(row=0, column=0, columnspan=2, sticky="ew", pady=(0, 12))
+        themes = tk.Frame(box, bg=UI_PANEL)
+        themes.pack(fill="x", pady=(0, 5))
+        for col in range(3):
+            themes.columnconfigure(col, weight=1, uniform="theme")
+        for i, (code, name) in enumerate(self.THEMES):
+            self.theme_card(themes, i, code, name)
+        lang = tk.Frame(box, bg=UI_PANEL)
+        lang.pack(fill="x", pady=(10, 4))
+        tk.Label(lang, text=tr("Язык"), bg=UI_PANEL, fg=UI_FG, font=("Segoe UI Semibold", 11)).pack(side="left", padx=(2, 14))
+        cb2 = ttk.Combobox(lang, textvariable=self.lang_var, values=[n for _, n in self.LANGS], state="readonly", width=16)
+        cb2.pack(side="right")
         cb2.bind("<<ComboboxSelected>>", self.on_lang)
 
-        box = section(appearance, "Анимации и оформление")
-        box.pack(fill="x", pady=(0, 10))
+        box = self.settings_card(look, "Анимации и оформление")
+        box.grid(row=1, column=0, sticky="new", padx=(0, 6), pady=(0, 12))
         self.tg(box, 0, "Анимация заставки при запуске лаунчера", "intro_anim")
         self.tg(box, 1, "Анимации интерфейса (плавные переходы, подсветка, статус)", "ui_anim")
         self.tg(box, 2, "Цвет интерфейса под выбранную игру", "accent_by_game")
         self.tg(box, 3, "Тени у карточек (со следующего запуска лаунчера)", "shadows")
-        preview = section(look, "Предпросмотр заставки")
-        preview.grid(row=0, column=1, sticky="new")
-        ttk.Button(preview, text=tr("Воспроизвести"), command=self.app.preview_intro).pack(anchor="w")
+        preview = self.settings_card(look, "Предпросмотр заставки")
+        preview.grid(row=1, column=1, sticky="new", padx=(6, 0), pady=(0, 12))
+        intro = tk.Canvas(preview, height=132, bg=UI_PANEL, highlightthickness=0)
+        intro.pack(fill="x", pady=(0, 9))
+        intro.bind("<Configure>", lambda e: self.intro_card(intro))
+        ttk.Button(preview, text=tr("Воспроизвести"), style="Launch.TButton", command=self.app.preview_intro).pack(fill="x", pady=(0, 4))
 
-        box = section(P["start"], "Запуск")
+        box = self.settings_card(P["start"], "Запуск")
         box.pack(fill="x", pady=(0, 10))
         self.tg(box, 0, "Запускать лаунчер вместе с Windows", "win_start")
         self.tg(box, 1, "Запускать свёрнутым", "start_min")
 
-        box = section(P["start"], "Трей (значок у часов)")
+        box = self.settings_card(P["start"], "Трей (значок у часов)")
         box.pack(fill="x", pady=(0, 10))
         self.tg(box, 0, "Сворачивать в трей (значок у часов)", "min_tray")
         self.tg(box, 1, "Крестик окна сворачивает в трей, а не закрывает", "close_tray")
@@ -10319,7 +10918,7 @@ class SettingsPage(ttk.Frame):
         self.tray_btn = ttk.Button(box, text="Установить поддержку трея", command=self.install_tray)
         self.tray_btn.grid(row=3, column=0, sticky="w", pady=(6, 0))
 
-        box = section(P["games"], "Оверлей и игра")
+        box = self.settings_card(P["games"], "Оверлей и игра")
         box.pack(fill="x", pady=(0, 10))
         self.tg(box, 0, "Запускать оверлей вместе с игрой (кнопка «Запустить игру»)", "launch_with_game")
         self.tg(box, 1, "Сам определять игру и запускать оверлей", "autostart")
@@ -10334,7 +10933,7 @@ class SettingsPage(ttk.Frame):
         if os.name == "nt":
             ttk.Button(box, text="Ярлык на рабочем столе", command=app.make_shortcut).grid(row=6, column=0, sticky="w", pady=(6, 0))
 
-        box = section(P["games"], "Запуск игр")
+        box = self.settings_card(P["games"], "Запуск игр")
         box.pack(fill="x", pady=(0, 10))
         for i, (g, name) in enumerate(GAMES.items()):
             ttk.Label(box, text=name).grid(row=i, column=0, sticky="w", padx=(0, 8), pady=3)
@@ -10342,7 +10941,7 @@ class SettingsPage(ttk.Frame):
             ttk.Button(box, text="Обзор…", command=lambda g=g: app.browse_game(g)).grid(row=i, column=2, padx=(6, 0))
         ttk.Label(box, text="Пусто — игра запускается через Steam.", style="Dim.TLabel").grid(row=len(GAMES), column=0, columnspan=3, sticky="w", pady=(4, 0))
 
-        box = section(P["keys"], "Горячие клавиши оверлея")
+        box = self.settings_card(P["keys"], "Горячие клавиши оверлея")
         box.pack(fill="x", pady=(0, 10))
         hk = read_json(profile_path("lmu")).get("hotkeys") if isinstance(read_json(profile_path("lmu")), dict) else None
         hk = hk if isinstance(hk, dict) else {}
@@ -10366,12 +10965,12 @@ class SettingsPage(ttk.Frame):
         self.hk_msg = ttk.Label(box, text="Применяются при следующем запуске оверлея.", style="Dim.TLabel")
         self.hk_msg.grid(row=len(HOTKEYS) + 1, column=0, columnspan=3, sticky="w", pady=(4, 0))
 
-        box = section(P["tele"], "Запись телеметрии")
+        box = self.settings_card(P["tele"], "Запись телеметрии")
         box.pack(fill="x", pady=(0, 10))
         self.tg(box, 0, "Записывать телеметрию (скорость, педали, шины…)", "telemetry")
         ttk.Label(box, text="20 записей в секунду, около 50 КБ на круг.\nЕсли оверлей нагружает компьютер — выключите.\nПрименяется сразу, перезапуск не нужен.",
                   style="Dim.TLabel", justify="left").grid(row=1, column=0, columnspan=3, sticky="w", pady=(0, 6))
-        box = section(P["tele"], "MoTeC i2 Pro")
+        box = self.settings_card(P["tele"], "MoTeC i2 Pro")
         box.pack(fill="x", pady=(0, 10))
         ttk.Label(box, text="Путь к i2.exe").grid(row=0, column=0, sticky="w")
         r2 = ttk.Frame(box)
@@ -10380,35 +10979,35 @@ class SettingsPage(ttk.Frame):
         ttk.Button(r2, text="Обзор…", command=self.browse_i2).pack(side="left", padx=(6, 0))
         self.i2_var.trace_add("write", lambda *a: (self.app.cfg.__setitem__("i2_path", self.i2_var.get().strip()), self.app.save_cfg()))
 
-        box = section(P["upd"], "Обновление программы")
+        box = self.settings_card(P["upd"], "Обновление программы")
         box.pack(fill="x", pady=(0, 10))
         self.ver_lbl = ttk.Label(box, text="", style="Dim.TLabel", justify="left")
         self.ver_lbl.grid(row=0, column=0, columnspan=2, sticky="w", pady=(0, 4))
         ttk.Button(box, text="Установить из zip…", command=self.install_update).grid(row=1, column=0, sticky="w", padx=(0, 8))
         ttk.Button(box, text="Откатить", command=self.rollback).grid(row=1, column=1, sticky="w")
         ttk.Button(box, text="Проверить обновления", command=lambda: self.app.check_update(True)).grid(row=2, column=0, sticky="w", padx=(0, 8), pady=(8, 0))
-        Toggle(box, "Проверять при запуске лаунчера", self.v["auto_update"]).grid(row=3, column=0, columnspan=2, sticky="w", pady=(6, 0))
+        Toggle(box, "Проверять при запуске лаунчера", self.v["auto_update"], bg=UI_PANEL).grid(row=3, column=0, columnspan=2, sticky="w", pady=(6, 0))
         self.refresh_version()
 
-        box = section(P["data"], "Папки")
+        box = self.settings_card(P["data"], "Папки")
         box.pack(fill="x", pady=(0, 10))
         for i, (name, path) in enumerate((("Открыть папку профилей", PROFILES), ("Открыть папку журналов", LOGS),
                                           ("Открыть папку карт трасс", MAP_DIR), ("Открыть папку лаунчера", HERE))):
             ttk.Button(box, text=name, command=lambda p=path: self.open_dir(p)).grid(row=i // 2, column=i % 2, sticky="w", padx=(0, 8), pady=3)
 
-        box = section(P["data"], "Перенос настроек")
+        box = self.settings_card(P["data"], "Перенос настроек")
         box.pack(fill="x", pady=(0, 10))
         ttk.Button(box, text="Экспорт настроек…", command=self.export_all).grid(row=0, column=0, sticky="w", padx=(0, 8), pady=3)
         ttk.Button(box, text="Импорт настроек…", command=self.import_all).grid(row=0, column=1, sticky="w", pady=3)
         ttk.Label(box, text="Один файл: профили LMU и rFactor 2 (раскладка окон, виды, цвета)\nи ваши программы. Удобно для копии или другого ПК.",
                   style="Dim.TLabel", justify="left").grid(row=1, column=0, columnspan=2, sticky="w", pady=(2, 0))
 
-        box = section(P["data"], "Сброс")
+        box = self.settings_card(P["data"], "Сброс")
         box.pack(fill="x", pady=(0, 10))
         ttk.Button(box, text="Сбросить настройки лаунчера", command=self.reset).pack(anchor="w")
         ttk.Label(box, text="Профили оверлея (LMU и rFactor 2) не затрагиваются.", style="Dim.TLabel").pack(anchor="w", pady=(4, 0))
 
-        box = section(P["diag"], "Диагностика")
+        box = self.settings_card(P["diag"], "Диагностика")
         box.pack(fill="x", pady=(0, 10))
         ttk.Button(box, text="Проверить систему…", command=self.diagnose).grid(row=0, column=0, sticky="w", pady=3)
         ttk.Label(box, text="Покажет, запущена ли игра, виден ли оверлею\nеё поток данных и что писал оверлей в журнал.",
@@ -10418,6 +11017,7 @@ class SettingsPage(ttk.Frame):
         for key in ("win_start", "start_min", "min_tray", "close_tray", "stop_on_exit", "telemetry", "auto_update", "intro_anim", "ui_anim", "accent_by_game", "shadows", "perf_log"):
             self.v[key].trace_add("write", lambda *a: self.apply())
         self.refresh_tray()
+        self.style_settings_cards()
 
     CATS = [("look", "◐", "Внешний вид", "Тема, язык, анимации и оформление"),
             ("start", "↗", "Запуск и трей", "Автозапуск с Windows и сворачивание в трей"),
@@ -10427,73 +11027,147 @@ class SettingsPage(ttk.Frame):
             ("upd", "⟳", "Обновления", "Версия, проверка, откат"),
             ("data", "▤", "Данные и сброс", "Папки, экспорт/импорт, сброс"),
             ("diag", "✚", "Диагностика", "Проверка системы и замер скорости")]
-    MAXW = 780
+    def settings_card(self, parent, title):
+        card = HomeRoundBox(parent, radius=20, fill=UI_PANEL, border=mix(UI_BORDER, UI_DIM, .12), outer=UI_BG, autow=False)
+        watch_launcher_backdrop(card)
+        tk.Label(card.inner, text=tr(title), bg=UI_PANEL, fg=UI_FG, font=("Segoe UI Semibold", 13),
+                 anchor="w", padx=12, pady=9).pack(fill="x")
+        inner = _SecInner(card.inner, padding=(12, 0, 12, 10), style="SettingsCard.TFrame")
+        inner._outer = card
+        ttk.Frame.pack(inner, fill="x")
+        inner.columnconfigure(0, weight=1)
+        return inner
 
-    def scroller(self, parent, maxw, center=True):
-        """Прокручиваемая область; содержимое по центру, шириной не больше maxw."""
-        sc = LauncherBackdrop(parent)
-        sbar = ttk.Scrollbar(parent, orient="vertical", command=sc.yview)
-        sc.set_scrollbar(sbar)
-        body = ttk.Frame(sc)
-        win = sc.create_window(0, 0, window=body, anchor="nw")
+    def style_settings_cards(self):
+        def visit(widget, inside=False):
+            inside = inside or isinstance(widget, _SecInner)
+            if inside and isinstance(widget, ttk.Label):
+                style = widget.cget("style")
+                widget.configure(style="SettingsDim.TLabel" if style == "Dim.TLabel" else "SettingsCard.TLabel")
+            elif inside and isinstance(widget, ttk.Frame):
+                widget.configure(style="SettingsCard.TFrame")
+            for child in widget.winfo_children():
+                visit(child, inside)
+        visit(self)
 
-        def fit(e):
-            w = min(e.width, maxw)
-            sc.itemconfigure(win, width=w)
-            sc.coords(win, max(0, (e.width - w) // 2) if center else 0, 0)
-        sc.bind("<Configure>", fit)
-        body.bind("<Configure>", lambda e: sc.configure(scrollregion=sc.bbox(win)))
-        enable_wheel(sc, parent)
-        return sc, sbar, body
+    def theme_card(self, parent, index, code, name):
+        selected = self.app.cfg["theme"] == code
+        palette = UI_THEMES[system_theme() if code == "system" else code]
+        box = HomeRoundBox(parent, radius=15, fill=UI_PANEL, border=UI_ACCENT if selected else UI_BORDER,
+                           outer=UI_PANEL, autow=False)
+        box.grid(row=index // 3, column=index % 3, sticky="ew", padx=(0, 7 if index % 3 != 2 else 0), pady=(0, 7))
+        cv = tk.Canvas(box.inner, height=94, bg=UI_PANEL, highlightthickness=0, cursor="hand2", takefocus=True)
+        cv.pack(fill="x")
+        def choose(event=None):
+            if not selected:
+                self.theme_var.set(tr(name))
+                self.on_theme()
+        def draw(event=None):
+            w= cv.winfo_width()
+            if w < 40:
+                return
+            cv.delete("all")
+            cv.create_rectangle(1, 1, w-2, 63, fill=palette["BG"], outline=palette["BORDER"])
+            cv.create_rectangle(1, 1, w-2, 13, fill=palette["PANEL"], outline="")
+            cv.create_rectangle(4, 17, max(23, w*.20), 60, fill=palette["PANEL"], outline="")
+            cv.create_rectangle(9, 22, max(18, w*.20-5), 28, fill=palette["ACCENT"], outline="")
+            x=w*.25
+            cv.create_rectangle(x, 17, w-7, 42, fill=palette["PANEL"], outline=palette["BORDER"])
+            cv.create_rectangle(x+5, 23, x+min(43,w*.22), 30, fill=palette["ACCENT"], outline="")
+            for j in range(3):
+                left=x+j*(w-x-8)/3
+                cv.create_rectangle(left, 46, left+(w-x-8)/3-3, 60, fill=palette["FIELD"], outline="")
+            cv.create_text(4, 79, text=tr(name), font=("Segoe UI Semibold", 10), fill=UI_FG, anchor="w")
+            if selected:
+                cv.create_text(w-5, 79, text="✓", fill=UI_ACCENT, font=("Segoe UI Semibold", 12), anchor="e")
+        cv.bind("<Configure>", draw)
+        cv.bind("<Button-1>", choose)
+        cv.bind("<Return>", choose)
+
+    def intro_card(self, cv):
+        w, h = cv.winfo_width(), cv.winfo_height()
+        if w < 40:
+            return
+        cv.delete("all")
+        cx, cy = w / 2, h / 2
+        for radius, color, line in ((43, UI_BORDER, 2), (36, UI_FIELD, 4)):
+            cv.create_oval(cx-radius, cy-radius, cx+radius, cy+radius, outline=color, width=line)
+        cv.create_arc(cx-36, cy-36, cx+36, cy+36, start=218, extent=250, style="arc", outline=UI_ACCENT, width=5)
+        cv.create_text(cx, cy, text="Y", fill=UI_FG, font=("Segoe UI Semibold", 29))
 
     def build_frame(self):
-        """Вкладки настроек и прокручиваемая область выбранной категории."""
         self.cat_rows, self.cat_key = {}, "look"
         wrap = LauncherBackdrop(self)
         wrap.grid(row=0, column=0, sticky="nsew")
-        wrap.columnconfigure(0, weight=1)
-        wrap.rowconfigure(2, weight=1)
-        heading = ttk.Label(wrap, text=tr("Настройки лаунчера"), style="Title.TLabel")
-        heading.grid(row=0, column=0, sticky="w", pady=(0, 10))
-        nav = tk.Frame(wrap, bg=UI_PANEL)
-        nav.grid(row=1, column=0, sticky="ew", pady=(0, 10))
-        for key, _, title, _ in self.CATS:
-            tab = tk.Button(nav, text=tr(title), command=lambda k=key: self.show_cat(k),
-                            bg=UI_PANEL, fg=UI_DIM, activebackground=UI_ACTIVE, activeforeground=UI_FG,
-                            relief="flat", bd=0, font=("Segoe UI", 11), padx=8, pady=9)
-            tab.pack(side="left", padx=(0, 2))
-            self.cat_rows[key] = tab
-        right = ttk.Frame(wrap)
-        right.grid(row=2, column=0, sticky="nsew")
+        wrap.columnconfigure(1, weight=1)
+        wrap.rowconfigure(1, weight=1)
+        launcher_caption(wrap, "Настройки лаунчера", ("Segoe UI Semibold", 21), UI_FG).grid(row=0, column=0, columnspan=2, sticky="w", pady=(0, 15))
+        nav = LauncherBackdrop(wrap, width=215)
+        nav.grid(row=1, column=0, sticky="ns", padx=(0, 14))
+        nav.pack_propagate(False)
+        for key, icon, title, _ in self.CATS:
+            card = HomeRoundBox(nav, radius=15, fill=UI_PANEL, border=UI_BORDER, outer=UI_BG, autow=False)
+            watch_launcher_backdrop(card)
+            card.pack(fill="x", pady=(0, 7))
+            button = tk.Button(card.inner, text=icon + "   " + tr(title), command=lambda k=key: self.show_cat(k),
+                               bg=UI_PANEL, fg=UI_FG, activebackground=UI_ACTIVE, activeforeground=UI_FG,
+                               relief="flat", bd=0, font=("Segoe UI Semibold", 10), padx=8, pady=9, anchor="w", cursor="hand2")
+            button.pack(fill="x")
+            self.cat_rows[key] = (button, card)
+        right = LauncherBackdrop(wrap)
+        right.grid(row=1, column=1, sticky="nsew")
         right.columnconfigure(0, weight=1)
         right.rowconfigure(0, weight=1)
-        self.sc, sbar, body = self.scroller(right, self.MAXW, center=False)
+        self.sc = HomeViewport(right)
+        sb = ttk.Scrollbar(right, orient="vertical", command=self.sc.yview)
         self.sc.grid(row=0, column=0, sticky="nsew")
-        sbar.grid(row=0, column=1, sticky="ns")
-        self.head_t = ttk.Label(body, text="", style="Title.TLabel")
-        self.head_t.pack(anchor="w", pady=(4, 0))
-        self.head_d = ttk.Label(body, text="", style="Dim.TLabel")
-        self.head_d.pack(anchor="w", pady=(2, 12))
-        self.P = {key: ttk.Frame(body) for key, *_ in self.CATS}
+        sb.grid(row=0, column=1, sticky="ns")
+        self.sc.set_scrollbar(sb)
+        body = LauncherBackdrop(self.sc)
+        self.sc.mount(body, 3)
+        enable_wheel(self.sc, right)
+        self.head_t = launcher_caption(body, "Внешний вид", ("Segoe UI Semibold", 17), UI_FG)
+        self.head_t.pack(anchor="w", pady=(0, 4))
+        self.head_d = launcher_caption(body, "Тема, язык, анимации и оформление", ("Segoe UI", 10), UI_DIM)
+        self.head_d.pack(anchor="w", pady=(0, 14))
+        self.P = {key: LauncherBackdrop(body) for key, *_ in self.CATS}
         self.after_idle(lambda: self.show_cat("look"))
         return self.P
 
     def show_cat(self, key):
         self.cat_key = key
+        self.sc.yview_moveto(0)
         for k, fr in self.P.items():
             fr.pack_forget()
         self.P[key].pack(fill="x")
         for k, icon, title, desc in self.CATS:
             if k == key:
-                self.head_t.config(text=tr(title))
-                self.head_d.config(text=tr(desc))
-        for k, tab in self.cat_rows.items():
-            tab.config(bg=UI_ACTIVE if k == key else UI_PANEL,
-                       fg=UI_ACCENT if k == key else UI_DIM)
-        self.sc.yview_moveto(0)
+                for canvas, value in ((self.head_t, title), (self.head_d, desc)):
+                    item = next(i for i in canvas.find_all() if canvas.type(i) == "text")
+                    canvas.itemconfigure(item, text=tr(value))
+                    bbox=canvas.bbox(item)
+                    canvas.configure(width=bbox[2]+2, height=bbox[3]+2)
+        for k, (button, card) in self.cat_rows.items():
+            color = mix(UI_PANEL, UI_ACCENT, .13) if k == key else UI_PANEL
+            button.configure(bg=color, fg=UI_ACCENT if k == key else UI_DIM)
+            card.fill = color
+            card.border = mix(UI_ACCENT, UI_PANEL, .35) if k == key else UI_BORDER
+            card.inner.configure(bg=color)
+            card._redraw()
 
     def tg(self, parent, r, text, key):
-        Toggle(parent, text, self.v[key]).grid(row=r, column=0, sticky="w", pady=4)
+        row = tk.Frame(parent, bg=UI_PANEL)
+        row.grid(row=r, column=0, columnspan=3, sticky="ew", pady=5)
+        toggle = Toggle(row, "", self.v[key], bg=UI_PANEL)
+        toggle.pack(side="right", padx=(10, 0))
+        label = tk.Label(row, text=tr(text), bg=UI_PANEL, fg=UI_FG, font=("Segoe UI", 10), anchor="w", justify="left", wraplength=250, cursor="hand2")
+        label.pack(side="left", fill="x", expand=True)
+        label.bind("<Button-1>", toggle.flip)
+        def wrap(event):
+            width = max(80, event.width - 58)
+            if int(label.cget("wraplength")) != width:
+                label.configure(wraplength=width)
+        row.bind("<Configure>", wrap)
 
     def refresh_tray(self):
         ok = tray_supported()
@@ -10868,6 +11542,8 @@ class GameCard(tk.Canvas):
         self.draw()
 
     def set(self, selected, sub, ok=True):
+        if (selected, sub, ok) == (self.selected, self.sub, self.ok):
+            return
         self.selected, self.sub, self.ok = selected, sub, ok
         self.draw()
 
@@ -10880,7 +11556,7 @@ class GameCard(tk.Canvas):
             acc = accent_for(self.game, ACCENT_BY_GAME)[0]
             fill = mix(UI_PANEL, UI_FG, 0.03) if (self.selected or self.hot) else UI_PANEL
             edge = acc if self.selected else (mix(UI_BORDER, UI_DIM, 0.3) if self.hot else UI_BORDER)
-            r, x0, y0, x1, y1 = 12, 1, 1, w - 2, H - 2
+            r, x0, y0, x1, y1 = 20, 1, 1, w - 2, H - 2
             pts = [x0 + r, y0, x1 - r, y0, x1, y0, x1, y0 + r, x1, y1 - r, x1, y1, x1 - r, y1, x0 + r, y1,
                    x0, y1, x0, y1 - r, x0, y0 + r, x0, y0]
             if self.selected:
@@ -10894,7 +11570,10 @@ class GameCard(tk.Canvas):
             else:
                 self.create_polygon(pts, smooth=True, fill=fill, outline=edge, width=2 if self.selected else 1)
             self.create_text(16, 24, text=tr(self.name), anchor="w", font=self.f1, fill=UI_FG)
-            self.create_text(16, 46, text=self.sub, anchor="w", font=self.f2, fill=UI_DIM if self.ok else mix(UI_DIM, UI_BG, 0.3))
+            sub = self.sub
+            while len(sub) > 1 and self.f2.measure(sub) > w - 24:
+                sub = sub[:-2].rstrip() + "…" if not sub.endswith("…") else sub[:-2] + "…"
+            self.create_text(16, 46, text=sub, anchor="w", font=self.f2, fill=UI_DIM if self.ok else mix(UI_DIM, UI_BG, 0.3))
             dot = acc if self.selected else (UI_GREEN if self.sub == tr("Запущена") else UI_OFF)
             self.create_oval(w - 22, 20, w - 14, 28, fill=dot, outline="")
         except tk.TclError:
@@ -10904,6 +11583,7 @@ class GameCard(tk.Canvas):
 class ScrollPage(ttk.Frame):
     """3.1: экран на всю ширину с прокруткой, заголовком и подписью — основа для «Сетапы» и «Программы»."""
     TITLE, SUB = "", ""
+    MODERN = False
 
     def __init__(self, parent, app):
         super().__init__(parent, padding=12)
@@ -10911,27 +11591,41 @@ class ScrollPage(ttk.Frame):
         self.app = app
         self.columnconfigure(0, weight=1)
         self.rowconfigure(0, weight=1)
-        sc = LauncherBackdrop(self)
+        sc = HomeViewport(self) if self.MODERN else LauncherBackdrop(self)
         sbar = ttk.Scrollbar(self, orient="vertical", command=sc.yview)
         sc.set_scrollbar(sbar)
         sc.grid(row=0, column=0, sticky="nsew")
         sbar.grid(row=0, column=1, sticky="ns")
-        self.holder = ttk.Frame(sc)
-        win = sc.create_window(0, 0, window=self.holder, anchor="nw")
-        sc.bind("<Configure>", lambda e: sc.itemconfigure(win, width=e.width))
-        self.holder.bind("<Configure>", lambda e: sc.configure(scrollregion=sc.bbox(win)))
+        self.holder = LauncherBackdrop(sc) if self.MODERN else ttk.Frame(sc)
+        if self.MODERN:
+            sc.mount(self.holder, 4)
+        else:
+            win = sc.create_window(0, 0, window=self.holder, anchor="nw")
+            sc.bind("<Configure>", lambda e: sc.itemconfigure(win, width=e.width))
+            self.holder.bind("<Configure>", lambda e: sc.configure(scrollregion=sc.bbox(win)))
         self.sc = sc
         enable_wheel(sc, self)
 
     def rebuild(self):
+        self.sc.yview_moveto(0)
         for w in self.holder.winfo_children():
             w.destroy()
-        ttk.Label(self.holder, text=self.TITLE, style="Title.TLabel").pack(anchor="w")
-        ttk.Label(self.holder, text=self.SUB_text(), style="Dim.TLabel", justify="left", wraplength=900).pack(anchor="w", pady=(2, 12))
+        if self.MODERN:
+            launcher_caption(self.holder, self.TITLE, ("Segoe UI Semibold", 21), UI_FG).pack(anchor="w")
+        else:
+            ttk.Label(self.holder, text=self.TITLE, style="Title.TLabel").pack(anchor="w")
+        if self.MODERN:
+            note = BackdropText(self.holder, self.SUB_text(), ("Segoe UI", 10), UI_DIM, initial_width=760)
+            note.pack(fill="x", pady=(4, 14))
+        else:
+            note = ttk.Label(self.holder, text=self.SUB_text(), style="Dim.TLabel", justify="left", wraplength=760)
+            note.pack(anchor="w", pady=(4, 14))
         try:
             self.fill(self.holder)
         except Exception as e:                           # noqa: BLE001
             log_error(f"{self.TITLE}: {e}")
+        if self.MODERN:
+            style_card_tree(self.holder)
         translate_tree(self.holder)
         self.sc.yview_moveto(0)
 
@@ -12003,6 +12697,7 @@ class SetupsPage(ScrollPage):
     """Отдельный экран «Сетапы»: подбор бесплатных сетапов HYMO / P1Doks под текущую трассу и машину (Le Mans Ultimate).
     Для rFactor 2 вместо него — «Повторы»: редактор повторов (круги выбранных пилотов в новый .Vcr)."""
     TITLE = "Сетапы"
+    MODERN = True
     SUB = "Бесплатные сетапы из открытого репозитория. Зайдите на трассу в игре, потом нажмите кнопку: лаунчер возьмёт трассу и машину у оверлея, найдёт подходящие сетапы и положит выбранные в UserData\\player\\Settings. Уже имеющиеся файлы не перезаписываются."
     TITLE_RF2 = "Повторы rFactor 2"
     SUB_RF2 = "Соберите свой повтор: откройте любой повтор гонки, отметьте круги нужных пилотов — лаунчер запишет новый файл, где эти круги едут одновременно. Исходный повтор не меняется."
@@ -12019,52 +12714,78 @@ class SetupsPage(ScrollPage):
             return
         p = self.app.panels.get("lmu")
         if self.app.selected != "lmu" or setups is None or p is None:
-            sec = section(body, "Сетапы")
+            sec = launcher_card_section(body, "Сетапы")
             sec.pack(fill="x", pady=(0, 10))
-            ttk.Label(sec, text="Сетапы пока есть только для Le Mans Ultimate.", style="Dim.TLabel", wraplength=700).pack(anchor="w", pady=6, padx=6)
-            ttk.Button(sec, text="Открыть Le Mans Ultimate", command=lambda: self.app.pick_game("lmu") or self.app.show_setups()).pack(anchor="w", padx=6, pady=(0, 6))
+            ttk.Label(sec, text="Сетапы пока есть только для Le Mans Ultimate.", style="Dim.TLabel", wraplength=700).pack(anchor="w", pady=6)
+            ttk.Button(sec, text="Открыть Le Mans Ultimate", style="Launch.TButton", command=lambda: self.app.pick_game("lmu") or self.app.show_setups()).pack(anchor="w", pady=(0, 6))
             return
         sess = setups.read_session(LOGS) or {}
-        fresh = sess.get("game") in (None, "lmu") and sess.get("track") and time.time() - float(sess.get("t", 0) or 0) < 6 * 3600
-        cur = section(body, "Сейчас в игре")
-        cur.pack(fill="x", pady=(0, 10))
-        for cap, val in (("Трасса", sess.get("track") if fresh else tr("зайдите на трассу с оверлеем")),
-                         ("Машина", f"{sess.get('model', '')} {sess.get('vehicle', '')}".strip() if fresh else "—"),
-                         ("В наборе лаунчера", str(len(getattr(setups, "PACK_KNOWN", []))))):
-            r = ttk.Frame(cur)
-            r.pack(fill="x", padx=6, pady=3)
-            ttk.Label(r, text=cap, style="Dim.TLabel").pack(side="left")
-            ttk.Label(r, text=val or "—").pack(side="right")
-        sc = section(body, "Подбор и установка")
-        sc.pack(fill="x", pady=(0, 10))
-        ttk.Button(sc, text="Подобрать сетапы для этой трассы и машины", style="Accent.TButton", command=p.download_setups).pack(anchor="w", padx=6, pady=(6, 0))
-        ttk.Button(sc, text="Папка со своими сетапами…", command=p.pick_setups_dir).pack(anchor="w", padx=6, pady=(8, 0))
-        p.setups_dir_lab = ttk.Label(sc, text="", style="Dim.TLabel", justify="left", wraplength=800)
-        p.setups_dir_lab.pack(anchor="w", padx=6, pady=(4, 0))
-        p.setup_info = ttk.Label(sc, text="", style="Dim.TLabel", justify="left", wraplength=800)
-        p.setup_info.pack(anchor="w", padx=6, pady=(6, 6))
+        current = sess.get("game") in (None, "lmu") and bool(sess.get("track"))
+        fresh = current and time.time() - float(sess.get("t", 0) or 0) < 6*3600
+        cover = LauncherBackdrop(body, height=210)
+        cover.pack(fill="x", pady=(0, 14))
+        home = self.app.home_page
+        track = sess.get("track") if current else "Le Mans Ultimate"
+        car = sess.get("model") or sess.get("vehicle") or "" if current else ""
+        art = home.lmu_track_art(str(track)) or home.game_art("lmu")
+        car_art = home.session_car_art("lmu", sess) if current else ""
+        def draw(event):
+            if event.width < 80:
+                return
+            cover.delete("setup_hero")
+            cover._setup_art = home.make_home_cover(event.width, event.height, art, accent_for("lmu", ACCENT_BY_GAME)[0], car_path=car_art)
+            if cover._setup_art:
+                cover.create_image(0, 0, image=cover._setup_art, anchor="nw", tags="setup_hero")
+            cover.create_text(24, 24, text=tr("Сейчас в игре") if fresh else "Последняя сессия" if current else "LMU", fill="#cbd5e1", font=("Segoe UI Semibold", 11), anchor="nw", tags="setup_hero")
+            cover.create_text(24, 56, text=track, fill="#ffffff", font=("Segoe UI Semibold", 24), width=max(160,event.width*.55), anchor="nw", tags="setup_hero")
+            cover.create_text(24, 126, text=car, fill="#f0f3f8", font=("Segoe UI", 12), width=max(160,event.width*.55), anchor="nw", tags="setup_hero")
+            cover.create_text(event.width-26, event.height-34, text=str(len(getattr(setups,"PACK_KNOWN", [])))+" сетапов в наборе", fill="#ffffff", font=("Segoe UI Semibold", 16), anchor="e", tags="setup_hero")
+        cover.bind("<Configure>", draw)
+        grid = LauncherBackdrop(body)
+        grid.pack(fill="x")
+        grid.columnconfigure(0, weight=1, uniform="setups")
+        grid.columnconfigure(1, weight=1, uniform="setups")
+        sc = launcher_card_section(grid, "Подбор и установка")
+        sc.grid(row=0, column=0, sticky="nsew", padx=(0, 7))
+        ttk.Label(sc, text="Зайдите на трассу с оверлеем для подбора по актуальной машине.", style="Dim.TLabel", wraplength=340, justify="left").pack(fill="x", pady=(0, 8))
+        ttk.Button(sc, text="Подобрать сетапы для этой трассы и машины", style="Launch.TButton", command=p.download_setups).pack(fill="x", pady=(0, 4))
+        p.setup_info = ttk.Label(sc, text="", style="Dim.TLabel", justify="left", wraplength=340)
+        p.setup_info.pack(fill="x", pady=(4, 6))
+        local = launcher_card_section(grid, "Свои сетапы")
+        local.grid(row=0, column=1, sticky="nsew", padx=(7, 0))
+        ttk.Button(local, text="Папка со своими сетапами…", command=p.pick_setups_dir).pack(fill="x", pady=(0, 4))
+        p.setups_dir_lab = ttk.Label(local, text="", style="Dim.TLabel", justify="left", wraplength=340)
+        p.setups_dir_lab.pack(fill="x", pady=(4, 6))
         p.show_setups_dir()
 
 
 class AppsPage(ScrollPage):
-    """Отдельный экран «Программы»: что запускать вместе с оверлеем выбранной игры (RaceLab, SimHub, Crew Chief и свои)."""
+    """Settings for companion programs, independently for each simulator."""
     TITLE = "Программы"
-    SUB = "Программы, которые запускаются вместе с оверлеем выбранной игры (например, RaceLab, SimHub, Crew Chief). Для каждой игры свой набор."
+    MODERN = True
+    SUB = "Настройте программы, которые запускаются вместе с оверлеем выбранной игры. Для каждой игры свой набор."
 
     def fill(self, body):
         p = self.app.panels.get(self.app.selected)
         if p is None:
             return
-        ttk.Label(body, text=tr("Игра: ") + GAMES.get(self.app.selected, self.app.selected), style="Dim.TLabel").pack(anchor="w", pady=(0, 8))
+        launcher_caption(body, GAMES.get(self.app.selected, self.app.selected), ("Segoe UI Semibold", 14), UI_FG).pack(anchor="w", pady=(0, 10))
+        grid = LauncherBackdrop(body)
+        grid.pack(fill="x")
+        grid.columnconfigure(0, weight=1, uniform="apps")
+        grid.columnconfigure(1, weight=1, uniform="apps")
+        cards = []
 
         def card(title, side=None):
-            sec = section(body, title)
-            sec.pack(fill="x", pady=(0, 10))
+            sec = launcher_card_section(grid, title)
+            i = len(cards)
+            sec.grid(row=i//2, column=i%2, sticky="nsew", padx=(0, 6) if i%2 == 0 else (6, 0), pady=(0, 12))
             sec._r = 0
+            cards.append(sec)
             return sec
-        p.card = card                                   # те же поля, что и на странице игры, но в обычных (не сворачиваемых) разделах
+        p.card = card
         try:
-            p.build_apps(body, body)
+            p.build_apps(body, body, individual=True)
         finally:
             del p.card
 
@@ -12072,12 +12793,12 @@ class AppsPage(ScrollPage):
 class Sidebar(tk.Frame):
     """Основные разделы лаунчера, версия и индикатор загрузки обновления."""
 
-    def __init__(self, parent, app):
-        super().__init__(parent, bg=UI_PANEL, width=199)
+    def __init__(self, parent, app, header):
+        super().__init__(parent, bg=UI_PANEL, width=194)
         self.pack_propagate(False)
         place_launcher_backdrop(self)
-        brand = Brand(self)
-        brand.pack(anchor="w", padx=14, pady=(22, 20))
+        brand = Brand(header, bg=UI_PANEL)
+        brand.pack(side="left", padx=(14, 24), pady=8)
         actions = (
             ("home", "Главная", app.show_home),
             ("overlay", "Панели оверлея", app.open_overlay),
@@ -12088,15 +12809,20 @@ class Sidebar(tk.Frame):
         )
         self.tabs = {}
         for key, label, action in actions:
-            row = tk.Frame(self, bg=UI_BG)
-            row.pack(fill="x", padx=10, pady=3)
-            stripe = tk.Frame(row, bg=UI_BG, width=3)
-            stripe.pack(side="left", fill="y")
-            button = tk.Button(row, text=tr(label), command=action, anchor="w", bd=0, relief="flat",
-                               bg=UI_BG, fg=UI_DIM, activebackground=UI_ACTIVE, activeforeground=UI_FG,
-                               font=("Segoe UI Semibold", 10), padx=12, pady=9, cursor="hand2")
-            button.pack(side="left", fill="x", expand=True)
-            self.tabs[key] = button, stripe
+            row = HomeRoundBox(header, radius=17, fill=UI_PANEL, border=UI_PANEL, outer=UI_PANEL)
+            row.pack(side="left", padx=3, pady=5)
+            button = tk.Button(row.inner, text=tr(label), command=action, anchor="center", bd=0, relief="flat",
+                               bg=UI_PANEL, fg=UI_DIM, activebackground=UI_ACTIVE, activeforeground=UI_FG,
+                               font=("Segoe UI Semibold", 10), padx=8, pady=5, cursor="hand2")
+            button.pack(fill="both", expand=True)
+            self.tabs[key] = button, row
+        launcher_caption(self, "Симуляторы", ("Segoe UI Semibold", 11), UI_DIM).pack(anchor="w", padx=12, pady=(20, 10))
+        self.games = {}
+        games = [(g, "LMU" if g == "lmu" else name) for g, name in GAMES.items()] + [("ac", "Assetto Corsa")] + ([("ets2", "ETS 2")] if ETS2 is not None else [])
+        for g, name in games:
+            card = GameCard(self, g, name, lambda g=g: app.home_pick(g))
+            card.pack(fill="x", padx=9, pady=4)
+            self.games[g] = card
         footer = tk.Frame(self, bg=UI_BG)
         footer.pack(side="bottom", fill="x", padx=12, pady=14)
         self.ver = StatusChip(footer, bg=UI_BG, max_width=175)
@@ -12136,12 +12862,15 @@ class Sidebar(tk.Frame):
     def mark(self, name):
         """Подсветка текущей вкладки (name — одна из NAMES или None)."""
         self.cur = name
-        for n, (lb, line) in self.tabs.items():
+        for n, (lb, box) in self.tabs.items():
             on = n == name
             try:
-                lb.config(fg=UI_FG if on else UI_DIM, cursor="arrow" if on else "hand2")
-                lb.config(bg=UI_ACTIVE if on else UI_BG)
-                line.config(bg=UI_ACCENT if on else UI_BG)
+                color = mix(UI_PANEL, UI_ACCENT, .15) if on else UI_PANEL
+                lb.config(fg=UI_FG if on else UI_DIM, cursor="arrow" if on else "hand2", bg=color)
+                box.fill = color
+                box.border = mix(UI_ACCENT, UI_PANEL, .35) if on else UI_PANEL
+                box.inner.config(bg=color)
+                box._redraw()
             except tk.TclError:
                 pass
 
@@ -12156,47 +12885,59 @@ class HomePage(tk.Frame):
         self._tick, self._hero_img, self._hero_key = None, None, None
         self._found = None
         self._cui, self._mode = {}, None
-        pad = 22
+        self._home_sessions = []
+        self._home_signature = None
+        self._home_stats = {}
+        self._steam_art = {}
+        self._track_art = {}
+        self._schedule_states = {game: {"provider": provider, "cache": read_json(os.path.join(LOGS, game + "-race-schedule.json")),
+                                        "queue": queue.Queue(), "busy": False, "next": 0, "error": False}
+                                 for game, provider in (("lmu", lmu_schedule), ("iracing", ir_schedule))}
+        self._ir_profile_queue = queue.Queue()
+        self._ir_profile_busy = False
+        self._ir_profile_next = 0
+        self._ir_profile_data = {}
+        self._race_show_all = False
+        self._race_signature = None
+        self._race_labels = []
+        self._race_rows = []
+        self._race_images = {}
+        self._race_grid_width = None
+        pad = 18
         place_launcher_backdrop(self)
-        main = LauncherBackdrop(self)
-        main.pack(fill="both", expand=True, padx=pad, pady=(18, 16))
+        scroll = self.home_scroll = HomeViewport(self)
+        sb = ttk.Scrollbar(self, orient="vertical", command=scroll.yview)
+        sb.pack(side="right", fill="y")
+        scroll.pack(side="left", fill="both", expand=True)
+        scroll.set_scrollbar(sb)
+        main = LauncherBackdrop(scroll)
+        scroll.mount(main, pad)
+        enable_wheel(scroll, self)
         main.columnconfigure(0, weight=1)
-        ttk.Label(main, text=tr("Главная"), style="Title.TLabel").grid(
-            row=0, column=0, sticky="w", pady=(0, 8))
-        # --- ряд игр ---
-        gr = LauncherBackdrop(main)
-        gr.grid(row=1, column=0, sticky="ew")
-        self.cards = {}
-        games = list(GAMES.items()) + [("ac", "Assetto Corsa")] + ([("ets2", "ETS 2")] if ETS2 is not None else [])
-        for i, (g, name) in enumerate(games):
-            gr.columnconfigure(i, weight=1, uniform="gc")
-            cmd = (lambda g=g: self.app.pick_game(g)) if g in GAMES else (lambda g=g: self.app.home_pick(g))
-            c = GameCard(gr, g, name, cmd)
-            c.grid(row=0, column=i, sticky="ew", padx=(0 if i == 0 else 6, 0 if i == len(games) - 1 else 6))
-            self.cards[g] = c
-
+        self.heading = launcher_caption(main, "Главная", ("Segoe UI Semibold", 19), UI_FG)
+        self.heading.grid(row=0, column=0, sticky="w", pady=(0, 7))
+        self.cards = app.topbar.games
+        self._cover_game = app.selected
+        self._hero_session = None
         # --- карточка игры и статус ---
         mid = LauncherBackdrop(main)
         mid.grid(row=2, column=0, sticky="ew", pady=(14, 0))
         mid.columnconfigure(0, weight=1)
-        self.hero = tk.Canvas(mid, height=300, bg=UI_BG, highlightthickness=0, borderwidth=0)
+        self.hero = LauncherBackdrop(mid, height=330)
         self.hero.grid(row=0, column=0, sticky="nsew", padx=(0, 14))
         self.hero._no_tint = True
         self.hero.bind("<Configure>", lambda e: self.draw_hero())
-        hb = tk.Frame(self.hero, bg=UI_PANEL)
-        self.b_launch = ttk.Button(hb, text="▶  Запустить игру", style="Launch.TButton", command=lambda: self.app.launch_game())
-        self.b_launch.pack(side="left")
-        self.b_ov = ttk.Button(hb, text="Только оверлей", style="Ghost.TButton", command=lambda: self.panel_call("run_or_stop"))
-        self.b_ov.pack(side="left", padx=(10, 0))
-        lk = tk.Label(hb, text=tr("Настроить панели →"), bg=UI_PANEL, fg=UI_DIM, font=("Segoe UI Semibold", 10), cursor="hand2")
-        lk.pack(side="left", padx=(18, 0))
-        lk.bind("<Button-1>", lambda e: self.open_panel("general"))
-        lk.bind("<Enter>", lambda e: lk.config(fg=UI_FG))
-        lk.bind("<Leave>", lambda e: lk.config(fg=UI_DIM))
-        self._hb, self._hb_lk = hb, lk
+        self._hero_buttons = {}
+        self._hero_focus = None
+        self.hero.configure(takefocus=True)
+        self.hero.bind("<Tab>", self.focus_hero_action)
+        self.hero.bind("<Return>", self.activate_hero_action)
+        self.hero.bind("<FocusOut>", lambda e: self.clear_hero_focus())
+        self.hero.bind("<Button-3>", lambda e: self.cover_menu(e))
 
-        st = RoundBox(mid, radius=16, fill=UI_PANEL, border=UI_BORDER, outer=UI_BG, autow=False, fillh=True)
-        st.configure(width=315)
+        st = self.rounded_card(mid, radius=18)
+        self.status_box = st
+        st.configure(width=285)
         st.grid(row=0, column=1, sticky="nsew")
         s_ = tk.Frame(st.inner, bg=UI_PANEL)
         s_.pack(fill="both", expand=True, padx=16, pady=10)
@@ -12225,10 +12966,98 @@ class HomePage(tk.Frame):
                      pady=6).pack(side="left", fill="x")
             tk.Frame(s_, bg=UI_BORDER, height=1).pack(fill="x")
 
-        # --- нижние карточки ---
-        row = tk.Frame(main, bg=UI_BG)
-        row.grid(row=3, column=0, sticky="nsew", pady=(14, 0))
-        main.rowconfigure(3, weight=1)
+        # RaceControl — published start times, countdown calculated on the PC.
+        self.race_section = LauncherBackdrop(main)
+        self.race_section.grid(row=3, column=0, sticky="ew", pady=(18, 0))
+        self.race_section.columnconfigure(0, weight=1)
+        self.ir_profile_section = LauncherBackdrop(self.race_section)
+        self.ir_profile_section.grid(row=0, column=0, sticky="ew", pady=(0, 14))
+        self.ir_profile_section.columnconfigure(0, weight=1)
+        self.ir_profile_title = launcher_caption(self.ir_profile_section, "Мой профиль iRacing", ("Segoe UI Semibold", 14), UI_FG)
+        self.ir_profile_title.grid(row=0, column=0, sticky="w", pady=(0, 7))
+        profile_row = LauncherBackdrop(self.ir_profile_section)
+        profile_row.grid(row=1, column=0, sticky="ew")
+        self.ir_profile_values = {}
+        for col, key, title in ((0, "name", "Пилот"), (1, "irating", "iRating"), (2, "licence", "Лицензия"), (3, "sr", "Safety Rating")):
+            profile_row.columnconfigure(col, weight=1, uniform="irprofile")
+            box = self.rounded_card(profile_row, radius=15)
+            box.grid(row=0, column=col, sticky="nsew", padx=(0, 8 if col < 3 else 0))
+            tk.Label(box.inner, text=title, bg=UI_PANEL, fg=UI_DIM, font=("Segoe UI Semibold", 9), anchor="w").pack(fill="x", padx=8, pady=(5, 0))
+            value = tk.Label(box.inner, text="—", bg=UI_PANEL, fg=UI_FG, font=("Segoe UI Semibold", 13 if key == "name" else 22), anchor="w", justify="left", wraplength=155 if key == "name" else 0)
+            value.pack(fill="x", padx=8, pady=(0, 5))
+            self.ir_profile_values[key] = value
+        self.ir_profile_info = tk.Label(self.ir_profile_section, text="Войдите в сессию iRacing, чтобы получить данные профиля.", bg=UI_BG, fg=UI_DIM, font=("Segoe UI", 9), anchor="w")
+        self.ir_profile_info.grid(row=2, column=0, sticky="w", pady=(4, 0))
+        self.ir_profile_section.grid_remove()
+        race_header = LauncherBackdrop(self.race_section)
+        race_header.grid(row=1, column=0, sticky="ew", pady=(0, 7))
+        self.race_heading = launcher_caption(race_header, "Ближайшие гонки · RaceControl", ("Segoe UI Semibold", 14), UI_FG)
+        self.race_heading.pack(side="left")
+        self.race_site = ttk.Button(race_header, text="RaceControl ↗", style="Ghost.TButton", command=self.open_race_site)
+        self.race_site.pack(side="right", padx=(6, 0))
+        self.race_more = ttk.Button(race_header, text="Все гонки", style="Ghost.TButton", command=self.toggle_race_schedule)
+        self.race_more.pack(side="right", padx=(6, 0))
+        ttk.Button(race_header, text="Обновить", style="Ghost.TButton", command=self.request_race_schedule).pack(side="right")
+        self.ir_category = tk.StringVar(value="Sports Car")
+        self.ir_category_box = ttk.Combobox(race_header, textvariable=self.ir_category, values=("Все", *ir_schedule.CATEGORIES.values()), state="readonly", width=12)
+        self.ir_category_box.bind("<<ComboboxSelected>>", lambda e: self.update_race_schedule())
+        self.race_grid = LauncherBackdrop(self.race_section, height=60)
+        self.race_grid.grid(row=2, column=0, sticky="ew")
+        self.race_grid.bind("<Configure>", self.resize_race_grid)
+        self.race_source = tk.Label(self.race_section, text="Загрузка расписания…", bg=UI_BG, fg=UI_DIM,
+                                    anchor="w", cursor="hand2", font=("Segoe UI", 9))
+        self.race_source.grid(row=3, column=0, sticky="w", pady=(5, 0))
+        self.race_source.bind("<Button-1>", lambda e: self.open_race_site(source=True))
+        self.race_section.grid_remove()
+
+        # --- статистика выбранной игры и последние заезды ---
+        self.home_overview = LauncherBackdrop(main)
+        self.home_overview.grid(row=4, column=0, sticky="ew", pady=(20, 0))
+        self.home_overview.columnconfigure(0, weight=1)
+        launcher_caption(self.home_overview, "Твоя статистика", ("Segoe UI Semibold", 13), UI_FG).grid(row=0, column=0, sticky="w")
+        self.metric_row = LauncherBackdrop(self.home_overview)
+        self.metric_row.grid(row=1, column=0, sticky="ew", pady=(8, 15))
+        self.metric_values = []
+        for i, caption in enumerate(("Время на кругах", "Гонки", "Круги", "Дистанция", "Сессии")):
+            self.metric_row.columnconfigure(i, weight=1, uniform="metrics")
+            tile = self.rounded_card(self.metric_row, radius=15)
+            tile.grid(row=0, column=i, sticky="nsew", padx=(0, 9 if i < 4 else 0))
+            icon = ("◷", "⚑", "⟳", "↔", "▤")[i]
+            cap = tk.Frame(tile.inner, bg=UI_PANEL)
+            cap.pack(fill="x", padx=8, pady=(6, 1))
+            tk.Label(cap, text=icon, fg=UI_ACCENT, bg=UI_PANEL, font=("Segoe UI Symbol", 13)).pack(side="left")
+            tk.Label(cap, text=tr(caption), bg=UI_PANEL, fg=UI_DIM, font=("Segoe UI Semibold", 9)).pack(side="left", padx=6)
+            label = tk.Label(tile.inner, text="—", bg=UI_PANEL, fg=UI_FG, font=("Segoe UI Semibold", 22), anchor="w")
+            label.pack(fill="x", padx=8, pady=(0, 5))
+            self.metric_values.append(label)
+        self.game_summary_title = launcher_caption(self.home_overview, "По симуляторам", ("Segoe UI Semibold", 14), UI_FG)
+        self.game_summary_title.grid(row=2, column=0, sticky="w", pady=(0, 5))
+        self.game_summary = LauncherBackdrop(self.home_overview)
+        self.game_summary.grid(row=3, column=0, sticky="ew", pady=(0, 14))
+        for i in range(len(GAMES) + (1 if ETS2 is not None else 0)):
+            self.game_summary.columnconfigure(i, weight=1, uniform="gamesum")
+        launcher_caption(self.home_overview, "Недавние заезды", ("Segoe UI Semibold", 13), UI_FG).grid(row=4, column=0, sticky="w")
+        self.recent_row = LauncherBackdrop(self.home_overview)
+        self.recent_row.grid(row=5, column=0, sticky="ew", pady=(8, 15))
+        for i in range(3):
+            self.recent_row.columnconfigure(i, weight=1, uniform="recent")
+        self.analysis_row = LauncherBackdrop(self.home_overview)
+        self.analysis_row.grid(row=6, column=0, sticky="ew", pady=(0, 8))
+        for i in range(3):
+            self.analysis_row.columnconfigure(i, weight=1, uniform="analysis")
+        self.analysis_bodies = []
+        for i, title in enumerate(("Машины", "Трассы", "Личные рекорды")):
+            box = self.rounded_card(self.analysis_row, radius=16)
+            box.grid(row=0, column=i, sticky="nsew", padx=(0, 9 if i < 2 else 0))
+            tk.Label(box.inner, text=tr(title), font=("Segoe UI Semibold", 12), bg=UI_PANEL, fg=UI_FG,
+                     anchor="w").pack(fill="x", padx=8, pady=(7, 5))
+            content = tk.Frame(box.inner, bg=UI_PANEL)
+            content.pack(fill="both", expand=True, padx=12, pady=(0, 10))
+            self.analysis_bodies.append(content)
+        # --- прежние карточки сессии, сетапов и программ остаются доступны ниже ---
+        row = LauncherBackdrop(main)
+        self.game_details = row
+        row.grid(row=5, column=0, sticky="nsew", pady=(12, 0))
         row.rowconfigure(0, weight=1)
         for i in range(3):
             row.columnconfigure(i, weight=1, uniform="home")
@@ -12237,8 +13066,13 @@ class HomePage(tk.Frame):
         self.c_apps = self.card(row, 2, "Запускать вместе с игрой", "Настроить", lambda: self.open_panel("apps"))
         self.bind("<Map>", lambda e: self.refresh() if e.widget is self else None, add="+")
 
+    def rounded_card(self, parent, radius=17):
+        box = HomeRoundBox(parent, radius=radius + 4, fill=UI_PANEL, border=mix(UI_BORDER, UI_DIM, .12), outer=UI_BG, autow=False, fillh=True)
+        watch_launcher_backdrop(box)
+        return box
+
     def card(self, parent, col, title, link, cmd, badge=False):
-        box = RoundBox(parent, radius=16, fill=UI_PANEL, border=UI_BORDER, outer=UI_BG, autow=False, fillh=True)
+        box = self.rounded_card(parent)
         box.grid(row=0, column=col, sticky="nsew", padx=(0 if col == 0 else 7, 0 if col == 2 else 7))
         f = tk.Frame(box.inner, bg=UI_PANEL)
         f.pack(fill="both", expand=True, padx=14, pady=10)
@@ -12273,7 +13107,15 @@ class HomePage(tk.Frame):
 
     def sel(self):
         """Что показано на «Главной»: игра с оверлеем, а для Assetto Corsa и ETS 2 — свой набор карточек без перехода на другую страницу."""
-        return self.app.home_sub or self.app.selected
+        return self.app.home_game or self._cover_game
+
+    def launch_cover(self):
+        game = self.sel()
+        if game in GAMES:
+            self.app.launch_game(game)
+        else:
+            self.app.home_pick(game)
+            self.app.launch_game()
 
     @staticmethod
     def name_of(g):
@@ -12281,11 +13123,46 @@ class HomePage(tk.Frame):
 
     def apply_mode(self):
         """Заголовки нижних карточек и кнопки под выбранную игру."""
-        g = self.sel()
-        if g == self._mode:
+        g = self.app.home_game
+        mode = g or "all"
+        if mode == self._mode:
             return
-        self._mode = g
+        self._mode = mode
+        item = next((i for i in self.heading.find_all() if self.heading.type(i) == "text"), None)
+        if item is not None:
+            self.heading.itemconfigure(item, text=self.name_of(g) if g else tr("Главная"))
+            box = self.heading.bbox(item)
+            self.heading.configure(width=box[2] + 1, height=box[3] + 1)
+        self.status_box.grid() if g else self.status_box.grid_remove()
+        self.race_section.grid() if g in self._schedule_states else self.race_section.grid_remove()
+        self._race_signature = None
+        self._race_show_all = False
+        self.race_more.config(text="Все гонки")
+        if g == "iracing":
+            self.ir_profile_section.grid()
+            self.ir_category_box.pack(side="right", padx=(0, 8))
+            self.race_site.config(text="Расписание ↗")
+        else:
+            self.ir_profile_section.grid_remove()
+            self.ir_category_box.pack_forget()
+            self.race_site.config(text="RaceControl ↗")
+        heading = next((i for i in self.race_heading.find_all() if self.race_heading.type(i) == "text"), None)
+        if heading is not None:
+            self.race_heading.itemconfigure(heading, text="Ближайшие гонки · iRacing" if g == "iracing" else "Ближайшие гонки · RaceControl")
+            bounds = self.race_heading.bbox(heading)
+            self.race_heading.configure(width=bounds[2]+2, height=bounds[3]+2)
+        self.game_details.grid() if g else self.game_details.grid_remove()
+        self.game_summary.grid_remove() if g else self.game_summary.grid()
+        self.game_summary_title.grid_remove() if g else self.game_summary_title.grid()
+        self.hero.grid_configure(padx=(0, 14) if g else 0)
         self._ets2_key = None
+        self.home_scroll.yview_moveto(0)
+        if g is None or g in GAMES:
+            self.home_overview.grid()
+        else:
+            self.home_overview.grid_remove()
+        if g is None:
+            return
         if g == "ac":
             for i, (code, name, text) in enumerate(AC_TITLES):
                 self.set_card(i, name, "", None)
@@ -12298,15 +13175,6 @@ class HomePage(tk.Frame):
             self.set_card(1, "Сетапы HYMO" if g == "lmu" else ("Силы машин · AOS 94" if g == "rf2" and RF2CARS else "Личные рекорды"), "", None)
             self.set_card(2, "Запускать вместе с игрой", "Настроить", lambda: self.open_panel("apps"))
         self.c_set_badge.pack_forget()
-        try:
-            if g == "ac":
-                self.b_ov.pack_forget()
-                self._hb_lk.pack_forget()
-            else:
-                self.b_ov.pack(side="left", padx=(10, 0))
-                self._hb_lk.pack(side="left", padx=(18, 0))
-        except tk.TclError:
-            pass
 
     def ets2_stats(self):
         return read_json(os.path.join(LOGS, "ets2-stats.json")) or {}
@@ -12481,7 +13349,7 @@ class HomePage(tk.Frame):
 
     # --- действия ---
     def panel(self):
-        g = self.app.selected
+        g = self.sel()
         if g not in self.app.panels:
             self.app.make_panel(g)
             translate_tree(self.app.panels[g])
@@ -12509,7 +13377,10 @@ class HomePage(tk.Frame):
         if self.sel() == "ets2":
             self.app.show_ets2()
             return
-        g = self.app.selected
+        g = self.sel()
+        if g == "ac":
+            self.app.show_ac()
+            return
         self.app.select_game(g)
         try:
             p = self.app.panels[g]
@@ -12523,6 +13394,166 @@ class HomePage(tk.Frame):
             pass
 
     # --- данные ---
+    def update_home_data(self, force=False):
+        game = self.app.home_game
+        all_sessions = load_sessions()
+        sessions = [(path, data) for path, data in all_sessions if data.get("game") in GAMES and (game is None or data.get("game") == game)]
+        saved_game = self.app.cfg.get("last_launched_game")
+        cover_game = game or self.app.detected or (saved_game if saved_game in self.cards else None) or (sessions[0][1].get("game") if sessions else self.app.selected)
+        self._cover_game = cover_game
+        self._hero_session = next((data for _, data in sessions if data.get("game") == cover_game), None)
+        ets = self.ets2_stats() if game is None and ETS2 is not None else {}
+        signature = (game, cover_game, ets.get("km_total"), ets.get("jobs_done"), tuple((path, id(data)) for path, data in sessions))
+        if not force and signature == self._home_signature:
+            return False
+        self._home_signature, self._home_sessions = signature, sessions
+        if game is not None and game not in GAMES:
+            return True
+        cars, tracks, records = {}, {}, {}
+        games = {g: {"seconds": 0, "laps": 0, "races": 0, "sessions": 0} for g in GAMES}
+        races = 0
+        seconds = distance = 0.0
+        laps = 0
+        for path, data in sessions:
+            track = data.get("track") or "—"
+            car = data.get("model") or data.get("car") or "—"
+            valid = [lap for lap in data.get("laps", ()) if isinstance(lap, dict)
+                     and isinstance(lap.get("time"), (float, int)) and math.isfinite(lap["time"]) and lap["time"] > 0]
+            duration = sum(lap["time"] for lap in valid)
+            totals = games[data["game"]]
+            race = int(str(data.get("kind", "")).upper() == "RACE")
+            totals["seconds"] += duration
+            totals["laps"] += len(valid)
+            totals["races"] += race
+            totals["sessions"] += 1
+            races += race
+            laps += len(valid)
+            seconds += duration
+            length = data.get("track_len") or 0
+            if isinstance(length, (int, float)) and math.isfinite(length) and length > 0:
+                distance += length * len(valid) / 1000
+            cars[car] = cars.get(car, 0) + len(valid)
+            tracks[track] = tracks.get(track, 0) + duration
+            clean = [lap["time"] for lap in valid if not lap.get("pit")]
+            if clean:
+                best = min(clean)
+                key = (track, car)
+                if key not in records or best < records[key][0]:
+                    records[key] = (best, path)
+        self._home_stats = {"seconds": seconds, "laps": laps, "distance": distance, "sessions": len(sessions),
+                            "cars": cars, "tracks": tracks, "records": records, "games": games, "races": races}
+        self.fill_home_overview()
+        return True
+
+    @staticmethod
+    def home_duration(seconds):
+        minutes = int(seconds // 60)
+        if LANG != "ru":
+            return f"{minutes // 60}h {minutes % 60:02d}m" if minutes >= 60 else f"{minutes}m"
+        return f"{minutes // 60} ч {minutes % 60:02d} мин" if minutes >= 60 else f"{minutes} мин"
+
+    def fill_home_overview(self):
+        data = self._home_stats
+        for label, value in zip(self.metric_values, (self.home_duration(data["seconds"]), str(data["races"]), str(data["laps"]),
+              f"{data['distance']:,.0f} км".replace(",", " "), str(data["sessions"]))):
+            label.config(text=value)
+        if self.app.home_game is None:
+            self.fill_game_summary(data["games"])
+        for widget in self.recent_row.winfo_children():
+            widget.destroy()
+        if not self._home_sessions:
+            tk.Label(self.recent_row, text=tr("Пока нет записанных сессий"), bg=UI_BG, fg=UI_DIM,
+                     font=("Segoe UI", 10)).grid(row=0, column=0, columnspan=3, sticky="w", pady=8)
+        for i, (path, session) in enumerate(self._home_sessions[:3]):
+            box = self.rounded_card(self.recent_row, radius=15)
+            box.grid(row=0, column=i, sticky="nsew", padx=(0, 9 if i < 2 else 0))
+            box.config(cursor="hand2")
+            card = box.inner
+            card.config(cursor="hand2")
+            card.columnconfigure(0, weight=1)
+            box.bind("<Button-1>", lambda e, p=path: self.app.show_stats(session_path=p))
+            best = summarize(session)["best"]
+            started = str(session.get("started") or "")[:16]
+            lines = (("  ·  ".join(v for v in (self.name_of(session.get("game")), str(session.get("label") or session.get("kind") or "Сессия"), started) if v), UI_DIM, 9),
+                     (str(session.get("track") or "—"), UI_FG, 12),
+                     (str(session.get("model") or session.get("car") or "—"), UI_DIM, 9),
+                     (fmt_time(best), UI_ACCENT, 16))
+            for index, (text, color, size) in enumerate(lines):
+                label = tk.Label(card, text=text, bg=UI_PANEL, fg=color, font=("Segoe UI Semibold", size),
+                                 anchor="w", cursor="hand2")
+                label.grid(row=index, column=0, sticky="ew", padx=8, pady=(5 if index == 0 else 0, 5 if index == 3 else 0))
+                label.bind("<Button-1>", lambda e, p=path: self.app.show_stats(session_path=p))
+            card.bind("<Button-1>", lambda e, p=path: self.app.show_stats(session_path=p))
+        for body in self.analysis_bodies:
+            for widget in body.winfo_children():
+                widget.destroy()
+        for body, values, total, format_value in (
+                (self.analysis_bodies[0], data["cars"], data["laps"], lambda v: f"{v} кр."),
+                (self.analysis_bodies[1], data["tracks"], data["seconds"], self.home_duration)):
+            for name, value in sorted(values.items(), key=lambda entry: entry[1], reverse=True)[:4]:
+                row = tk.Frame(body, bg=UI_PANEL)
+                row.pack(fill="x", pady=(3, 0))
+                tk.Label(row, text=format_value(value), bg=UI_PANEL, fg=UI_FG, font=("Segoe UI", 9)).pack(side="right")
+                tk.Label(row, text=name, bg=UI_PANEL, fg=UI_DIM, font=("Segoe UI", 9),
+                         anchor="w").pack(side="left", fill="x", expand=True)
+                bar = tk.Canvas(body, height=3, bg=UI_FIELD, highlightthickness=0)
+                bar.pack(fill="x", pady=(1, 4))
+                ratio = value / total if total else 0
+                bar.bind("<Configure>", lambda e, b=bar, r=ratio: (b.delete("all"),
+                         b.create_rectangle(0, 0, e.width * r, 3, fill=UI_ACCENT, outline="")))
+        body = self.analysis_bodies[2]
+        for (track, car), (best, path) in list(data["records"].items())[:4]:
+            row = tk.Frame(body, bg=UI_PANEL, cursor="hand2")
+            row.pack(fill="x", pady=3)
+            value = tk.Label(row, text=fmt_time(best), fg=UI_ACCENT, bg=UI_PANEL, font=("Segoe UI Semibold", 10))
+            value.pack(side="right")
+            names = tk.Frame(row, bg=UI_PANEL)
+            names.pack(side="left", fill="x", expand=True)
+            title = tk.Label(names, text=track, fg=UI_FG, bg=UI_PANEL, font=("Segoe UI", 9), anchor="w")
+            title.pack(fill="x")
+            subtitle = tk.Label(names, text=car, fg=UI_DIM, bg=UI_PANEL, font=("Segoe UI", 8), anchor="w")
+            subtitle.pack(fill="x")
+            for widget in (row, value, names, title, subtitle):
+                widget.bind("<Button-1>", lambda e, p=path: self.app.show_stats(session_path=p))
+
+    def fill_game_summary(self, totals):
+        for child in self.game_summary.winfo_children():
+            child.destroy()
+        totals = dict(totals)
+        if ETS2 is not None:
+            totals["ets2"] = self.ets2_stats()
+        for i, (game, values) in enumerate(totals.items()):
+            cv = LauncherBackdrop(self.game_summary, height=150, cursor="hand2")
+            cv.grid(row=0, column=i, sticky="ew", padx=(0, 8 if i < len(totals) - 1 else 0))
+            cv.bind("<Button-1>", lambda e, game=game: self.app.home_pick(game))
+            def draw(event, cv=cv, game=game, values=values):
+                width = event.width
+                if width < 50:
+                    return
+                acc = accent_for(game, ACCENT_BY_GAME)[0]
+                cv.delete("all")
+                paint_launcher_backdrop(cv)
+                recent = next((data for _, data in self._home_sessions if data.get("game") == game), None)
+                art = self.session_art(game, recent) or self.game_art(game)
+                picture = self.make_home_cover(width, 150, art, acc, compact=True, car_path=self.session_car_art(game, recent))
+                cv._picture = picture
+                if picture:
+                    cv.create_image(0, 0, image=picture, anchor="nw")
+                if game == "ets2":
+                    main = f"{float(values.get('km_total') or 0):,.0f} км".replace(",", " ")
+                    detail = f"{int(values.get('jobs_done') or 0)} рейсов"
+                    extra = tr("Доставлено грузов")
+                else:
+                    main = self.home_duration(values["seconds"])
+                    detail = f"{values['races']} гонок  ·  {values['laps']} кругов"
+                    extra = f"{values['sessions']} сессий"
+                title = "LMU" if game == "lmu" else self.name_of(game)
+                cv.create_text(15, 13, text=title, fill="#f7f8fb", anchor="nw", font=("Segoe UI Semibold", 13), tags="game_title")
+                cv.create_text(15, 72, text=main, fill="#ffffff", anchor="nw", font=("Segoe UI Semibold", 19))
+                cv.create_text(15, 109, text=detail, fill="#e2e8f0", anchor="nw", font=("Segoe UI Semibold", 10))
+                cv.create_text(15, 128, text=extra, fill="#b9c4d2", anchor="nw", font=("Segoe UI", 9))
+            cv.bind("<Configure>", draw)
+
     def refresh(self):
         if self._tick is not None:
             try:
@@ -12534,11 +13565,18 @@ class HomePage(tk.Frame):
             if not self.winfo_ismapped():
                 return
             self.apply_mode()
+            self.update_home_data(force=True)
             self.fill_cards()
             self.draw_hero()
             self.fill_status()
-            g = self.sel()
-            if g == "ac":
+            if self.app.home_game in self._schedule_states:
+                self.update_race_schedule()
+            if self.app.home_game == "iracing":
+                self.update_ir_profile()
+            g = self.app.home_game
+            if g is None:
+                pass
+            elif g == "ac":
                 self.fill_ac()
             elif g == "ets2":
                 self.fill_ets2()
@@ -12548,7 +13586,7 @@ class HomePage(tk.Frame):
                 self.fill_apps()
         except tk.TclError:
             return
-        self._tick = self.after(1500, self.tick)
+        self._tick = self.after(1000, self.tick)
 
     def tick(self):
         self._tick = None
@@ -12556,11 +13594,223 @@ class HomePage(tk.Frame):
             if self.winfo_ismapped():
                 self.fill_status()
                 self.fill_cards()
+                if self.update_home_data():
+                    self.draw_hero()
+                    if self.app.home_game in GAMES:
+                        self.fill_session()
+                if self.app.home_game in self._schedule_states:
+                    self.update_race_schedule()
+                if self.app.home_game == "iracing":
+                    self.update_ir_profile()
                 if self.sel() == "ets2":
                     self.fill_ets2()                     # данные рейса обновляет оверлей
-                self._tick = self.after(1500, self.tick)
+                self._tick = self.after(1000, self.tick)
         except tk.TclError:
             pass
+
+    def open_race_site(self, source=False):
+        state = self._schedule_states.get(self.app.home_game)
+        if state:
+            provider = state["provider"]
+            webbrowser.open(provider.SOURCE if source else provider.OFFICIAL)
+
+    def request_race_schedule(self):
+        state = self._schedule_states.get(self.app.home_game)
+        if state is None:
+            return
+        provider = state["provider"]
+        now = time.monotonic()
+        if state["busy"] or now < state["next"] - provider.REFRESH_SECONDS + 30:
+            return
+        state["busy"] = True
+        state["next"] = now + provider.REFRESH_SECONDS
+
+        def work():
+            try:
+                state["queue"].put((provider.fetch_schedule(), None))
+            except (OSError, ValueError, KeyError, TypeError) as error:
+                state["queue"].put((None, str(error)))
+
+        threading.Thread(target=work, daemon=True).start()
+
+    def toggle_race_schedule(self):
+        self._race_show_all = not self._race_show_all
+        self.race_more.config(text="Свернуть" if self._race_show_all else "Все гонки")
+        self._race_signature = None
+        self.update_race_schedule()
+
+    def update_race_schedule(self):
+        game = self.app.home_game
+        state = self._schedule_states.get(game)
+        if state is None:
+            return
+        try:
+            payload, error = state["queue"].get_nowait()
+        except queue.Empty:
+            pass
+        else:
+            state["busy"] = False
+            state["error"] = bool(error)
+            if error:
+                state["next"] = time.monotonic() + 60
+            if payload:
+                state["cache"] = payload
+                try:
+                    write_json(os.path.join(LOGS, game + "-race-schedule.json"), payload)
+                except OSError:
+                    pass
+        if time.monotonic() >= state["next"]:
+            self.request_race_schedule()
+        now = time.time()
+        rows = ir_schedule.upcoming(state["cache"], now, self.ir_category.get()) if game == "iracing" else lmu_schedule.upcoming(state["cache"], now)
+        if not self._race_show_all:
+            rows = rows[:4]
+        signature = (game, tuple((start, event["name"], event["track"], event["duration"]) for start, event in rows))
+        if signature != self._race_signature:
+            self._race_signature = signature
+            self._race_rows = rows
+            self.draw_race_grid()
+        self.update_race_timers(now)
+        source_name = "iRacing Week Planner" if game == "iracing" else "LMU Tools"
+        if rows:
+            updated = time.strftime("%d.%m %H:%M", time.localtime(state["cache"]["updated"]))
+            message = source_name + " · опубликованное расписание · обновлено " + updated + " · местное время"
+            if state["error"]:
+                message += " · повторное соединение…"
+        else:
+            message = "Расписание недоступно · открыть " + source_name + " ↗" if state["error"] else "Загрузка расписания " + source_name + "…"
+        self.race_source.config(text=message)
+
+    def resize_race_grid(self, event):
+        if event.width != self._race_grid_width:
+            self.draw_race_grid()
+
+    def draw_race_grid(self):
+        """One canvas for the schedule. Scrolling moves a single surface rather than hundreds of child windows."""
+        cv = self.race_grid
+        width = cv.winfo_width()
+        if width < 50:
+            return
+        self._race_grid_width = width
+        cv.delete("race_card")
+        self._race_labels = []
+        self._race_images = {}
+        rows = self._race_rows
+        height, gap, columns = 220, 9, 4
+        count = (len(rows) + columns - 1) // columns
+        cv.configure(height=max(60, count * (height + gap) - gap))
+        game = self.app.home_game
+        accent = accent_for(game, ACCENT_BY_GAME)[0]
+        panel_width = max(1, (width - gap * (columns - 1)) // columns)
+        from PIL import Image, ImageDraw, ImageTk
+        # All cards share a single antialiased rounded surface and reuse identical artwork.
+        size = (panel_width * 2, height * 2)
+        img = Image.new("RGBA", size, (0, 0, 0, 0))
+        draw = ImageDraw.Draw(img)
+        draw.rounded_rectangle((1, 1, size[0] - 2, size[1] - 2), radius=36, fill=UI_PANEL,
+                               outline=mix(UI_BORDER, UI_DIM, .12), width=2)
+        self._race_images["surface"] = ImageTk.PhotoImage(img.resize((panel_width, height), Image.LANCZOS), master=cv)
+        title_font = tkfont.Font(family="Segoe UI Semibold", size=11)
+        detail_font = tkfont.Font(family="Segoe UI", size=9)
+
+        def clipped(value, font, max_width, lines=1):
+            value = str(value)
+            if font.measure(value) <= max_width:
+                return value
+            words, result, line = value.split(), [], ""
+            for i, word in enumerate(words):
+                candidate = (line + " " + word).strip()
+                if font.measure(candidate) <= max_width:
+                    line = candidate
+                elif len(result) < lines - 1 and line:
+                    result.append(line)
+                    line = word
+                else:
+                    line = " ".join([line, *words[i:]]).strip()
+                    while len(line) > 1 and font.measure(line.rstrip() + "…") > max_width:
+                        line = line[:-1]
+                    result.append(line.rstrip() + "…")
+                    return "\n".join(result)
+            return "\n".join([*result, line])
+
+        if not rows:
+            cv.create_text(14, 30, text="Ожидаем актуальное расписание", anchor="w", fill=UI_DIM,
+                           font=("Segoe UI Semibold", 11), tags="race_card")
+            return
+        for i, (start, event) in enumerate(rows):
+            x, y = (i % columns) * (panel_width + gap), (i // columns) * (height + gap)
+            cv.create_image(x, y, image=self._race_images["surface"], anchor="nw", tags="race_card")
+            art = (self.lmu_track_art(event["track"]) if game == "lmu" else "") or self.game_art(game)
+            if art:
+                key = (art, panel_width)
+                if key not in self._race_images:
+                    self._race_images[key] = self.make_home_cover(panel_width - 20, 66, art, accent, compact=True)
+                picture = self._race_images[key]
+                if picture is not None:
+                    cv.create_image(x + 10, y + 10, image=picture, anchor="nw", tags="race_card")
+            text_width = panel_width - 26
+            cv.create_text(x + 13, y + 83, text=clipped(event["name"], title_font, text_width, 2), font=title_font,
+                           fill=UI_FG, anchor="nw", tags="race_card")
+            cv.create_text(x + 13, y + 119, text=clipped(event["track"], detail_font, text_width, 2), font=detail_font,
+                           fill=UI_DIM, anchor="nw", tags="race_card")
+            detail = (event.get("license") or event["category"]) + " · " + event["duration"]
+            cv.create_text(x + 13, y + 150, text=clipped(detail, detail_font, text_width), font=detail_font,
+                           fill=UI_DIM, anchor="nw", tags="race_card")
+            timer = cv.create_text(x + 13, y + 168, text="", font=("Segoe UI Semibold", 19), fill=accent,
+                                   anchor="nw", tags="race_card")
+            self._race_labels.append((start, timer))
+            fmt = "%d.%m %H:%M" if time.localtime(start).tm_yday != time.localtime().tm_yday else "%H:%M"
+            cv.create_text(x + 13, y + 199, text="Старт " + time.strftime(fmt, time.localtime(start)), font=detail_font,
+                           fill=UI_DIM, anchor="nw", tags="race_card")
+        self.update_race_timers(time.time())
+
+    def update_race_timers(self, now):
+        for start, item in self._race_labels:
+            seconds = max(0, math.ceil(start - now))
+            hours, rest = divmod(seconds, 3600)
+            minutes, seconds = divmod(rest, 60)
+            text = f"{hours:02d}:{minutes:02d}:{seconds:02d}"
+            self.race_grid.itemconfigure(item, text=text)
+            self.home_scroll.update_mirror_text(self.race_grid, item, text)
+
+    def update_ir_profile(self):
+        try:
+            profile = self._ir_profile_queue.get_nowait()
+        except queue.Empty:
+            pass
+        else:
+            self._ir_profile_busy = False
+            if profile:
+                saved = read_json(os.path.join(LOGS, "iracing-profile.json"))
+                if any(saved.get(key) != value for key, value in profile.items()) or time.time() - saved.get("t", 0) > 60:
+                    try:
+                        write_json(os.path.join(LOGS, "iracing-profile.json"), dict(profile, t=int(time.time())))
+                    except OSError:
+                        pass
+        if not self._ir_profile_busy and time.monotonic() >= self._ir_profile_next:
+            self._ir_profile_busy = True
+            self._ir_profile_next = time.monotonic() + 10
+            def work():
+                try:
+                    result = read_ir_profile()
+                except (OSError, ValueError):
+                    result = None
+                self._ir_profile_queue.put(result)
+            threading.Thread(target=work, daemon=True).start()
+        data = read_json(os.path.join(LOGS, "iracing-profile.json"))
+        if data == self._ir_profile_data:
+            return
+        self._ir_profile_data = data
+        if not data:
+            return
+        licence = str(data.get("licence", ""))
+        match = re.search(r"([A-Za-z]+)\s+([0-9]+(?:\.[0-9]+)?)", licence)
+        rating = data.get("irating", 0)
+        values = {"name": data.get("name") or "—", "irating": str(rating) if rating > 0 else "—",
+                  "licence": match[1] if match else licence or "—", "sr": match[2] if match else "—"}
+        for key, value in values.items():
+            self.ir_profile_values[key].config(text=value)
+        self.ir_profile_info.config(text="Последние данные из игры · " + (data.get("category") or "сессия iRacing") + " · " + time.strftime("%d.%m %H:%M", time.localtime(data.get("t", 0))))
 
     def found(self):
         """Что найдено на диске (считаем один раз): LMU, rF2 и плагин."""
@@ -12601,7 +13851,235 @@ class HomePage(tk.Frame):
                 sub, ok = tr("Скоро"), False
             else:
                 sub, ok = tr("Тестовая версия"), True
-            c.set(g == self.sel(), sub, ok)
+            c.set(g == (self.app.home_game if self.app.view == "home" else self.app.view), sub, ok)
+
+    def cover_key(self):
+        data = self._hero_session or {}
+        return "|".join((self.sel(), str(data.get("track") or ""), str(data.get("model") or data.get("car") or "")))
+
+    def cover_menu(self, event):
+        menu = tk.Menu(self.hero, tearoff=0, bg=UI_PANEL, fg=UI_FG)
+        menu.add_command(label=tr("Выбрать обложку…"), command=self.choose_cover)
+        if self.cover_key() in self.app.cfg.get("home_covers", {}):
+            menu.add_command(label=tr("Обложка игры"), command=self.reset_cover)
+        menu.tk_popup(event.x_root, event.y_root)
+
+    def choose_cover(self):
+        path = filedialog.askopenfilename(parent=self, title=tr("Выбрать обложку"),
+                                          filetypes=[("Изображения", "*.jpg *.jpeg *.png *.webp")])
+        if path:
+            self.app.cfg.setdefault("home_covers", {})[self.cover_key()] = path
+            self.app.save_cfg()
+            self._hero_key = None
+            self.draw_hero()
+
+    def reset_cover(self):
+        self.app.cfg.setdefault("home_covers", {}).pop(self.cover_key(), None)
+        self.app.save_cfg()
+        self._hero_key = None
+        self.draw_hero()
+
+    def home_cover_path(self):
+        custom = self.app.cfg.get("home_covers", {}).get(self.cover_key())
+        if isinstance(custom, str) and os.path.isfile(custom):
+            return custom, True
+        path = self.session_art(self.sel(), self._hero_session)
+        return (path, False) if path else (self.game_art(self.sel()), False)
+
+    def session_art(self, game, session):
+        if not session:
+            return ""
+        track = str(session.get("track") or "").casefold()
+        car = str(session.get("model") or session.get("car") or "").casefold()
+        filename = None
+        if game == "rf2" and "suzuka" in track and ("#27 vladimir zinoviev" in car or "ferrari" in car):
+            filename = "rf2-ferrari-1994-suzuka.png"
+        elif game == "lmu":
+            return self.lmu_track_art(track)
+
+        path = os.path.join(HERE, "artwork", filename) if filename else ""
+        return path if os.path.isfile(path) else ""
+
+    def lmu_track_art(self, track):
+        track = unicodedata.normalize("NFKD", str(track).casefold())
+        track = " ".join(re.findall(r"[a-z0-9]+", "".join(c for c in track if not unicodedata.combining(c))))
+        names = {
+            "road-atlanta": ("road atlanta",), "portimao": ("portimao", "algarve"),
+            "fuji": ("fuji",), "bahrain": ("bahrain", "sakhir"),
+            "barcelona": ("barcelona", "catalunya", "montmelo"), "le-mans": ("le mans", "la sarthe"),
+            "paul-ricard": ("paul ricard", "le castellet"), "cota": ("cota", "circuit of the americas", "austin"),
+            "daytona": ("daytona",), "imola": ("imola", "enzo e dino ferrari"),
+            "interlagos": ("interlagos", "jose carlos pace", "sao paulo"), "lusail": ("lusail", "losail", "qatar"),
+            "monza": ("monza",), "sebring": ("sebring",), "silverstone": ("silverstone",),
+            "spa": ("spa", "francorchamps"), "long-beach": ("long beach",), "laguna-seca": ("laguna seca", "weathertech"),
+            "watkins-glen": ("watkins glen",), "indianapolis": ("indianapolis", "indy road")
+        }
+        slug = next((name for name, aliases in names.items() if any(" " + alias + " " in " " + track + " " for alias in aliases)), "")
+        filename = "lmu-track-" + slug + ".png" if slug else ""
+        path = os.path.join(HERE, "artwork", filename) if filename else ""
+        return path if os.path.isfile(path) else ""
+
+    @staticmethod
+    def lmu_car_art(car):
+        name = unicodedata.normalize("NFKD", str(car or "").casefold())
+        name = "".join(c for c in name if not unicodedata.combining(c))
+        if "499p" in name or "sc63" in name or "sc 63" in name:
+            return ""
+        models = {
+            "ferrari": ("296", "ferrari"),
+            "lamborghini": ("lamborghini", "huracan"),
+            "mercedes": ("mercedes", "amg gt3", "amg gt 3"),
+        }
+        for slug, aliases in models.items():
+            if any(alias in name for alias in aliases):
+                path = os.path.join(HERE, "artwork", f"lmu-car-{slug}.png")
+                return path if os.path.isfile(path) else ""
+        return ""
+
+    def session_car_art(self, game, session):
+        if game != "lmu" or not session or not self.session_art(game, session):
+            return ""
+        return self.lmu_car_art(" ".join(str(session.get(field) or "") for field in ("model", "car", "vehicle")))
+
+    def game_art(self, game):
+        if game not in self._steam_art:
+            app_id = STEAM_IDS.get(game) or {"ac": "244210", "ets2": "227300"}.get(game)
+            path = ""
+            if app_id:
+                for root in steam_libraries():
+                    base = os.path.join(root, "appcache", "librarycache", app_id)
+                    matches = glob.glob(os.path.join(base, "**", "library_hero.jpg"), recursive=True)
+                    if matches:
+                        path = matches[0]
+                        break
+            self._steam_art[game] = path
+        return self._steam_art[game]
+
+    def make_home_cover(self, width, height, path, accent, compact=False, car_path=""):
+        try:
+            from PIL import Image, ImageDraw, ImageOps, ImageTk
+            base = Image.new("RGB", (width, height), mix("#10161e", accent, .10))
+            if path:
+                with Image.open(path) as source:
+                    picture = ImageOps.fit(source.convert("RGB"), (width, height), method=Image.LANCZOS, centering=(.5, .52))
+                    base.paste(picture)
+            if car_path and path and os.path.basename(path).startswith("lmu-track-"):
+                with Image.open(car_path) as source:
+                    car = source.convert("RGBA")
+                    bounds = car.getbbox()
+                    if bounds:
+                        car = car.crop(bounds)
+                    car.thumbnail((max(1, int(width * .53)), max(1, int(height * .55))), Image.LANCZOS)
+                    left = int(width * .59 - car.width / 2)
+                    top = int(height * .87 - car.height)
+                    base.paste(car, (left, top), car)
+            shade = Image.new("RGBA", (160, 64))
+            pixels = shade.load()
+            for y in range(64):
+                fy = y / 63
+                for x in range(160):
+                    fx = x / 159
+                    if compact:
+                        alpha = int(38 + 180 * fy ** 1.8 + 90 * (1 - fx) ** 2)
+                    else:
+                        left = max(0, 1 - fx / .48) ** 1.3
+                        right = max(0, (fx - .64) / .36) ** 1.1
+                        bottom = max(0, (fy - .58) / .42) ** 1.4
+                        alpha = int(20 + 183 * left + 194 * right + 103 * bottom)
+                    pixels[x, y] = (10, 15, 22, min(242, alpha))
+            base = Image.alpha_composite(base.convert("RGBA"), shade.resize((width, height), Image.BILINEAR))
+            # Supersampling даёт чистый полупрозрачный край скруглённого изображения.
+            scale = 2
+            size = (width * scale, height * scale)
+            mask = Image.new("L", size, 0)
+            radius = (15 if compact else 23) * scale
+            bounds = (0, 0, size[0] - 1, size[1] - 1)
+            ImageDraw.Draw(mask).rounded_rectangle(bounds, radius=radius, fill=255)
+            border = Image.new("RGBA", size, (0, 0, 0, 0))
+            ImageDraw.Draw(border).rounded_rectangle(bounds, radius=radius, outline=(175, 191, 212, 82), width=scale)
+            base = Image.alpha_composite(base, border.resize((width, height), Image.LANCZOS))
+            base.putalpha(mask.resize((width, height), Image.LANCZOS))
+            return ImageTk.PhotoImage(base, master=self.hero)
+        except (ImportError, OSError, ValueError, tk.TclError):
+            return None
+
+    def home_track_points(self, track):
+        if not track:
+            return []
+        if track not in self._track_art:
+            points = []
+            for path in glob.glob(os.path.join(HERE, "maps", "*.json")):
+                data = read_json(path)
+                if str(data.get("track", "")).casefold() == track.casefold():
+                    points = [p for p in data.get("points", ()) if isinstance(p, list) and len(p) == 2
+                              and all(isinstance(v, (int, float)) and math.isfinite(v) for v in p)]
+                    break
+            if points:
+                self._track_art[track] = points
+        return self._track_art.get(track, [])
+
+    def paint_home_track(self, cv, points, width, height, x, y, accent):
+        if len(points) < 3:
+            return
+        from PIL import Image, ImageDraw, ImageTk
+        width, height = int(width), int(height)
+        xmin, xmax = min(p[0] for p in points), max(p[0] for p in points)
+        ymin, ymax = min(p[1] for p in points), max(p[1] for p in points)
+        zoom = min((width - 10) / max(1, xmax - xmin), (height - 10) / max(1, ymax - ymin))
+        ox, oy = (width - (xmax - xmin) * zoom) / 2, (height - (ymax - ymin) * zoom) / 2
+        scale = 3
+        step = max(1, len(points) // 500)
+        coords = [((ox + (px - xmin) * zoom) * scale, (oy + (py - ymin) * zoom) * scale) for px, py in points[::step]]
+        coords.append(coords[0])
+        img = Image.new("RGBA", (width * scale, height * scale))
+        draw = ImageDraw.Draw(img)
+        draw.line(coords, fill=(9, 13, 19, 170), width=6 * scale, joint="curve")
+        draw.line(coords, fill=accent, width=3 * scale, joint="curve")
+        self._home_track_img = ImageTk.PhotoImage(img.resize((width, height), Image.LANCZOS), master=cv)
+        cv.create_image(x, y, image=self._home_track_img, anchor="nw")
+
+    def hero_button(self, key, text, x, y, width, command, primary=False):
+        cv = self.hero
+        radius, height = 19, 40
+        x1, y1 = x + width, y + height
+        fill = UI_ACCENT if primary else "#222c38"
+        hover = UI_ACCENT_HI if primary else "#364454"
+        fg = UI_ACCENT_FG if primary else "#f4f6fa"
+        pts = [x+radius,y,x1-radius,y,x1,y,x1,y+radius,x1,y1-radius,x1,y1,x1-radius,y1,
+               x+radius,y1,x,y1,x,y1-radius,x,y+radius,x,y,x+radius,y]
+        tag = "hero_" + key
+        shape = cv.create_polygon(pts, smooth=True, splinesteps=20, fill=fill,
+                                  outline=mix(fill, "#ffffff", .18), tags=tag)
+        cv.create_text(x + width / 2, y + height / 2, text=text, fill=fg,
+                       font=("Segoe UI Semibold", 10), tags=(tag, tag + "_text"))
+        self._hero_buttons[key] = (shape, command, fill, hover)
+        cv.tag_bind(tag, "<Enter>", lambda e: (cv.itemconfigure(shape, fill=hover), cv.config(cursor="hand2")))
+        cv.tag_bind(tag, "<Leave>", lambda e: (cv.itemconfigure(shape, fill=fill), cv.config(cursor="")))
+        cv.tag_bind(tag, "<Button-1>", lambda e: command())
+
+    def focus_hero_action(self, event=None):
+        keys = list(self._hero_buttons)
+        if not keys:
+            return
+        index = keys.index(self._hero_focus) + 1 if self._hero_focus in keys else 0
+        self.clear_hero_focus()
+        if index >= len(keys):
+            return
+        self._hero_focus = keys[index]
+        shape, _, _, hover = self._hero_buttons[self._hero_focus]
+        self.hero.itemconfigure(shape, fill=hover, width=2)
+        return "break"
+
+    def clear_hero_focus(self):
+        if self._hero_focus in self._hero_buttons:
+            shape, _, fill, _ = self._hero_buttons[self._hero_focus]
+            self.hero.itemconfigure(shape, fill=fill, width=1)
+        self._hero_focus = None
+
+    def activate_hero_action(self, event=None):
+        if self._hero_focus in self._hero_buttons:
+            self._hero_buttons[self._hero_focus][1]()
+            return "break"
 
     def draw_hero(self):
         cv = self.hero
@@ -12611,26 +14089,68 @@ class HomePage(tk.Frame):
                 return
             g = self.sel()
             acc = accent_for(g, ACCENT_BY_GAME)[0]
-            key = (w, h, acc, UI_PANEL, UI_THEME_NAME)
+            path, custom = self.home_cover_path()
+            car_art = "" if custom else self.session_car_art(g, self._hero_session)
+            key = (w, h, acc, path, car_art, self.cover_key())
             if key != self._hero_key:
                 self._hero_key = key
-                self._hero_img = hero_image(cv, w, h, acc, UI_PANEL, UI_BORDER, UI_BG)
+                self._hero_img = self.make_home_cover(w, h, path, acc, car_path=car_art)
             cv.delete("all")
+            paint_launcher_backdrop(cv)
+            self._hero_buttons.clear()
+            self._hero_focus = None
             if self._hero_img is not None:
                 cv.create_image(0, 0, image=self._hero_img, anchor="nw")
+            x = 28
+            last = self._hero_session
+            title = str(last.get("track") or self.name_of(g)) if last else self.name_of(g)
+            cv.create_text(x, 30, text=self.name_of(g).upper(), anchor="w", fill="#d3dbe5", font=("Segoe UI Semibold", 11))
+            cv.create_line(x, 53, x + 26, 53, fill=acc, width=3, capstyle="round")
+            title_id = cv.create_text(x, 69, text=title, anchor="nw", fill="#ffffff",
+                                      font=("Segoe UI Semibold", 30 if w >= 800 else 24), width=max(160, int(w * .55)))
+            after = cv.bbox(title_id)[3] + 8
+            if last:
+                car = str(last.get("model") or last.get("car") or "—")
+                if self.session_art(g, last).endswith("rf2-ferrari-1994-suzuka.png") and not last.get("model"):
+                    car = "Ferrari F1 1994 · " + car
+                ci = cv.create_text(x, after, text=car, anchor="nw", fill="#e1e8f2",
+                               font=("Segoe UI Semibold", 14), width=max(160, int(w * .50)))
+                stamp = str(last.get("started") or "")[:16]
+                session = str(last.get("label") or last.get("kind") or "")
+                cv.create_text(x, min(cv.bbox(ci)[3] + 12, h - 132), text="  ·  ".join(v for v in (session, stamp) if v),
+                               anchor="nw", fill="#c1ccda", font=("Segoe UI", 10))
+                summary = summarize(last)
+                # Одна композиция с обложкой: схема и время находятся на мягкой тёмной части фотографии.
+                panel_w = min(224, max(165, int(w * .29)))
+                center = w - panel_w / 2 - 20
+                cv.create_text(center, 46, text=tr("Последняя сессия"), fill="#e2e9f4", font=("Segoe UI Semibold", 11))
+                cv.create_line(center - 27, 62, center + 27, 62, fill=acc, width=2, capstyle="round")
+                points = self.home_track_points(str(last.get("track") or ""))
+                if points:
+                    self.paint_home_track(cv, points, panel_w - 28, 91, center - (panel_w - 28) / 2, 80, "#f4f7fc")
+                else:
+                    brand = next((name for name in ("ferrari", "porsche", "bmw", "mclaren", "astonmartin", "chevrolet", "lamborghini", "ford", "lexus", "mercedes", "toyota", "peugeot", "cadillac", "alpine", "genesis", "oreca") if name in car.casefold().replace(" ", "")), None)
+                    logo = pv_logo(brand, 44) if brand else None
+                    if logo is not None:
+                        cv.create_image(center, 119, image=logo)
+                cv.create_text(center, 202, text=fmt_time(summary["best"]), fill="#ffffff", font=("Segoe UI Semibold", 29 if w >= 800 else 24))
+                cv.create_text(center, 232, text=tr("Лучший круг"), fill="#d0dbe8", font=("Segoe UI", 11))
+                cv.create_text(center, 255, text=f"{summary['laps']} {tr('кругов')}", fill="#9eafc2", font=("Segoe UI", 9))
             else:
-                r, x1, y1 = 18, w - 1, h - 1
-                pts = [r, 0, x1 - r, 0, x1, 0, x1, r, x1, y1 - r, x1, y1, x1 - r, y1, r, y1, 0, y1, 0, y1 - r, 0, r, 0, 0]
-                cv.create_polygon(pts, smooth=True, fill=UI_PANEL, outline=UI_BORDER)
-            x = 36
-            cv.create_text(x, 88, text=self.name_of(g), anchor="w", fill=UI_FG, font=("Segoe UI Semibold", 30))
-            cv.create_text(x, 134, text=self.hero_info(), anchor="nw", fill=UI_DIM, font=("Segoe UI", 11), width=max(200, int(w * 0.48)))
-            bg = mix(UI_PANEL, acc, 0.05)                    # кнопки стоят на почти чистом фоне карточки
-            self._hb.config(bg=bg)
-            self._hb_lk.config(bg=bg)
-            cv.create_window(x, h - 40, window=self._hb, anchor="w")
+                cv.create_text(x, after + 4, text=self.hero_info() or tr("Нет записанных сессий"), anchor="nw", fill="#d2dbe7", font=("Segoe UI", 11), width=max(180, int(w * .55)))
+            if w > 400:
+                cover = cv.create_text(w - 18, h - 19, text=tr("Своя обложка") if custom else ("Иллюстрация заезда  ✎" if self.session_art(g, last) else tr("Обложка игры") + "  ✎"), anchor="e", fill="#dce4ef", font=("Segoe UI", 9), tags="cover")
+                cv.tag_bind(cover, "<Button-1>", lambda e: self.choose_cover())
+                cv.tag_bind(cover, "<Enter>", lambda e: cv.config(cursor="hand2"))
+                cv.tag_bind(cover, "<Leave>", lambda e: cv.config(cursor=""))
+            name = "LMU" if g == "lmu" else self.name_of(g)
             run = (self.app.ets2_page.running() if g == "ets2" else self.app.runner.running() and self.app.runner.game == g) if g != "ac" else False
-            self.b_ov.config(text=tr("Остановить оверлей") if run else tr("Только оверлей"))
+            action_y = h - 62
+            launch_width = max(172, tkfont.Font(family="Segoe UI Semibold", size=10).measure(tr("Запустить") + " " + name) + 36)
+            self.hero_button("launch", "▶  " + tr("Запустить") + " " + name, x, action_y, launch_width, self.launch_cover, True)
+            if g != "ac":
+                self.hero_button("overlay", tr("Остановить оверлей") if run else tr("Только оверлей"), x + launch_width + 10, action_y, 167, lambda: self.panel_call("run_or_stop"))
+                self.hero_button("settings", tr("Настроить панели") + "  →", x, action_y - 49, 172, lambda: self.open_panel("general"))
         except tk.TclError:
             pass
 
@@ -12696,8 +14216,8 @@ class HomePage(tk.Frame):
             val.config(text=txt)
         try:
             g = self.sel()
-            run_here = a.ets2_page.running() if g == "ets2" else (run and r.game == a.selected)
-            self.b_ov.config(text=tr("Остановить оверлей") if run_here else tr("Только оверлей"))
+            run_here = a.ets2_page.running() if g == "ets2" else (run and r.game == g)
+            self.hero.itemconfigure("hero_overlay_text", text=tr("Остановить оверлей") if run_here else tr("Только оверлей"))
         except tk.TclError:
             pass
 
@@ -12969,6 +14489,7 @@ class App:
         self.selected = self.cfg.get("last_game") if self.cfg.get("last_game") in GAMES else next(iter(GAMES))
         self.view = self.selected                          # игра или "settings"
         self.view = "home"                                 # лаунчер всегда открывается на «Главной»; выбранная игра — последняя
+        self.home_game = None
         self.home_sub = None                               # "ac" / "ets2": что показано на «Главной» вместо игры с оверлеем
         self.panels, self.tray = {}, None
         self.tray_q = queue.Queue()
@@ -13102,7 +14623,9 @@ class App:
             w.destroy()
         setup_style(self.root)
         self.panels = {}
-        self.topbar = Sidebar(self.root, self)
+        header = tk.Frame(self.root, bg=UI_PANEL, height=52)
+        header.pack(side="top", fill="x")
+        self.topbar = Sidebar(self.root, self, header)
         self.topbar.pack(side="left", fill="y")
         self.set_version_chip()
         content = LauncherBackdrop(self.root)
@@ -13110,11 +14633,12 @@ class App:
         tiles = LauncherBackdrop(content)
         tiles.pack(fill="x")
         self.tiles = {}
-        seg = RoundBox(tiles, radius=12, fill=UI_PANEL, border=UI_BORDER, outer=UI_BG, m=0)
+        seg = HomeRoundBox(tiles, radius=17, fill=UI_PANEL, border=UI_BORDER, outer=UI_BG, m=0)
+        watch_launcher_backdrop(seg)
         seg.pack(side="left", padx=16, pady=(12, 0))
         segi = seg.inner
         for game, name in GAMES.items():
-            t = GameTile(segi, name, lambda g=game: self.pick_game(g), game=game)
+            t = GameTile(segi, "LMU" if game == "lmu" else name, lambda g=game: self.pick_game(g), game=game)
             t.pack(side="left", padx=(0, 2))
             self.tiles[game] = t
         t = GameTile(segi, "Assetto Corsa", self.show_ac, game="ac")
@@ -13140,10 +14664,12 @@ class App:
             self.root.after(400, self.pulse_tick)
 
         ttk.Button(head, text="Процессы игр…", command=self.edit_procs).pack(side="right", padx=(0, 14), pady=(8, 2))
-        Toggle(head, "Закрывать оверлей вместе с игрой", self.close_var, command=self.save_cfg).pack(
-            side="right", padx=(0, 22), pady=(8, 2))
-        Toggle(head, "Сам определять игру и запускать оверлей с её профилем", self.auto_var, command=self.save_cfg).pack(
-            side="right", padx=(0, 22), pady=(8, 2))
+        close_toggle = Toggle(head, "Закрывать с игрой", self.close_var, command=self.save_cfg)
+        close_toggle.pack(side="right", padx=(0, 14), pady=(8, 2))
+        Tip(close_toggle.lbl, "Закрывать оверлей вместе с игрой")
+        auto_toggle = Toggle(head, "Автозапуск оверлея", self.auto_var, command=self.save_cfg)
+        auto_toggle.pack(side="right", padx=(0, 14), pady=(8, 2))
+        Tip(auto_toggle.lbl, "Сам определять игру и запускать оверлей с её профилем")
 
         body = LauncherBackdrop(content)
         body.pack(fill="both", expand=True, padx=14, pady=(2, 10))
@@ -13166,7 +14692,7 @@ class App:
         self.setups_page = SetupsPage(self.holder, self)
         self.apps_page = AppsPage(self.holder, self)
         if self.view == "home":
-            self.show_home()
+            self.show_home(self.home_game)
         elif self.view == "ets2":
             self.show_ets2()
         elif self.view == "ac":
@@ -13217,13 +14743,15 @@ class App:
                 pass
 
     def home_pick(self, game):
-        """Assetto Corsa и ETS 2 на «Главной»: остаёмся на ней, меняются только карточки."""
-        self.home_sub = game
-        if self.view != "home":
-            self.show_home()
-        self._tiles_key = None
-        self.update_tiles()
-        self.home_page.refresh()
+        self.home_game = game
+        if game in GAMES:
+            self.selected = game
+            self.home_sub = None
+            self.cfg["last_game"] = game
+            self.save_cfg()
+        else:
+            self.home_sub = game
+        self.show_home(game)
 
     def open_overlay(self):
         """Вкладка «Оверлей»: страницы того, что выбрано на «Главной»."""
@@ -13236,7 +14764,10 @@ class App:
 
     def pick_game(self, game):
         """Клик по игре в шапке: на «Главной» остаёмся на ней, иначе открываем страницы игры."""
-        if self.view in ("home", "setups", "apps"):
+        if self.view == "home":
+            self.home_pick(game)
+            return
+        if self.view in ("setups", "apps"):
             self.selected = game
             self.home_sub = None
             if self.cfg.get("last_game") != game:
@@ -13251,9 +14782,7 @@ class App:
                 self.panels[game].pack_forget()
             self._tiles_key = None
             self.update_tiles()
-            if self.view == "home":
-                self.home_page.refresh()
-            elif self.view == "setups":
+            if self.view == "setups":
                 self.setups_page.rebuild()
             else:
                 self.apps_page.rebuild()
@@ -13286,7 +14815,8 @@ class App:
                 p.pack(fill="both", expand=True)
                 if fresh:
                     p.update_idletasks()
-                    slide_in(p.scroll, p._swin, still=p.page == "general")
+                    if not getattr(p, "modern", False):
+                        slide_in(p.scroll, p._swin, still=p.page == "general")
             else:
                 p.pack_forget()
         self.update_tiles()
@@ -13326,8 +14856,9 @@ class App:
             slide_in(self.ets2_page.scroll, self.ets2_page._swin, self.ets2_page.title)
         self.update_tiles()
 
-    def show_home(self):
-        """2.15: экран «Главная» для выбранной игры."""
+    def show_home(self, game=None):
+        self.home_game = game
+        self.home_sub = game if game in ("ets2", "ac") else None
         self.view = "home"
         self.remember_view("home")
         for p in self.panels.values():
@@ -13442,7 +14973,7 @@ class App:
         tb.relabel("setups", "Повторы" if self.selected == "rf2" and VCR is not None else "Сетапы")
         v = self.view
         if v == "home":
-            name = "home"
+            name = "home" if self.home_game is None else None
         elif v == "stats":
             name = "stats"
         elif v == "setups":
@@ -13458,10 +14989,12 @@ class App:
         tb.mark(name)
 
     def update_tiles(self):
-        key = (self.view, self.home_sub, self.detected, self.selected, tuple(self.panels), id(self.tiles), tuple(id(p) for p in self.panels.values()))
+        key = (self.view, self.home_sub, self.home_game, self.detected, self.selected, tuple(self.panels), id(self.tiles), tuple(id(p) for p in self.panels.values()))
         if getattr(self, "_tiles_key", None) == key:
             return
         self._tiles_key = key
+        if hasattr(self, "home_page"):
+            self.home_page.fill_cards()
         for g, t in self.tiles.items():
             t.set_state(g == self.view or (self.view in ("home", "setups", "apps") and g == (self.home_sub or self.selected)), g == self.detected)
         for g, p in self.panels.items():                    # левый список — от выбранной игры, подсветка — по текущей странице
@@ -13575,6 +15108,8 @@ class App:
         if game is None and sub == "ets2":
             try:
                 os.startfile("steam://rungameid/227300")
+                self.cfg["last_launched_game"] = "ets2"
+                self.save_cfg()
                 self.say("Запускаю Euro Truck Simulator 2…")
             except Exception as e:
                 mb_error("Не удалось запустить игру", str(e))
@@ -13587,6 +15122,8 @@ class App:
         if err:
             mb_error("Не удалось запустить игру", err)
         else:
+            self.cfg["last_launched_game"] = game
+            self.save_cfg()
             r = self.runner
             if self.cfg.get("launch_with_game", True) and not (r.running() and r.game == game):
                 if os.path.isfile(OVERLAY):
@@ -13705,8 +15242,11 @@ class App:
                         self.say(f"Не удалось запустить оверлей {GAMES[game]}: {e}")
             elif not game and previous and self.close_var.get() and r.running() and r.auto:
                 r.stop()
-        if game and changed and self.view not in ("settings", "stats", "ac", "ets2"):
-            self.select_game(game)
+        if game and changed:
+            self.cfg["last_launched_game"] = game
+            self.save_cfg()
+            if self.view not in ("home", "settings", "stats", "ac", "ets2"):
+                self.select_game(game)
         self.refresh_status()
 
     def watch(self):

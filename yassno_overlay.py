@@ -38,7 +38,7 @@ Standings Overlay (v5) — таблица результатов поверх Le
     Ctrl+Shift+Y  — вид шин (подробная / компактная / износ)
 Нужен режим игры «Окно без рамки» (Borderless) или «В окне».
 """
-APP_VERSION = "3.11.71"
+APP_VERSION = "4.0.0"
 import argparse
 import bisect
 import collections
@@ -7046,9 +7046,12 @@ class Overlay:
             return True
         if on == "delta" and getattr(self, "delta_wait", False):
             return True
+        garage_key = "hide_garage" if on == "standings" else "hg_" + on
+        if self.locked and getattr(self, "teammate_driving", False):
+            return bool(self.cfg.get("ht_" + on, self.cfg.get(garage_key, True)))
         if not getattr(self, "garage", False):
             return False
-        return bool(self.cfg.get("hide_garage" if on == "standings" else "hg_" + on, True))
+        return bool(self.cfg.get(garage_key, True))
 
     def apply_op(self, top, canvas, hidden, op, on_change=None):
         """В закреплённых окнах фон может иметь отдельную непрозрачность."""
@@ -7358,6 +7361,15 @@ class Overlay:
     def write_session(self, frame):
         """Текущая трасса и машина — для кнопки «Скачать сетапы» в лаунчере (logs\\session.json). Пишем только при смене."""
         try:
+            profile = frame.get("ir_profile") if frame.get("game") == "iracing" and frame.get("track") != "DEMO TRACK" else None
+            if profile and profile != getattr(self, "_ir_profile_saved", None):
+                d = os.path.join(os.path.dirname(os.path.abspath(__file__)), "logs")
+                os.makedirs(d, exist_ok=True)
+                path = os.path.join(d, "iracing-profile.json")
+                with open(path + ".overlay.tmp", "w", encoding="utf-8") as f:
+                    json.dump(dict(profile, t=int(time.time())), f, ensure_ascii=False)
+                os.replace(path + ".overlay.tmp", path)
+                self._ir_profile_saved = profile
             me = next((c for c in frame["cars"] if c["player"]), None)
             if not me or not frame.get("track"):
                 return
@@ -7658,13 +7670,16 @@ class Overlay:
             self._frame_seen = now
         # нет данных игры (игра не запущена) — в обычном режиме оверлеи прячутся; в режиме перемещения видны всегда
         self.nogame = bool(self.locked and frame is None and now - self._frame_seen > 2.0)
+        self.teammate_driving = bool(self.locked and frame and frame.get("game") == "iracing" and frame.get("teammate_driving"))
         if frame and self.locked:
             me = next((c for c in frame["cars"] if c["player"]), None)
             hide = bool(me and me["garage"] and me["speed"] < 1.0
                         and (frame["kind"] != "RACE" or me["laps"] == 0))
             lmu_menu = frame.get("game") == "lmu" and self.cfg.get("lmu_menu_hide", True)
-            if frame.get("in_realtime") is False and frame.get("game") != "lmu":      # rFactor 2: игрок в мониторе (экран гаража)
+            if frame.get("in_realtime") is False and frame.get("game") != "lmu":      # игрок в мониторе (экран гаража)
                 hide = True
+            if self.teammate_driving:
+                hide = False                                          # команда едет, индивидуальные переключатели в hid()
             if lmu_menu and (not frame["cars"] or not me):      # LMU в меню: машин нет или игрока в списке нет
                 hide = True
             if lmu_menu and frame.get("game") == "lmu" and me and sys.platform == "win32":      # онлайн: время не стоит — следим за клавишей Esc
