@@ -523,6 +523,7 @@ def parse_ir_session(text):
         drivers[idx] = {"name": _yget(rest, "UserName"), "driver_id": _yget(rest, "UserID"), "number": _yget(rest, "CarNumber"),
                         "cls": _yget(rest, "CarClassShortName"), "clsid": _yget(rest, "CarClassID"),
                         "car": _yget(rest, "CarScreenName"), "short": _yget(rest, "CarScreenNameShort"),
+                        "car_path": _yget(rest, "CarPath"),
                         "irating": int(_yfloat(rest, "IRating", 0.0)), "lic": _yget(rest, "LicString"),
                         "lic_col": _yget(rest, "LicColor"),
                         "spec": _yget(rest, "IsSpectator") == "1", "pace": _yget(rest, "CarIsPaceCar") == "1"}
@@ -542,6 +543,7 @@ def parse_ir_session(text):
     tid = _yget(wk, "TrackID")
     return {"track": _yget(wk, "TrackDisplayName") or _yget(wk, "TrackName"),
             "track_id": int(tid) if tid.isdigit() else 0, "track_slug": _yget(wk, "TrackName"),
+            "track_config": _yget(wk, "TrackConfigName"),
             "category": _yget(wk, "Category"),
             "track_len": tl * (1609.344 if "mi" in _yget(wk, "TrackLength").split()[-1:] else 1000.0),
             "air": _yfloat(wk, "TrackAirTemp"), "track_temp": _yfloat(wk, "TrackSurfaceTemp"),
@@ -567,7 +569,7 @@ def ir_profile(info):
             "licence": licence, "category": info.get("category", "")}
 
 
-def read_ir_profile():
+def read_ir_session_info():
     """Read only the local iRacing SDK session metadata; no login or web request."""
     mapping = SharedMemoryMap(IR_MAP_NAME, IR_MAP_SIZE)
     try:
@@ -579,11 +581,28 @@ def read_ir_profile():
         if not status & 1 or length <= 0 or offset <= 0 or offset + length > len(raw):
             return None
         text = raw[offset:offset+length].split(b"\0")[0].decode("cp1252", "replace")
-        return ir_profile(parse_ir_session(text))
+        return parse_ir_session(text)
     except (NotRunning, LayoutMismatch, OSError, ValueError, struct.error):
         return None
     finally:
         mapping.close()
+
+
+def read_ir_profile():
+    info = read_ir_session_info()
+    return ir_profile(info) if info else None
+
+
+def read_ir_setup_session():
+    info = read_ir_session_info()
+    if not info or not info.get("track"):
+        return None
+    driver = info.get("drivers", {}).get(info.get("me"), {})
+    if not driver or driver.get("spec") or driver.get("pace") or not driver.get("car_path"):
+        return None
+    return {"game": "iracing", "track": info["track"], "track_slug": info.get("track_slug", ""),
+            "track_config": info.get("track_config", ""), "model": driver.get("car") or driver.get("short", ""),
+            "car_path": driver["car_path"], "t": time.time()}
 
 
 def ir_teammate_driving(info, player_index, on_track, car_in_world):
@@ -812,7 +831,7 @@ class IracingReader:
             else:
                 fin = self._fin.get(idx, 5 if c["gone"] else 0)                           # выбыл (пропал из мира)
             car = {"key": idx, "driver": d["name"].upper(), "driver_id": d.get("driver_id", ""),
-                   "vehicle": f"{d['car']} #{d['number']}", "model": d["short"] or d["car"],
+                   "vehicle": f"{d['car']} #{d['number']}", "model": d["short"] or d["car"], "car_path": d.get("car_path", ""),
                    "number": d["number"], "cls": (d["cls"] or "CLASS").upper()[:18], "laps": c["laps"], "finish": fin,
                    "irating": d.get("irating", 0), "lic": d.get("lic", ""), "lic_col": d.get("lic_col", ""),
                    "best": b, "last": ls, "last_s1": cs["s1"], "last_s2": cs["s2"], "tyre_wear": None, "wheels": None,
@@ -866,7 +885,7 @@ class IracingReader:
                 "rain": float(f("Precipitation")) if "Precipitation" in V else 0.0, "track_len": L,
                 "options_location": 3, "game": "iracing", "in_realtime": on_track,
                 "teammate_driving": teammate_driving, "ir_profile": info.get("local_profile"),
-                "track_id": info.get("track_id", 0), "track_slug": info.get("track_slug", ""),
+                "track_id": info.get("track_id", 0), "track_slug": info.get("track_slug", ""), "track_config": info.get("track_config", ""),
                 "side_state": int(f("CarLeftRight")) if "CarLeftRight" in V and player else 0,
                 "session_start": self._sess, "scoring_event": int(self._last_tick or 0),
                 "player_elapsed": et if player else None, "cars": out}

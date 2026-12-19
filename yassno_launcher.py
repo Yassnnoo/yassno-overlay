@@ -31,7 +31,7 @@ import webbrowser
 import unicodedata
 import yassno_lmu_schedule as lmu_schedule
 import yassno_ir_schedule as ir_schedule
-from yassno_readers import read_ir_profile
+from yassno_readers import read_ir_profile, read_ir_setup_session
 import tkinter as tk
 import tkinter.font as tkfont
 from yassno_driver_tags import PRESETS as DRIVER_TAG_PRESETS, driver_identity, tag_kind
@@ -91,7 +91,7 @@ def _preload_pil():
 
 threading.Thread(target=_preload_pil, daemon=True).start()
 
-APP_VERSION = "4.0.3"
+APP_VERSION = "4.0.4"
 HERE = os.path.dirname(os.path.abspath(__file__))
 OVERLAY = os.path.join(HERE, "yassno_overlay.py")
 PROFILES = os.path.join(HERE, "profiles")
@@ -239,7 +239,7 @@ MODES = {"stand_mode": [("table", "Таблица"), ("compact", "Компакт
          "tyres_view": [("table", "Подробная"), ("compact", "Компактная: шины рисунком"),
                        ("wear", "Износ: остаток и за круг"), ("zones", "Три зоны: температура и остаток")]}
 MAP_RADII = [200, 300, 500, 800, 1200]
-UPDATE_FILES = ("yassno_setup_sources.py", "yassno_setups.py", "yassno_move.py", "yassno_overlay.py", "yassno_launcher.py", "yassno_svgmap.py", "yassno_readers.py", "yassno_driver_tags.py", "yassno_tyre_panel.py", "yassno_native_map.py", "yassno-map-rust.exe", "yassno_ets2.py", "yassno_ets2_save.py", "yassno_ets2_stats.py", "yassno_route.py", "ets2_roads.txt", "ets2_cities.txt", "README.txt")
+UPDATE_FILES = ("yassno_ir_setups.py", "iracing_setup_catalog.txt", "yassno_setup_sources.py", "yassno_setups.py", "yassno_move.py", "yassno_overlay.py", "yassno_launcher.py", "yassno_svgmap.py", "yassno_readers.py", "yassno_driver_tags.py", "yassno_tyre_panel.py", "yassno_native_map.py", "yassno-map-rust.exe", "yassno_ets2.py", "yassno_ets2_save.py", "yassno_ets2_stats.py", "yassno_route.py", "ets2_roads.txt", "ets2_cities.txt", "README.txt")
 BACKUP_DIR = os.path.join(HERE, "backup")
 UPDATE_REPO, UPDATE_BRANCH = "Yassnnoo/yassno-overlay", "main"        # откуда лаунчер сам берёт обновления
 UPDATE_EXT = (".py", ".txt", ".png", ".cmd")
@@ -4388,8 +4388,85 @@ class ProfilePanel(ttk.Frame):
         threading.Thread(target=work, daemon=True).start()
         self.app.root.after(300, poll)
 
-    def pick_setups_dialog(self, items, root_dir, track, car, say, errors=()):
+    def iracing_setup_root(self, prompt=True):
+        import yassno_ir_setups as ir
+        root = self.app.cfg.get("iracing_settings") or ir.find_setup_root()
+        if root and os.path.isdir(root):
+            return root
+        if prompt:
+            root = filedialog.askdirectory(parent=self.app.root, title="Папка Documents/iRacing/setups")
+            if root:
+                self.app.cfg["iracing_settings"] = root
+                self.app.save_cfg()
+                return root
+        return ""
+
+    def pick_iracing_setup_root(self):
+        root = filedialog.askdirectory(parent=self.app.root, title="Папка Documents/iRacing/setups")
+        if root:
+            self.app.cfg["iracing_settings"] = root
+            self.app.save_cfg()
+            self.ir_setups_dir_lab.config(text=root)
+
+    def download_iracing_setups(self, track=None, car=None):
+        import yassno_ir_setups as ir
+        info = getattr(self, "setup_info", None)
+        def say(text):
+            if info is not None:
+                try:
+                    info.config(text=text)
+                except tk.TclError:
+                    pass
+        if getattr(self, "_ir_setup_searching", False):
+            say("Поиск уже выполняется…")
+            return
+        if track is None or car is None:
+            session = read_ir_setup_session() or ir.read_session(LOGS)
+            if not session or not session.get("track"):
+                say("Выберите машину и трассу вручную или запустите сессию iRacing.")
+                return
+            folder = ir.safe_car_folder(session.get("car_path")) or ir.car_path(session.get("model"))
+            car = ir.car_display(folder) if folder else session.get("model", "")
+            slug = ir.track_path(session.get("track_slug")) or ir.track_path(session.get("track"))
+            track = ir.track_display(slug) if slug else session.get("track", "")
+        else:
+            folder = ir.car_path(car)
+        track_key = ir.track_path(track)
+        if not folder or not track_key:
+            say("Выберите машину и трассу из списка.")
+            return
+        root = self.iracing_setup_root()
+        if not root:
+            say("Папка сетапов iRacing не выбрана.")
+            return
+        self._ir_setup_searching = True
+        say(f"Ищу сетапы: {track} / {car} …")
+        box = []
+        def work():
+            try:
+                box.append(ir.candidates(root, car, track, folder))
+            except Exception as exc:
+                box.append({"items": [], "errors": [str(exc)]})
+        def poll():
+            if not box:
+                self.app.root.after(300, poll)
+                return
+            self._ir_setup_searching = False
+            result = box[0]
+            count = sum(not it.get("link_only") for it in result["items"])
+            say(f"Найдено сетапов: {count}. Можно открыть источники или импортировать .sto.")
+            self.pick_setups_dialog(result["items"], root, track, car, say, result["errors"], game="iracing", car_folder=folder)
+        threading.Thread(target=work, daemon=True).start()
+        self.app.root.after(300, poll)
+
+    def pick_setups_dialog(self, items, root_dir, track, car, say, errors=(), game="lmu", car_folder=""):
+
         """Окно с галочками: какие из найденных сетапов поставить в игру."""
+        iracing = game == "iracing"
+        if iracing:
+            import yassno_ir_setups as ir
+        labels = ir.SOURCE_LABELS if iracing else setups.SOURCE_LABELS
+        extension = ".sto" if iracing else ".svm"
         win = tk.Toplevel(self.app.root)
         win.title(tr("Какие сетапы поставить"))
         win.configure(bg=UI_BG)
@@ -4414,8 +4491,8 @@ class ProfilePanel(ttk.Frame):
         vars_ = []
         row = 0
         if not items:
-            ttk.Label(inner, text="Подходящих сетапов в каталогах не найдено. Можно импортировать скачанный .svm.", style="Dim.TLabel", wraplength=620).grid(row=0, column=0, sticky="w", pady=12)
-        for src, label in setups.SOURCE_LABELS.items():
+            ttk.Label(inner, text="Подходящих сетапов в каталогах не найдено. Можно импортировать скачанный " + extension + ".", style="Dim.TLabel", wraplength=620).grid(row=0, column=0, sticky="w", pady=12)
+        for src, label in labels.items():
             group = [it for it in items if it["source"] == src]
             if not group:
                 continue
@@ -4435,10 +4512,10 @@ class ProfilePanel(ttk.Frame):
                     cb.grid(row=row, column=0, sticky="w", padx=(8, 0), pady=1)
                     vars_.append((var, it))
                 if it.get("url"):
-                    ttk.Button(inner, text="Открыть (Discord)" if it.get("external") else "Источник", command=lambda u=it["url"]: webbrowser.open(u)).grid(row=row, column=1, padx=(8, 0), sticky="e")
+                    ttk.Button(inner, text=it.get("action") or ("Открыть (Discord)" if it.get("external") else "Источник"), command=lambda u=it["url"]: webbrowser.open(u)).grid(row=row, column=1, padx=(8, 0), sticky="e")
                 row += 1
-                if src in ("ultimate", "tsr", "parc"):
-                    meta = [it.get("author") or "Автор неизвестен", "Версия игры " + (it.get("version") or "не указана")]
+                if src in ("ultimate", "tsr", "parc") or (iracing and src != "local"):
+                    meta = [] if it.get("link_only") and not (it.get("author") or it.get("version")) else [it.get("author") or "Автор неизвестен", "Версия игры " + (it.get("version") or "не указана")]
                     for key in ("model", "layout", "date", "type", "condition", "lap"):
                         if it.get(key):
                             meta.append(str(it[key]))
@@ -4448,8 +4525,10 @@ class ProfilePanel(ttk.Frame):
                         meta.append(f"Скачиваний {it['downloads']}")
                     if it.get("outdated"):
                         meta.append("Устарел по данным источника")
-                    if it.get("external"):
-                        meta.append("Вход через Discord, затем импорт .svm")
+                    if it.get("note"):
+                        meta.append(it["note"])
+                    elif it.get("external"):
+                        meta.append("Вход через Discord, затем импорт " + extension)
                     ttk.Label(inner, text=" · ".join(meta), style="Dim.TLabel", wraplength=620, justify="left").grid(row=row, column=0, columnspan=2, sticky="w", padx=(28, 4), pady=(0, 5))
                     row += 1
         cnt = ttk.Label(win, text="", style="Dim.TLabel")
@@ -4483,7 +4562,7 @@ class ProfilePanel(ttk.Frame):
 
             def work2():
                 try:
-                    out.append(setups.install_selected(root_dir, track, chosen))
+                    out.append(ir.install_selected(root_dir, car_folder, chosen) if iracing else setups.install_selected(root_dir, track, chosen))
                 except Exception as e:
                     out.append({"saved": [], "skipped": [], "failed": [f"{type(e).__name__}: {e}"], "folder": None})
 
@@ -4502,11 +4581,15 @@ class ProfilePanel(ttk.Frame):
                 say(line)
             threading.Thread(target=work2, daemon=True).start()
             self.app.root.after(300, poll2)
-        def import_svm():
-            paths = filedialog.askopenfilenames(parent=win, title="Выберите скачанные сетапы", filetypes=[("LMU setup", "*.svm")])
+        def import_setup():
+            paths = filedialog.askopenfilenames(parent=win, title="Выберите скачанные сетапы для " + car, filetypes=[("Setup", "*" + extension)])
             if paths:
-                go([{"source": "local", "name": os.path.basename(path), "ref": path, "car_key": setups.car_key(car)} for path in paths])
-        ttk.Button(btns, text="Импорт .svm…", command=import_svm).pack(side="left", padx=(6, 0))
+                chosen = [{"source": "local", "name": os.path.basename(path), "ref": path} for path in paths]
+                if not iracing:
+                    for item in chosen:
+                        item["car_key"] = setups.car_key(car)
+                go(chosen)
+        ttk.Button(btns, text="Импорт " + extension + "…", command=import_setup).pack(side="left", padx=(6, 0))
         ttk.Button(btns, text="Поставить выбранные", style="Accent.TButton", command=go).pack(side="right", padx=(0, 6))
         win.grab_set()
 
@@ -12744,18 +12827,21 @@ class SetupsPage(ScrollPage):
     def rebuild(self):
         rf = self.app.selected == "rf2" and VCR is not None
         self.TITLE = self.TITLE_RF2 if rf else SetupsPage.TITLE
-        self.SUB = self.SUB_RF2 if rf else SetupsPage.SUB
+        self.SUB = self.SUB_RF2 if rf else ("Бесплатные сетапы iRacing: поиск по машине и трассе, прямые загрузки .sto и импорт из каталогов с входом." if self.app.selected == "iracing" else SetupsPage.SUB)
         super().rebuild()
 
     def fill(self, body):
         if self.app.selected == "rf2" and VCR is not None:
             self.editor = ReplayEditor(body, self.app)
             return
+        if self.app.selected == "iracing":
+            self.fill_iracing(body)
+            return
         p = self.app.panels.get("lmu")
         if self.app.selected != "lmu" or setups is None or p is None:
             sec = launcher_card_section(body, "Сетапы")
             sec.pack(fill="x", pady=(0, 10))
-            ttk.Label(sec, text="Сетапы пока есть только для Le Mans Ultimate.", style="Dim.TLabel", wraplength=700).pack(anchor="w", pady=6)
+            ttk.Label(sec, text="Сетапы доступны для Le Mans Ultimate и iRacing.", style="Dim.TLabel", wraplength=700).pack(anchor="w", pady=6)
             ttk.Button(sec, text="Открыть Le Mans Ultimate", style="Launch.TButton", command=lambda: self.app.pick_game("lmu") or self.app.show_setups()).pack(anchor="w", pady=(0, 6))
             return
         sess = setups.read_session(LOGS) or {}
@@ -12811,6 +12897,73 @@ class SetupsPage(ScrollPage):
             hint = "Вход через Discord" if name == "Parc Ferme" else "Каталог Ultimate Setup Hub" if name == "LMUHub" else "Скачивание из лаунчера"
             ttk.Label(line, text=name).pack(side="left", padx=(0, 12))
             ttk.Label(line, text=hint, style="Dim.TLabel").pack(side="left")
+            ttk.Button(line, text="Открыть", command=lambda u=url: webbrowser.open(u)).pack(side="right")
+
+
+    def fill_iracing(self, body):
+        import yassno_ir_setups as ir
+        p = self.app.panels.get("iracing")
+        if p is None:
+            return
+        session = read_ir_setup_session() or ir.read_session(LOGS)
+        folder = ir.safe_car_folder(session.get("car_path")) or ir.car_path(session.get("model"))
+        track_key = ir.track_path(session.get("track_slug")) or ir.track_path(session.get("track"))
+        car = ir.car_display(folder) if folder else str(session.get("model") or "")
+        track = ir.track_display(track_key) if track_key else str(session.get("track") or "")
+        home = self.app.home_page
+        cover = LauncherBackdrop(body, height=210)
+        cover.pack(fill="x", pady=(0, 14))
+        def draw(event):
+            if event.width < 80:
+                return
+            cover.delete("setup_hero")
+            cover._setup_art = home.make_home_cover(event.width, event.height, home.game_art("iracing"), accent_for("iracing", ACCENT_BY_GAME)[0])
+            if cover._setup_art:
+                cover.create_image(0, 0, image=cover._setup_art, anchor="nw", tags="setup_hero")
+            cover.create_text(24, 24, text="iRacing · Сетапы", fill="#cbd5e1", font=("Segoe UI Semibold", 11), anchor="nw", tags="setup_hero")
+            cover.create_text(24, 56, text=track or "Бесплатные сетапы", fill="#ffffff", font=("Segoe UI Semibold", 24), width=max(160, event.width*.65), anchor="nw", tags="setup_hero")
+            cover.create_text(24, 132, text=car, fill="#f0f3f8", font=("Segoe UI", 12), width=max(160, event.width*.65), anchor="nw", tags="setup_hero")
+        cover.bind("<Configure>", draw)
+        grid = LauncherBackdrop(body)
+        grid.pack(fill="x")
+        grid.columnconfigure(0, weight=1, uniform="irsetups")
+        grid.columnconfigure(1, weight=1, uniform="irsetups")
+        sc = launcher_card_section(grid, "Подбор и установка")
+        sc.grid(row=0, column=0, sticky="nsew", padx=(0, 7))
+        ttk.Label(sc, text="Текущая сессия определяется через iRacing SDK, можно выбрать комбинацию вручную.", style="Dim.TLabel", wraplength=340).pack(fill="x", pady=(0, 8))
+        ttk.Button(sc, text="Подобрать для текущей сессии", style="Launch.TButton", command=p.download_iracing_setups).pack(fill="x", pady=(0, 5))
+        ttk.Label(sc, text="Трасса", style="Dim.TLabel").pack(anchor="w", pady=(4, 2))
+        track_var = tk.StringVar(value=track)
+        track_cb = ttk.Combobox(sc, textvariable=track_var, values=sorted(ir.catalog()["tracks"], key=str.casefold))
+        track_cb.pack(fill="x", pady=(0, 4))
+        ttk.Label(sc, text="Машина", style="Dim.TLabel").pack(anchor="w", pady=(4, 2))
+        car_var = tk.StringVar(value=car)
+        car_cb = ttk.Combobox(sc, textvariable=car_var, values=sorted(ir.catalog()["cars"], key=str.casefold))
+        car_cb.pack(fill="x", pady=(0, 4))
+        ttk.Button(sc, text="Найти выбранную комбинацию", command=lambda: p.download_iracing_setups(track_var.get(), car_var.get())).pack(fill="x", pady=(0, 4))
+        p.setup_info = ttk.Label(sc, text="", style="Dim.TLabel", justify="left", wraplength=340)
+        p.setup_info.pack(fill="x", pady=(4, 6))
+        local = launcher_card_section(grid, "Папка сетапов iRacing")
+        local.grid(row=0, column=1, sticky="nsew", padx=(7, 0))
+        ttk.Button(local, text="Выбрать папку сетапов…", command=p.pick_iracing_setup_root).pack(fill="x", pady=(0, 4))
+        p.ir_setups_dir_lab = ttk.Label(local, text=p.iracing_setup_root(False) or "Папка не найдена", style="Dim.TLabel", wraplength=340)
+        p.ir_setups_dir_lab.pack(fill="x", pady=(4, 8))
+        def open_folder():
+            root = p.iracing_setup_root()
+            if root:
+                dest = os.path.join(root, ir.car_path(car_var.get()))
+                if not os.path.isdir(dest):
+                    dest = root
+                os.startfile(dest)
+        ttk.Button(local, text="Открыть папку выбранной машины", command=open_folder).pack(fill="x", pady=4)
+        ttk.Label(local, text="Файлы из источников с авторизацией можно загрузить в браузере и импортировать .sto в результатах поиска.", style="Dim.TLabel", wraplength=340, justify="left").pack(fill="x", pady=(6, 0))
+        sources = launcher_card_section(body, "Онлайн-каталоги")
+        sources.pack(fill="x", pady=(12, 0))
+        for name, url in ir.SOURCE_LINKS.items():
+            line = tk.Frame(sources, bg=UI_PANEL)
+            line.pack(fill="x", pady=2)
+            ttk.Label(line, text=name).pack(side="left", padx=(0, 12))
+            ttk.Label(line, text=ir.SOURCE_HINTS[name], style="Dim.TLabel", wraplength=400).pack(side="left")
             ttk.Button(line, text="Открыть", command=lambda u=url: webbrowser.open(u)).pack(side="right")
 
 

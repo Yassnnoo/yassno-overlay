@@ -1,6 +1,6 @@
 {
- "version": "4.0.3",
- "notes": "LMU: единый подбор бесплатных сетапов из Ultimate Setup Hub (LMUHub), TSR, Parc Ferme и GitHub с автором, версией, рейтингом и установкой. Для Parc Ferme предусмотрено открытие карточки и импорт .svm.",
+ "version": "4.0.4",
+ "notes": "iRacing: вкладка сетапов с определением машины и трассы из SDK, ручным поиском, фильтрацией Parc Ferme, прямой установкой открытых .sto и импортом файлов из Garage 61, Majors Garage, RacePal и SOLOX.",
  "files": [
   "README.txt",
   "artwork/lmu-car-astonmartin.png",
@@ -37,6 +37,7 @@
   "diagnose.cmd",
   "ets2_cities.txt",
   "ets2_roads.txt",
+  "iracing_setup_catalog.txt",
   "logos/alpine.png",
   "logos/astonmartin.png",
   "logos/bmw.png",
@@ -98,6 +99,7 @@
   "yassno_ets2_save.py",
   "yassno_ets2_stats.py",
   "yassno_ir_schedule.py",
+  "yassno_ir_setups.py",
   "yassno_launcher.py",
   "yassno_lmu_schedule.py",
   "yassno_move.py",

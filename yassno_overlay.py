@@ -38,7 +38,7 @@ Standings Overlay (v5) — таблица результатов поверх Le
     Ctrl+Shift+Y  — вид шин (подробная / компактная / износ)
 Нужен режим игры «Окно без рамки» (Borderless) или «В окне».
 """
-APP_VERSION = "4.0.3"
+APP_VERSION = "4.0.4"
 import argparse
 import bisect
 import collections
@@ -7347,6 +7347,9 @@ class Overlay:
                 return
             data = {"game": frame.get("game"), "track": frame.get("track"), "vehicle": me.get("vehicle", ""),
                     "model": me.get("model", ""), "cls": me.get("cls", "")}
+            if data["game"] == "iracing":
+                data.update(car_path=me.get("car_path", ""), track_slug=frame.get("track_slug", ""),
+                            track_config=frame.get("track_config", ""))
             if data == getattr(self, "_sess_data", None):
                 return
             self._sess_data = data
@@ -7354,6 +7357,11 @@ class Overlay:
             os.makedirs(d, exist_ok=True)
             with open(os.path.join(d, "session.json"), "w", encoding="utf-8") as f:
                 json.dump(dict(data, t=int(time.time())), f, ensure_ascii=False)
+            if data["game"] == "iracing" and data["track"] != "DEMO TRACK":
+                path = os.path.join(d, "iracing-session.json")
+                with open(path + ".tmp", "w", encoding="utf-8") as f:
+                    json.dump(dict(data, t=int(time.time())), f, ensure_ascii=False)
+                os.replace(path + ".tmp", path)
         except (OSError, TypeError, ValueError):
             pass
 

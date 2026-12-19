@@ -906,6 +906,54 @@ class CommunitySetups(unittest.TestCase):
             self.assertEqual(S.install_selected(dest, "Fuji", [it], lambda _: wrong)["skipped"], ["BMW.svm"])
 
 
+class IracingSetups(unittest.TestCase):
+    def test_car_and_track_folders(self):
+        import yassno_ir_setups as I
+        self.assertEqual(I.car_path("Ferrari 296 GT3"), "ferrari296gt3")
+        self.assertEqual(I.car_path("Mercedes-AMG GT3 2020"), "mercedesamgevogt3")
+        self.assertEqual(I.car_path("Mercedes-AMG GT3"), "mercedesamggt3")
+        self.assertEqual(I.car_path("NASCAR Cup Series Next Gen Chevrolet Camaro ZL1"), "stockcars chevycamarozl12022")
+        self.assertEqual(I.track_path("Michelin Raceway Road Atlanta"), "roadatlanta")
+        self.assertEqual(I.track_path("Daytona International Speedway - Road Course"), "daytona 2011 road")
+        self.assertFalse(I.archive_track_matches("DaytonaSS", "daytona 2011 road"))
+        self.assertFalse(I.safe_car_folder("../external"))
+
+    def test_parc_filters_exact_car(self):
+        import yassno_ir_setups as I
+        sid = "12345678-2222-3333-4444-123456789abc"
+        def fixture(url):
+            if "cars.getAll" in url:
+                rows = [{"id": 1, "name": "Ferrari 296 GT3"}, {"id": 2, "name": "Ferrari 296 Challenge"}]
+            elif "tracks.getAll" in url:
+                rows = [{"id": 5, "name": "Red Bull Ring"}]
+            else:
+                self.assertIn("%22carId%22%3A1", url)
+                rows = {"items": [{"uuid": sid, "name": "Race", "user": {"name": "Driver"}, "lapTimeMs": 89594},
+                                  {"uuid": sid, "name": "Private", "isPrivate": True}]}
+            return {"result": {"data": {"json": rows}}}
+        setups = I.parc_candidates("Ferrari 296 GT3", "Red Bull Ring", fixture)
+        self.assertEqual(len(setups), 1)
+        self.assertTrue(setups[0]["external"])
+        self.assertEqual(setups[0]["lap"], "1:29.594")
+
+    def test_archive_and_binary_install(self):
+        import tempfile
+        import yassno_ir_setups as I
+        folder = "stockcars chevycamarozl12022"
+        path = "Cup/Atlanta/222-DavidHoskins-Atlanta-DavRace.sto"
+        rows = I.archive_candidates("dav", folder, "atlanta", lambda _: {"tree": [{"path": path, "type": "blob"},
+                                                                                 {"path": "Trucks/Atlanta/wrong.sto", "type": "blob"}]})
+        self.assertEqual(len(rows), 1)
+        body = struct.pack("<4I", 3, 80, 40, 40) + bytes(80)
+        self.assertTrue(I.valid_sto(body))
+        with tempfile.TemporaryDirectory() as root:
+            result = I.install_selected(root, folder, rows, lambda _: body)
+            self.assertEqual(result["saved"], [rows[0]["name"]])
+            self.assertTrue(os.path.isfile(os.path.join(root, folder, rows[0]["name"])))
+            self.assertEqual(I.install_selected(root, folder, rows, lambda _: b"bad")["skipped"], [rows[0]["name"]])
+            self.assertEqual(I.install_selected(root, folder, [dict(rows[0], name="bad.sto")], lambda _: b"<html>")["failed"], ["bad.sto"])
+
+
 from test_ets2_stats import *  # noqa: E402,F401,F403  (статистика ETS 2 из dll-плагина)
 from test_vcr import *  # noqa: E402,F401,F403  (повторы rFactor 2: разбор и пересборка .vcr)
 from test_ets2 import *  # noqa: E402,F401,F403  (проверки ETS2: структура телеметрии, карта, конвой, масштаб)
