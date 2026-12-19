@@ -1,6 +1,6 @@
 {
- "version": "4.0.1",
- "notes": "LMU: добавлены семь оставшихся LMGT3. Теперь доступны изображения всех 10 моделей на каждой из 20 трасс.",
+ "version": "4.0.2",
+ "notes": "Режим перемещения: мягкая голубая полупрозрачная подсветка окон, синее оформление панели управления и кнопка «Закрепить и сохранить».",
  "files": [
   "README.txt",
   "artwork/lmu-car-astonmartin.png",
@@ -100,6 +100,7 @@
   "yassno_ir_schedule.py",
   "yassno_launcher.py",
   "yassno_lmu_schedule.py",
+  "yassno_move.py",
   "yassno_native_map.py",
   "yassno_overlay.py",
   "yassno_readers.py",

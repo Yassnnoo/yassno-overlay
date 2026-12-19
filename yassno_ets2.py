@@ -25,6 +25,8 @@ import tkinter as tk
 import tkinter.font as tkfont
 import urllib.request
 
+from yassno_move import MOVE_BLUE, MOVE_ACTIVE, MOVE_DONE, draw_move_cover
+
 HERE = os.path.dirname(os.path.abspath(__file__))
 CFG_PATH = os.path.join(HERE, "yassno_ets2.json")
 CMD_PATH = os.path.join(HERE, "yassno_ets2.cmd")
@@ -62,7 +64,6 @@ WIN_STYLE_NAMES = (("classic", "Классика: красная метка"), (
 KEY = "#010203"                                  # служебный цвет: везде, где он, окно прозрачное (скруглённые углы)
 MARK, STYLE_R = "#e5322d", 1.0                   # цвет метки у заголовка ("" — без метки) и множитель скругления
 BASE_R = 12                                      # скругление в базовых координатах при множителе 1.0
-GLOW = ("#2ee26d", "#1f9d4f", "#135c2e")         # зелёное свечение рамки в режиме перемещения
 EDGE = 9                                         # ширина полосы у края окна, за которую его растягивают
 CURSORS = {(1, 0): "size_we", (-1, 0): "size_we", (0, 1): "size_ns", (0, -1): "size_ns",
            (1, 1): "size_nw_se", (-1, -1): "size_nw_se", (1, -1): "size_ne_sw", (-1, 1): "size_ne_sw"}
@@ -1408,37 +1409,9 @@ class Win:
         self.last_draw = 0.0
 
     def draw_grip(self):
-        """Режим перемещения: зелёная рамка со свечением, красный крестик закрытия и зелёные уголки. В закреплённом — ничего."""
-        c = self.canvas
-        if self.app.cfg["locked"] or not self.visible:
-            if c.find_withtag("mv"):
-                tk.Canvas.delete(c, "mv")
-            return
-        pw, ph = int(self.w * self.k), int(self.h * self.k)
-        if c.find_withtag("mv") and getattr(c, "_mv_size", None) == (pw, ph):
-            tk.Canvas.tag_raise(c, "mv")
-            return
-        tk.Canvas.delete(c, "mv")
-        c._mv_size = (pw, ph)
-        R = int(win_radius() * self.k)
-        mk = lambda f, *a, **kw: f(c, *a, tags="mv", **kw)       # noqa: E731
-        for i, col in enumerate(GLOW):                           # рамка с убывающим свечением внутрь
-            o, r = 1 + i * 2, max(0, R - i * 2)
-            x1, y1, x2, y2 = o, o, pw - 1 - o, ph - 1 - o
-            if r > 1:
-                mk(tk.Canvas.create_polygon, rr_points(x1, y1, x2, y2, r), smooth=True, fill="", outline=col, width=2)
-            else:
-                mk(tk.Canvas.create_rectangle, x1, y1, x2, y2, outline=col, width=2)
-        bw = 22
-        x0, y0 = pw - bw - 7, 7
-        mk(tk.Canvas.create_rectangle, x0, y0, x0 + bw, y0 + bw, fill="#b3261e", outline="#ffffff", width=1)
-        mk(tk.Canvas.create_line, x0 + 6, y0 + 6, x0 + bw - 6, y0 + bw - 6, fill="#ffffff", width=2)
-        mk(tk.Canvas.create_line, x0 + bw - 6, y0 + 6, x0 + 6, y0 + bw - 6, fill="#ffffff", width=2)
-        g = GRIP - 4                                             # уголки, за которые тоже растягивают
-        for ax, ay, dx, dy in ((pw - 2, ph - 2, -1, -1), (2, ph - 2, 1, -1), (2, 2, 1, 1)):
-            mk(tk.Canvas.create_polygon, ax, ay + dy * g, ax, ay, ax + dx * g, ay, fill="#2ee26d", outline="#0b3d1c", width=1)
-        mk(tk.Canvas.create_polygon, pw - 2, ph - g, pw - 2, ph - 2, pw - g, ph - 2, fill="#2ee26d", outline="#0b3d1c", width=1)
-        tk.Canvas.tag_raise(c, "mv")
+        width, height = int(self.w * self.k), int(self.h * self.k)
+        draw_move_cover(self.canvas, self.app.cfg["locked"] or not self.visible, width, height,
+                        int(win_radius() * self.k), GRIP - 4)
 
     def _hover(self, e):
         z = None if (self.app.cfg["locked"] or self._rs or self._drag) else grip_zone(self.canvas, e)
@@ -2723,11 +2696,11 @@ class App:
         mp = self.move_panel = tk.Toplevel(self.root)
         mp.overrideredirect(True)
         mp.attributes("-topmost", True)
-        mp.configure(bg=GREEN)
+        mp.configure(bg=MOVE_BLUE)
         body = tk.Frame(mp, bg="#12171f")
         body.pack(padx=2, pady=2)
         f_s, f_b = ("Segoe UI", 9), ("Segoe UI", 9, "bold")
-        l1 = tk.Label(body, text="РЕЖИМ ПЕРЕМЕЩЕНИЯ", bg="#12171f", fg=GREEN, font=f_b, cursor="fleur")
+        l1 = tk.Label(body, text="РЕЖИМ ПЕРЕМЕЩЕНИЯ", bg="#12171f", fg=MOVE_BLUE, font=f_b, cursor="fleur")
         l1.grid(row=0, column=0, columnspan=3, sticky="ew", pady=(6, 0))
         l2 = tk.Label(body, text="тяните окно · за край или угол — размер · красный крестик — убрать окно", bg="#12171f", fg="#8b95a5", font=f_s, cursor="fleur")
         l2.grid(row=1, column=0, columnspan=3, sticky="ew", pady=(0, 4), padx=6)
@@ -2746,7 +2719,7 @@ class App:
             b.grid(row=2 + i // 3, column=i % 3, padx=2, pady=1)
             b.bind("<Button-1>", lambda e, k=key: self.set_window(k, not self.cfg.get(k, False)))
             self.mp_btns[key] = b
-        done = tk.Label(body, text="Готово — закрепить окна", bg=GREEN, fg="#04210b", font=f_b, pady=3, cursor="hand2")
+        done = tk.Label(body, text="Закрепить и сохранить", bg=MOVE_DONE, fg="#ffffff", font=f_b, pady=3, cursor="hand2")
         done.grid(row=2 + (len(MOVE_NAMES) + 2) // 3, column=0, columnspan=3, sticky="ew", padx=4, pady=(5, 6))
         done.bind("<Button-1>", lambda e: self.toggle_lock())
         self.refresh_move_panel()
@@ -2760,7 +2733,7 @@ class App:
             return
         for key, b in self.mp_btns.items():
             if self.cfg.get(key, False):
-                b.config(bg="#1f9d4f", fg="#ffffff")
+                b.config(bg=MOVE_ACTIVE, fg="#ffffff")
             else:
                 b.config(bg="#262d38", fg="#6b7585")
         try:

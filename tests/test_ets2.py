@@ -211,14 +211,17 @@ class WindowStyleTests(unittest.TestCase):
             a.root.update()
             self.assertIsNotNone(a.move_panel)
             n = len(a.wins)
-            self.assertTrue(all(w.canvas.find_withtag("mv") for w in a.wins))      # зелёная рамка нарисована
+            self.assertTrue(all(w.canvas.find_withtag("mv_tint") for w in a.wins))
+            self.assertEqual(a.move_panel.cget("bg"), E.MOVE_BLUE)
+            body = a.move_panel.winfo_children()[0]
+            done = next(w for w in body.winfo_children() if w.cget("text") == "Закрепить и сохранить")
             a.set_window("win_convoy", False)
             self.assertEqual(len(a.wins), n - 1)
             self.assertFalse(a.cfg["win_convoy"])
             a.set_window("win_convoy", True)
             self.assertEqual(len(a.wins), n)
             a.wins[0].visible = True
-            a.toggle_lock()                                                        # закрепили: панель и рамки уходят
+            done.event_generate("<Button-1>")                                      # закрепили: панель и подсветка уходят
             a.root.update()
             self.assertIsNone(a.move_panel)
             a.tick()

@@ -38,7 +38,7 @@ Standings Overlay (v5) — таблица результатов поверх Le
     Ctrl+Shift+Y  — вид шин (подробная / компактная / износ)
 Нужен режим игры «Окно без рамки» (Borderless) или «В окне».
 """
-APP_VERSION = "4.0.1"
+APP_VERSION = "4.0.2"
 import argparse
 import bisect
 import collections
@@ -58,6 +58,7 @@ import tkinter.font as tkfont
 from yassno_driver_tags import driver_identity, tag_badge, tag_kind
 from yassno_tyre_panel import DEMO_WEAR, brake_color, draw_tyre_wear, draw_tyre_zones
 from yassno_native_map import NativeMap, RENDERER_FILE, install_renderer
+from yassno_move import MOVE_BLUE, MOVE_ACTIVE, MOVE_DONE, draw_move_cover
 try:
     from PIL import Image, ImageChops, ImageDraw, ImageTk
     HAS_PIL = True
@@ -1994,9 +1995,6 @@ def draw_rrect(canvas, x1, y1, x2, y2, r, fill="", outline=""):
     return canvas.create_polygon(pts, smooth=True, fill=fill, outline=outline)
 
 
-GLOW = ("#2ee26d", "#1f9d4f", "#135c2e")
-
-
 GRIP = 26                                                       # размер уголка растягивания, пикселей
 SCALE_SPEC = {"trackmap": ("map_scale", 0.5, 3.0, 1.0), "radar": ("radar_scale", 0.3, 3.0, 1.0),
               "fuel": ("fuel_scale", 0.5, 2.0, 0.8), "standings": ("scale_standings", 0.5, 3.0, 1.0)}
@@ -2071,39 +2069,12 @@ def set_edge_cursor(canvas, locked, e):
 
 
 def move_decor(canvas, locked, R, on_close):
-    """Режим перемещения: окно светится зелёной рамкой, в углу — крестик закрытия. В обычном режиме ничего не рисуется."""
-    if locked:
-        if canvas.find_withtag("mv"):
-            canvas.delete("mv")
-        return
+    """Подсветка окна при перемещении и сохранение доступных зон изменения размера."""
     try:
-        W, H = int(float(canvas.cget("width"))), int(float(canvas.cget("height")))
+        width, height = int(float(canvas.cget("width"))), int(float(canvas.cget("height")))
     except (tk.TclError, ValueError):
         return
-    if canvas.find_withtag("mv") and getattr(canvas, "_mv_size", None) == (W, H):
-        return
-    canvas.delete("mv")
-    canvas._mv_size = (W, H)
-    for i, col in enumerate(GLOW):                              # рамка с убывающим свечением внутрь
-        o, r = 1 + i * 2, max(0, R - i * 2)
-        x1, y1, x2, y2 = o, o, W - 1 - o, H - 1 - o
-        if r > 1:
-            pts = [x1 + r, y1, x2 - r, y1, x2, y1, x2, y1 + r, x2, y2 - r, x2, y2,
-                   x2 - r, y2, x1 + r, y2, x1, y2, x1, y2 - r, x1, y1 + r, x1, y1]
-            canvas.create_polygon(pts, smooth=True, fill="", outline=col, width=2, tags="mv")
-        else:
-            canvas.create_rectangle(x1, y1, x2, y2, outline=col, width=2, tags="mv")
-    bw = 22
-    x0, y0 = W - bw - 7, 7
-    canvas.create_rectangle(x0, y0, x0 + bw, y0 + bw, fill="#b3261e", outline="#ffffff", width=1, tags=("mv", "mvx"))
-    canvas.create_line(x0 + 6, y0 + 6, x0 + bw - 6, y0 + bw - 6, fill="#ffffff", width=2, tags=("mv", "mvx"))
-    canvas.create_line(x0 + bw - 6, y0 + 6, x0 + 6, y0 + bw - 6, fill="#ffffff", width=2, tags=("mv", "mvx"))
-    canvas.tag_bind("mvx", "<Button-1>", lambda e: on_close())
-    g = GRIP - 8                                                # уголки, за которые тоже можно растягивать
-    for ax, ay, dx, dy in ((W - 2, H - 2, -1, -1), (2, H - 2, 1, -1), (2, 2, 1, 1)):
-        canvas.create_polygon(ax, ay + dy * g, ax, ay, ax + dx * g, ay, fill="#2ee26d", outline="#0b3d1c", width=1, tags="mv")
-    canvas.create_polygon(W - 2, H - g, W - 2, H - 2, W - g, H - 2, fill="#2ee26d", outline="#0b3d1c", width=1, tags="mv")
-    canvas.tag_raise("mv")
+    draw_move_cover(canvas, locked, width, height, R, GRIP - 8, on_close)
 
 
 def draw_irat(c, car, right, cy, font, rh, delta=None):
@@ -7241,11 +7212,12 @@ class Overlay:
         self.save()
 
     def decorate(self):
-        """Зелёное свечение и крестик у каждого окна в режиме перемещения."""
-        move_decor(self.canvas, self.locked, self.R, lambda: self.close_window("standings"))
+        """Голубая подсветка и крестик у каждого окна в режиме перемещения."""
+        move_decor(self.canvas, self.locked or not self.cfg.get("standings", True), self.R,
+                   lambda: self.close_window("standings"))
         for w in self.subs:
-            if self.cfg.get(w.ON, True):
-                move_decor(w.canvas, self.locked, w.R, lambda on=w.ON: self.close_window(on))
+            move_decor(w.canvas, self.locked or not self.cfg.get(w.ON, True), w.R,
+                       lambda on=w.ON: self.close_window(on))
 
     def close_window(self, on):
         """Крестик на окне: выключает этот оверлей (вернуть можно в меню или в лаунчере)."""
@@ -7465,12 +7437,12 @@ class Overlay:
         mp = self.move_panel = tk.Toplevel(r)
         mp.overrideredirect(True)
         mp.attributes("-topmost", True)
-        mp.configure(bg="#2ee26d")
+        mp.configure(bg=MOVE_BLUE)
         body = tk.Frame(mp, bg="#12171f")
         body.pack(padx=2, pady=2)
         f_s = tkfont.Font(family=self.family, size=9)
         f_b = tkfont.Font(family=self.family, size=9, weight="bold")
-        l1 = tk.Label(body, text="РЕЖИМ ПЕРЕМЕЩЕНИЯ", bg="#12171f", fg="#2ee26d", font=f_b, cursor="fleur")
+        l1 = tk.Label(body, text="РЕЖИМ ПЕРЕМЕЩЕНИЯ", bg="#12171f", fg=MOVE_BLUE, font=f_b, cursor="fleur")
         l1.grid(row=0, column=0, columnspan=3, sticky="ew", pady=(6, 0))
         l2 = tk.Label(body, text="тяните окно (магнит к краям; Shift — без него) · за угол — размер", bg="#12171f", fg="#8b95a5", font=f_s, cursor="fleur")
         l2.grid(row=1, column=0, columnspan=3, sticky="ew", pady=(0, 4))
@@ -7490,7 +7462,7 @@ class Overlay:
             b.grid(row=2 + i // 3, column=i % 3, padx=2, pady=1)
             b.bind("<Button-1>", lambda e, k=on: self.set_overlay(k, not self.cfg.get(k, True)))
             self.mp_btns[on] = b
-        done = tk.Label(body, text="Готово — закрепить окна", bg="#2ee26d", fg="#04210b", font=f_b, pady=3, cursor="hand2")
+        done = tk.Label(body, text="Закрепить и сохранить", bg=MOVE_DONE, fg="#ffffff", font=f_b, pady=3, cursor="hand2")
         done.grid(row=2 + (len(items) + 2) // 3, column=0, columnspan=3, sticky="ew", padx=4, pady=(5, 6))
         done.bind("<Button-1>", lambda e: self.toggle_lock())
         self.refresh_move_panel()
@@ -7505,7 +7477,7 @@ class Overlay:
         self._mp_t = time.monotonic()
         for on, b in self.mp_btns.items():
             if self.cfg.get(on, True):
-                b.config(bg="#1f9d4f", fg="#ffffff")
+                b.config(bg=MOVE_ACTIVE, fg="#ffffff")
             else:
                 b.config(bg="#262d38", fg="#6b7585")
         try:
