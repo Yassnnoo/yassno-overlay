@@ -91,7 +91,7 @@ def _preload_pil():
 
 threading.Thread(target=_preload_pil, daemon=True).start()
 
-APP_VERSION = "4.0.2"
+APP_VERSION = "4.0.3"
 HERE = os.path.dirname(os.path.abspath(__file__))
 OVERLAY = os.path.join(HERE, "yassno_overlay.py")
 PROFILES = os.path.join(HERE, "profiles")
@@ -239,7 +239,7 @@ MODES = {"stand_mode": [("table", "Таблица"), ("compact", "Компакт
          "tyres_view": [("table", "Подробная"), ("compact", "Компактная: шины рисунком"),
                        ("wear", "Износ: остаток и за круг"), ("zones", "Три зоны: температура и остаток")]}
 MAP_RADII = [200, 300, 500, 800, 1200]
-UPDATE_FILES = ("yassno_move.py", "yassno_overlay.py", "yassno_launcher.py", "yassno_svgmap.py", "yassno_readers.py", "yassno_driver_tags.py", "yassno_tyre_panel.py", "yassno_native_map.py", "yassno-map-rust.exe", "yassno_ets2.py", "yassno_ets2_save.py", "yassno_ets2_stats.py", "yassno_route.py", "ets2_roads.txt", "ets2_cities.txt", "README.txt")
+UPDATE_FILES = ("yassno_setup_sources.py", "yassno_setups.py", "yassno_move.py", "yassno_overlay.py", "yassno_launcher.py", "yassno_svgmap.py", "yassno_readers.py", "yassno_driver_tags.py", "yassno_tyre_panel.py", "yassno_native_map.py", "yassno-map-rust.exe", "yassno_ets2.py", "yassno_ets2_save.py", "yassno_ets2_stats.py", "yassno_route.py", "ets2_roads.txt", "ets2_cities.txt", "README.txt")
 BACKUP_DIR = os.path.join(HERE, "backup")
 UPDATE_REPO, UPDATE_BRANCH = "Yassnnoo/yassno-overlay", "main"        # откуда лаунчер сам берёт обновления
 UPDATE_EXT = (".py", ".txt", ".png", ".cmd")
@@ -4325,8 +4325,8 @@ class ProfilePanel(ttk.Frame):
         lay = read_json(profile_path(self.game)).get("layouts")
         return sorted(lay) if isinstance(lay, dict) else []
 
-    def download_setups(self):
-        """Кнопка «Скачать сетапы»: трасса и машина — из logs\\session.json (пишет оверлей), файлы — из GitHub."""
+    def download_setups(self, track=None, car=None):
+        """Подбор по текущей сессии или выбранной вручную паре машина/трасса."""
         info = getattr(self, "setup_info", None)
 
         def say(t):
@@ -4335,15 +4335,21 @@ class ProfilePanel(ttk.Frame):
                     info.config(text=t)
                 except tk.TclError:
                     pass
-        sess = setups.read_session(LOGS)
-        if not sess or not sess.get("track"):
-            say("Не вижу, где вы едете: запустите оверлей, зайдите в игре на трассу и повторите.")
-            return
-        if sess.get("game") not in (None, "lmu"):
-            say("Последняя сессия оверлея была не в Le Mans Ultimate.")
-            return
-        if time.time() - float(sess.get("t", 0)) > 6 * 3600:
-            say("Данные о трассе старые (больше 6 часов): запустите оверлей и зайдите на трассу ещё раз.")
+        if track is None or car is None:
+            sess = setups.read_session(LOGS)
+            if not sess or not sess.get("track"):
+                say("Не вижу, где вы едете. Зайдите на трассу с оверлеем или выберите машину и трассу вручную.")
+                return
+            if sess.get("game") not in (None, "lmu"):
+                say("Последняя сессия была не в Le Mans Ultimate. Выберите машину и трассу вручную.")
+                return
+            if time.time() - float(sess.get("t", 0)) > 6 * 3600:
+                say("Данные о трассе старые. Выберите машину и трассу вручную или зайдите на трассу с оверлеем.")
+                return
+            track = sess.get("track", "")
+            car = f"{sess.get('model', '')} {sess.get('vehicle', '')} {sess.get('cls', '')}".strip()
+        if not setups.track_folder(track) or not setups.car_key(car):
+            say("Выберите машину и трассу из списка.")
             return
         root_dir = (self.app.cfg.get("lmu_settings") or "") if isinstance(self.app.cfg.get("lmu_settings"), str) else ""
         if not root_dir or not os.path.isdir(root_dir):
@@ -4355,15 +4361,13 @@ class ProfilePanel(ttk.Frame):
                 return
         self.app.cfg["lmu_settings"] = root_dir
         self.app.save_cfg()
-        track = sess.get("track", "")
-        car = f"{sess.get('model', '')} {sess.get('vehicle', '')}".strip()
         local_dirs = self.setup_dirs()
         say(f"Ищу сетапы: {track} / {car} …")
         box = []
 
         def work():
             try:
-                box.append(setups.candidates(root_dir, track, car, local_dirs))
+                box.append(setups.candidates(root_dir, track, car, local_dirs, include_community=True))
             except Exception as e:
                 box.append({"items": [], "folder": None, "errors": [f"{type(e).__name__}: {e}"]})
 
@@ -4377,48 +4381,77 @@ class ProfilePanel(ttk.Frame):
                 if r["errors"]:
                     msg += " Ошибки: " + "; ".join(r["errors"])[:160]
                 say(msg)
+                self.pick_setups_dialog([], root_dir, track, car, say, r["errors"])
                 return
             say(f"Нашёл сетапов: {len(r['items'])}. Отметьте, какие поставить.")
-            self.pick_setups_dialog(r["items"], root_dir, track, car, say)
+            self.pick_setups_dialog(r["items"], root_dir, track, car, say, r["errors"])
         threading.Thread(target=work, daemon=True).start()
         self.app.root.after(300, poll)
 
-    def pick_setups_dialog(self, items, root_dir, track, car, say):
+    def pick_setups_dialog(self, items, root_dir, track, car, say, errors=()):
         """Окно с галочками: какие из найденных сетапов поставить в игру."""
         win = tk.Toplevel(self.app.root)
         win.title(tr("Какие сетапы поставить"))
         win.configure(bg=UI_BG)
         win.transient(self.app.root)
         win.geometry("+%d+%d" % (self.app.root.winfo_rootx() + 120, self.app.root.winfo_rooty() + 80))
-        ttk.Label(win, text=f"{track} — {car}", style="Dim.TLabel", wraplength=460, justify="left").pack(anchor="w", padx=14, pady=(12, 4))
+        ttk.Label(win, text=f"{track} — {car}", style="Dim.TLabel", wraplength=680, justify="left").pack(anchor="w", padx=14, pady=(12, 4))
+        if errors:
+            ttk.Label(win, text="Некоторые источники недоступны: " + "; ".join(errors)[:350], style="Dim.TLabel", wraplength=680).pack(anchor="w", padx=14, pady=(0, 6))
         outer = ttk.Frame(win)
         outer.pack(fill="both", expand=True, padx=14)
-        cv = tk.Canvas(outer, bg=UI_BG, highlightthickness=0, width=470, height=min(380, 40 + 26 * len(items) + 24 * 3))
+        cv = tk.Canvas(outer, bg=UI_BG, highlightthickness=0, width=680, height=min(460, 110 + 46 * len(items)))
         sb = ttk.Scrollbar(outer, orient="vertical", command=cv.yview)
         cv.configure(yscrollcommand=sb.set)
         inner = ttk.Frame(cv)
-        cv.create_window((0, 0), window=inner, anchor="nw")
+        inner.columnconfigure(0, weight=1)
+        window = cv.create_window((0, 0), window=inner, anchor="nw")
         inner.bind("<Configure>", lambda e: cv.configure(scrollregion=cv.bbox("all")))
+        cv.bind("<Configure>", lambda e: cv.itemconfigure(window, width=e.width))
         cv.pack(side="left", fill="both", expand=True)
-        if len(items) > 12:
-            sb.pack(side="right", fill="y")
+        sb.pack(side="right", fill="y")
         enable_wheel(cv, outer)
         vars_ = []
         row = 0
-        for src in ("local", "pack", "net"):
+        if not items:
+            ttk.Label(inner, text="Подходящих сетапов в каталогах не найдено. Можно импортировать скачанный .svm.", style="Dim.TLabel", wraplength=620).grid(row=0, column=0, sticky="w", pady=12)
+        for src, label in setups.SOURCE_LABELS.items():
             group = [it for it in items if it["source"] == src]
             if not group:
                 continue
-            ttk.Label(inner, text=tr(setups.SOURCE_LABELS[src]), style="Dim.TLabel").grid(row=row, column=0, sticky="w", pady=(8 if row else 2, 2))
+            ttk.Label(inner, text=f"{tr(label)} · {len(group)}", style="Dim.TLabel").grid(row=row, column=0, columnspan=2, sticky="w", pady=(10 if row else 2, 4))
             row += 1
             for it in group:
-                var = tk.BooleanVar(value=not it["exists"])
-                cb = ttk.Checkbutton(inner, text=it["name"] + (tr("  — уже установлен") if it["exists"] else ""), variable=var)
-                if it["exists"]:
-                    cb.state(["disabled"])
-                cb.grid(row=row, column=0, sticky="w", padx=(8, 0), pady=1)
-                vars_.append((var, it))
+                title = str(it.get("title") or it["name"])
+                if len(title) > 76:
+                    title = title[:73] + "…"
+                if it.get("external"):
+                    ttk.Label(inner, text=title, wraplength=470).grid(row=row, column=0, sticky="w", padx=(8, 0), pady=1)
+                else:
+                    var = tk.BooleanVar(value=not it["exists"] and src in ("local", "pack", "net"))
+                    cb = ttk.Checkbutton(inner, text=title + (tr("  — уже установлен") if it["exists"] else ""), variable=var)
+                    if it["exists"]:
+                        cb.state(["disabled"])
+                    cb.grid(row=row, column=0, sticky="w", padx=(8, 0), pady=1)
+                    vars_.append((var, it))
+                if it.get("url"):
+                    ttk.Button(inner, text="Открыть (Discord)" if it.get("external") else "Источник", command=lambda u=it["url"]: webbrowser.open(u)).grid(row=row, column=1, padx=(8, 0), sticky="e")
                 row += 1
+                if src in ("ultimate", "tsr", "parc"):
+                    meta = [it.get("author") or "Автор неизвестен", "Версия игры " + (it.get("version") or "не указана")]
+                    for key in ("model", "layout", "date", "type", "condition", "lap"):
+                        if it.get(key):
+                            meta.append(str(it[key]))
+                    if it.get("rating") is not None:
+                        meta.append(f"Рейтинг {it['rating']}")
+                    if it.get("downloads") not in (None, ""):
+                        meta.append(f"Скачиваний {it['downloads']}")
+                    if it.get("outdated"):
+                        meta.append("Устарел по данным источника")
+                    if it.get("external"):
+                        meta.append("Вход через Discord, затем импорт .svm")
+                    ttk.Label(inner, text=" · ".join(meta), style="Dim.TLabel", wraplength=620, justify="left").grid(row=row, column=0, columnspan=2, sticky="w", padx=(28, 4), pady=(0, 5))
+                    row += 1
         cnt = ttk.Label(win, text="", style="Dim.TLabel")
         cnt.pack(anchor="w", padx=14, pady=(6, 0))
 
@@ -4438,8 +4471,9 @@ class ProfilePanel(ttk.Frame):
         ttk.Button(btns, text="Снять все", command=lambda: setall(False)).pack(side="left", padx=6)
         ttk.Button(btns, text="Отмена", command=win.destroy).pack(side="right")
 
-        def go():
-            chosen = [it for v, it in vars_ if v.get() and not it["exists"]]
+        def go(chosen=None):
+            if chosen is None:
+                chosen = [it for v, it in vars_ if v.get() and not it["exists"]]
             win.destroy()
             if not chosen:
                 say("Ничего не выбрано — сетапы не ставил.")
@@ -4462,12 +4496,17 @@ class ProfilePanel(ttk.Frame):
                 if r["skipped"]:
                     line += f", уже были {len(r['skipped'])} (не тронуты)"
                 if r["failed"]:
-                    line += f", не получилось {len(r['failed'])}"
+                    line += f", не получилось {len(r['failed'])}: " + ", ".join(r["failed"])[:180]
                 if r["saved"]:
                     line += "\nСетапы появятся в меню сетапов этой машины в игре."
                 say(line)
             threading.Thread(target=work2, daemon=True).start()
             self.app.root.after(300, poll2)
+        def import_svm():
+            paths = filedialog.askopenfilenames(parent=win, title="Выберите скачанные сетапы", filetypes=[("LMU setup", "*.svm")])
+            if paths:
+                go([{"source": "local", "name": os.path.basename(path), "ref": path, "car_key": setups.car_key(car)} for path in paths])
+        ttk.Button(btns, text="Импорт .svm…", command=import_svm).pack(side="left", padx=(6, 0))
         ttk.Button(btns, text="Поставить выбранные", style="Accent.TButton", command=go).pack(side="right", padx=(0, 6))
         win.grab_set()
 
@@ -12698,7 +12737,7 @@ class SetupsPage(ScrollPage):
     Для rFactor 2 вместо него — «Повторы»: редактор повторов (круги выбранных пилотов в новый .Vcr)."""
     TITLE = "Сетапы"
     MODERN = True
-    SUB = "Бесплатные сетапы из открытого репозитория. Зайдите на трассу в игре, потом нажмите кнопку: лаунчер возьмёт трассу и машину у оверлея, найдёт подходящие сетапы и положит выбранные в UserData\\player\\Settings. Уже имеющиеся файлы не перезаписываются."
+    SUB = "Бесплатные сетапы из нескольких каталогов. Зайдите на трассу в игре, потом нажмите кнопку: лаунчер возьмёт трассу и машину у оверлея, найдёт подходящие сетапы и положит выбранные в UserData\\player\\Settings. Уже имеющиеся файлы не перезаписываются."
     TITLE_RF2 = "Повторы rFactor 2"
     SUB_RF2 = "Соберите свой повтор: откройте любой повтор гонки, отметьте круги нужных пилотов — лаунчер запишет новый файл, где эти круги едут одновременно. Исходный повтор не меняется."
 
@@ -12749,6 +12788,12 @@ class SetupsPage(ScrollPage):
         sc.grid(row=0, column=0, sticky="nsew", padx=(0, 7))
         ttk.Label(sc, text="Зайдите на трассу с оверлеем для подбора по актуальной машине.", style="Dim.TLabel", wraplength=340, justify="left").pack(fill="x", pady=(0, 8))
         ttk.Button(sc, text="Подобрать сетапы для этой трассы и машины", style="Launch.TButton", command=p.download_setups).pack(fill="x", pady=(0, 4))
+        ttk.Label(sc, text="Или выбрать вручную", style="Dim.TLabel").pack(anchor="w", pady=(6, 3))
+        track_choice = tk.StringVar(value=next((name for name in setups.SETUP_TRACKS if current and setups.track_folder(name) == setups.track_folder(track)), ""))
+        car_choice = tk.StringVar(value=next((name for name in setups.SETUP_CARS if setups.car_key(name) == setups.car_key(car)), ""))
+        ttk.Combobox(sc, textvariable=track_choice, values=setups.SETUP_TRACKS, state="readonly").pack(fill="x", pady=(0, 4))
+        ttk.Combobox(sc, textvariable=car_choice, values=setups.SETUP_CARS, state="readonly").pack(fill="x", pady=(0, 4))
+        ttk.Button(sc, text="Найти выбранную комбинацию", command=lambda: p.download_setups(track_choice.get(), car_choice.get())).pack(fill="x", pady=(0, 4))
         p.setup_info = ttk.Label(sc, text="", style="Dim.TLabel", justify="left", wraplength=340)
         p.setup_info.pack(fill="x", pady=(4, 6))
         local = launcher_card_section(grid, "Свои сетапы")
@@ -12757,6 +12802,16 @@ class SetupsPage(ScrollPage):
         p.setups_dir_lab = ttk.Label(local, text="", style="Dim.TLabel", justify="left", wraplength=340)
         p.setups_dir_lab.pack(fill="x", pady=(4, 6))
         p.show_setups_dir()
+        from yassno_setup_sources import SOURCE_LINKS
+        sources = launcher_card_section(body, "Онлайн-каталоги")
+        sources.pack(fill="x", pady=(12, 0))
+        for name, url in SOURCE_LINKS.items():
+            line = tk.Frame(sources, bg=UI_PANEL)
+            line.pack(fill="x", pady=2)
+            hint = "Вход через Discord" if name == "Parc Ferme" else "Каталог Ultimate Setup Hub" if name == "LMUHub" else "Скачивание из лаунчера"
+            ttk.Label(line, text=name).pack(side="left", padx=(0, 12))
+            ttk.Label(line, text=hint, style="Dim.TLabel").pack(side="left")
+            ttk.Button(line, text="Открыть", command=lambda u=url: webbrowser.open(u)).pack(side="right")
 
 
 class AppsPage(ScrollPage):

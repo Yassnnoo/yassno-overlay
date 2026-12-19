@@ -1,6 +1,6 @@
 {
- "version": "4.0.2",
- "notes": "Режим перемещения: мягкая голубая полупрозрачная подсветка окон, синее оформление панели управления и кнопка «Закрепить и сохранить».",
+ "version": "4.0.3",
+ "notes": "LMU: единый подбор бесплатных сетапов из Ultimate Setup Hub (LMUHub), TSR, Parc Ferme и GitHub с автором, версией, рейтингом и установкой. Для Parc Ferme предусмотрено открытие карточки и импорт .svm.",
  "files": [
   "README.txt",
   "artwork/lmu-car-astonmartin.png",
@@ -106,6 +106,7 @@
   "yassno_readers.py",
   "yassno_rf2_cars.py",
   "yassno_route.py",
+  "yassno_setup_sources.py",
   "yassno_setups.py",
   "yassno_svgmap.py",
   "yassno_tyre_panel.py",

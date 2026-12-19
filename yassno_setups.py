@@ -20,6 +20,9 @@ TRACKS = [
     (r"bahrain|sakhir", "Bahrain"),
     (r"daytona", "Daytonarc"),
     (r"barcelona|catalunya", "Circuit De Barcelona"),
+    (r"watkins.*short|watkinsglen short", "Watkinsglen Short"),
+    (r"watkins[ _]?glen", "Watkins Glen International"),
+    (r"indianapolis|indy road", "Indianapolis Road Course"),
     (r"laguna", "Lagunaseca"),
     (r"long beach|longbeach", "Longbeach"),
     (r"ricard", "Paulricard"),
@@ -39,6 +42,19 @@ TRACKS = [
 # Машина → ключ. Ищем в «склеенном» тексте (без пробелов, подчёркиваний и дефисов, нижний регистр): название машины из игры,
 # имя файла сетапа и строка VehicleClassSetting из самого файла дают один и тот же ключ.
 CAR_KEYS = [
+    ("sc63", r"sc63"),
+    ("vantagegte", r"vantage.*gte|gte.*vantage"),
+    ("488gte", r"488gte|ferrari488"),
+    ("c8r", r"corvettec8r|chevroletc8r|c8r"),
+    ("rsr", r"911rsr|porschersr"),
+    ("genesis", r"gmr001|genesis"),
+    ("glickenhaus", r"glickenhaus|scg007|ssg007"),
+    ("isotta", r"isotta|tipo6"),
+    ("vanwall", r"vandervell|vanwall"),
+    ("adess", r"adess|ad25"),
+    ("duqueine", r"duqueine|d09"),
+    ("ginetta", r"ginetta|g61"),
+    ("camaro", r"camaro|zl1"),
     ("720s", r"720s|mclaren"),
     ("m4", r"m4"),
     ("bmwhybrid", r"bmw.*hybrid|mhybrid|hybmw"),
@@ -56,9 +72,8 @@ CAR_KEYS = [
     ("963", r"963"),
     ("9x8", r"9x8"),
     ("vseries", r"vseries|cadillac"),
-    ("gr010", r"gr010"),
+    ("gr010", r"gr0?10"),
     ("a424", r"a424"),
-    ("sc63", r"sc63"),
     ("oreca", r"oreca"),
 ]
 CAR_TOKENS = {"amr": "vantage", "rcf": "rcf", "hur": "huracan"}                 # короткие обозначения в именах файлов («HYMO … AMR SEB CQ»)
@@ -548,10 +563,26 @@ def download_pack(settings_root, track, vehicle, tree_fn=None, get_fn=None):
 
 
 # --- Выбор сетапов вручную: сначала список кандидатов, потом установка только отмеченных ---
-SOURCE_LABELS = {"local": "Из ваших папок", "pack": "Набор лаунчера (HYMO, ultimatesetuphub)", "net": "Из открытого репозитория"}
+# User-facing choices for finding setups without entering a live session.
+SETUP_TRACKS = ("Bahrain", "Barcelona", "Circuit of the Americas", "Daytona", "Fuji", "Fuji Speedway Classic", "Imola",
+                "Indianapolis Road Course", "Interlagos", "Laguna Seca", "Le Mans", "Long Beach", "Monza", "Paul Ricard",
+                "Portimão", "Qatar", "Road Atlanta", "Sebring", "Silverstone", "Spa-Francorchamps",
+                "Watkins Glen International", "Watkins Glen Short")
+SETUP_CARS = ("Aston Martin Vantage LMGT3", "BMW M4 LMGT3", "Chevrolet Corvette Z06 LMGT3.R", "Ferrari 296 LMGT3",
+              "Ford Mustang LMGT3", "Lamborghini Huracán LMGT3", "Lexus RC F LMGT3", "McLaren 720S LMGT3",
+              "Mercedes-AMG LMGT3", "Porsche 911 GT3 R", "Alpine A424", "Aston Martin Valkyrie AMR-LMH",
+              "BMW M Hybrid V8", "Cadillac V-Series.R", "Ferrari 499P", "Genesis GMR-001", "Glickenhaus SCG 007",
+              "Isotta Fraschini Tipo 6", "Lamborghini SC63", "Peugeot 9X8", "Porsche 963", "Toyota GR010 Hybrid",
+              "Vanwall Vandervell 680", "Oreca 07 Gibson LMP2", "ADESS AD25", "Duqueine D09", "Ginetta G61-LT-P3",
+              "Ligier JS P325", "Aston Martin Vantage GTE", "Chevrolet Corvette C8.R", "Ferrari 488 GTE",
+              "Porsche 911 RSR-19", "Chevrolet Camaro ZL1")
 
 
-def candidates(settings_root, track, vehicle, local_dirs, tree_fn=None):
+SOURCE_LABELS = {"local": "Из ваших папок", "pack": "Набор лаунчера", "net": "GitHub · seralaci",
+                 "ultimate": "Ultimate Setup Hub / LMUHub", "tsr": "Transatlantic Sim Racing", "parc": "Parc Ferme"}
+
+
+def candidates(settings_root, track, vehicle, local_dirs, tree_fn=None, include_community=False):
     """Список подходящих сетапов без скачивания: [{'source','name','ref','exists'}]. Одинаковые имена берутся один раз (свои папки главнее)."""
     tree_fn = tree_fn or fetch_json
     folder = track_folder(track)
@@ -603,6 +634,15 @@ def candidates(settings_root, track, vehicle, local_dirs, tree_fn=None):
             folder = folder or nf
     except Exception as e:
         errors.append(f"репозиторий: {e}")
+    if include_community and folder and key:
+        from yassno_setup_sources import community_candidates
+        entries, remote_errors = community_candidates(track, vehicle)
+        errors.extend(remote_errors)
+        for entry in entries:
+            # Keep source attribution even if two communities use the same filename.
+            name = entry["name"]
+            entry["exists"] = bool(dest and os.path.exists(os.path.join(dest, name)))
+            out.append(entry)
     return {"items": out, "folder": folder, "errors": errors}
 
 
@@ -613,11 +653,12 @@ def install_selected(settings_root, track, items, get_fn=None):
     saved, skipped, failed = [], [], []
     dest = settings_track_dir(settings_root, folder) if folder else None
     for it in items:
-        if dest is None:
-            failed.append(it["name"])
+        name = it["name"]
+        if dest is None or it.get("external") or not name.lower().endswith(".svm") or os.path.basename(name) != name or "\\" in name or ":" in name:
+            failed.append(name)
             continue
         os.makedirs(dest, exist_ok=True)
-        target = os.path.join(dest, it["name"])
+        target = os.path.join(dest, name)
         if os.path.exists(target):
             skipped.append(it["name"])
             continue
@@ -627,14 +668,23 @@ def install_selected(settings_root, track, items, get_fn=None):
                     data = f.read()
             elif it["source"] == "pack":
                 data = get_fn(PACK_RAW_URL + PACK_DIR + "/" + urllib.parse.quote(it["ref"]))
-            else:
+            elif it["source"] == "net":
                 data = get_fn(RAW_URL + urllib.parse.quote(it["ref"]))
-            if not looks_like_svm(data):
+            elif it["source"] in ("ultimate", "tsr"):
+                data = get_fn(it["ref"])
+            else:
+                failed.append(name)
+                continue
+            header = next((line for line in data[:800].decode("utf-8-sig", "ignore").splitlines()
+                           if line.lstrip().startswith("VehicleClassSetting")), "")
+            if not looks_like_svm(data) or (it.get("car_key") and car_key(header) != it["car_key"]):
                 failed.append(it["name"])
                 continue
-            with open(target, "wb") as f:
+            with open(target, "xb") as f:
                 f.write(data)
-            saved.append(it["name"])
+            saved.append(name)
+        except FileExistsError:
+            skipped.append(name)
         except Exception:
-            failed.append(it["name"])
+            failed.append(name)
     return {"saved": saved, "skipped": skipped, "failed": failed, "folder": dest}

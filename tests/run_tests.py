@@ -854,6 +854,58 @@ class SetupHubPack(unittest.TestCase):
             self.assertEqual((r2["saved"], len(r2["skipped"])), ([], 1))
 
 
+class CommunitySetups(unittest.TestCase):
+    def test_ultimate_filter_and_metadata(self):
+        import yassno_setup_sources as C
+        sid = "12345678-2222-3333-4444-123456789abc"
+        def get(url):
+            if url.endswith("cars"):
+                return [{"id": "m4", "manufacturer": "BMW", "model": "M4 GT3", "race_class": "LMGT3"},
+                        {"id": "hyper", "manufacturer": "BMW", "model": "M Hybrid V8", "race_class": "HYPERCAR"}]
+            if url.endswith("tracks"):
+                return [{"id": "fuji", "track_name": "Fuji Speedway"}]
+            self.assertIn("m4", url)
+            self.assertIn("fuji", url)
+            return {"items": [{"id": sid, "visibility": "public", "name": "Qualified", "files": [{"file_name": "BMW.svm"}],
+                              "game_version": {"version_string": "v1.5.0.2"}, "user": {"display_name": "Driver"},
+                              "metadata": {"lmu_setup_directory": "Fuji"}, "rating": 1000, "downloads": 20},
+                              {"id": sid, "visibility": "private", "files": [{"file_name": "Hidden.svm"}]}], "pagination": {"total": 2}}
+        rows = C.ultimate_candidates("Fuji", "BMW M4 LMGT3", get)
+        self.assertEqual(len(rows), 1)
+        self.assertEqual((rows[0]["name"], rows[0]["author"], rows[0]["version"]), ("BMW.svm", "Driver", "v1.5.0.2"))
+        self.assertTrue(rows[0]["ref"].endswith(sid))
+
+    def test_tsr_filter_and_parc_login(self):
+        import yassno_setup_sources as C
+        row = '<div class="sl-row"><div class="sl-track">Fuji Speedway</div><a class="sl-title" href="/setup-compare?lib=7">Race</a><span class="sl-car">BMW M4 LMGT3</span><span>by Driver</span><span>4 Nov 2026</span><a href="/setup-download.axd?id=7">Download</a></div>'
+        rows = C.tsr_candidates("Fuji", "BMW M4 GT3", lambda _: '<div class="sl-list">' + row)
+        self.assertEqual(len(rows), 1)
+        self.assertTrue(rows[0]["ref"].endswith("id=7"))
+        sid = "12345678-2222-3333-4444-123456789abc"
+        def get(url):
+            if "cars.getAll" in url:
+                data = [{"id": 1, "name": "Ford Mustang LMGT3"}]
+            elif "tracks.getAll" in url:
+                data = [{"id": 2, "name": "Fuji Speedway"}]
+            else:
+                data = {"items": [{"uuid": sid, "name": "Qualifying", "user": {"name": "Driver"}}]}
+            return {"result": {"data": {"json": data}}}
+        rows = C.parc_candidates("Fuji", "Ford Mustang", get)
+        self.assertTrue(rows[0]["external"])
+        self.assertEqual(rows[0]["url"], C.PARC + "/setups/" + sid)
+
+    def test_install_checks_vehicle_and_keeps_existing(self):
+        import tempfile
+        import yassno_setups as S
+        it = {"source": "ultimate", "name": "BMW.svm", "ref": "https://example.invalid/fixture", "car_key": "m4"}
+        wrong = b'VehicleClassSetting="Ferrari_296_LMGT3 GT3"\nUpgradeSetting=(1,0,0,0)\n'
+        correct = b'VehicleClassSetting="BMW_M4_LMGT3 GT3"\nUpgradeSetting=(1,0,0,0)\n'
+        with tempfile.TemporaryDirectory() as dest:
+            self.assertEqual(S.install_selected(dest, "Fuji", [it], lambda _: wrong)["failed"], ["BMW.svm"])
+            self.assertEqual(S.install_selected(dest, "Fuji", [it], lambda _: correct)["saved"], ["BMW.svm"])
+            self.assertEqual(S.install_selected(dest, "Fuji", [it], lambda _: wrong)["skipped"], ["BMW.svm"])
+
+
 from test_ets2_stats import *  # noqa: E402,F401,F403  (статистика ETS 2 из dll-плагина)
 from test_vcr import *  # noqa: E402,F401,F403  (повторы rFactor 2: разбор и пересборка .vcr)
 from test_ets2 import *  # noqa: E402,F401,F403  (проверки ETS2: структура телеметрии, карта, конвой, масштаб)
