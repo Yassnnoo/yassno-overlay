@@ -646,6 +646,37 @@ class StatsClear(unittest.TestCase):
 
 
 class LauncherLook(unittest.TestCase):
+    def test_lmu_car_covers(self):
+        H = yassno_launcher.HomePage
+        class ArtSelection:
+            lmu_track_art = H.lmu_track_art
+            lmu_car_art = staticmethod(H.lmu_car_art)
+            session_art = H.session_art
+            session_car_art = H.session_car_art
+        covers = ArtSelection()
+        models = {
+            "Ferrari_296GT3_2023": "ferrari",
+            "Lamborghini_Huracan_GT3_2024": "lamborghini",
+            "Mercedes_AMGGT3Evo_2025": "mercedes",
+            "BMW_M4_LMGT3_2023": "bmw",
+            "911GT3R_2024": "porsche",
+            "McLaren_720sGT3Evo_2023": "mclaren",
+            "Vantage_AMR_GT3Evo_2024": "astonmartin",
+            "Corvette_Z06GT3R_2023": "corvette",
+            "Ford_Mustang_GT3_2024": "ford",
+            "LexusRCF_GT3_2024": "lexus",
+        }
+        track = covers.lmu_track_art("Monza")
+        self.assertTrue(os.path.isfile(track))
+        for model, slug in models.items():
+            with self.subTest(model=model):
+                session = {"track": "Monza", "model": model, "cls": "LMGT3"}
+                self.assertEqual(covers.session_art("lmu", session), track)
+                self.assertEqual(os.path.basename(covers.session_car_art("lmu", session)), f"lmu-car-{slug}.png")
+        for model in ("Ferrari_499P_2023", "BMW_M_Hybrid_V8_2023", "Porsche_963_2023", "Ferrari_488GTE_LM_2023", "McLaren_720sGChallenge_2026", "Lamborghini_SC63_2024"):
+            self.assertEqual(covers.session_car_art("lmu", {"track": "Monza", "model": model}), "")
+        self.assertEqual(covers.session_car_art("lmu", {"track": "Monza", "model": "Ferrari", "cls": "HYPERCAR"}), "")
+
     """Цвет под игру, сцена предпросмотра, чипы статуса и анимации лаунчера."""
 
     def test_accent_per_game(self):

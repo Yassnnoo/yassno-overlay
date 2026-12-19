@@ -91,7 +91,7 @@ def _preload_pil():
 
 threading.Thread(target=_preload_pil, daemon=True).start()
 
-APP_VERSION = "4.0.0"
+APP_VERSION = "4.0.1"
 HERE = os.path.dirname(os.path.abspath(__file__))
 OVERLAY = os.path.join(HERE, "yassno_overlay.py")
 PROFILES = os.path.join(HERE, "profiles")
@@ -13923,15 +13923,21 @@ class HomePage(tk.Frame):
     def lmu_car_art(car):
         name = unicodedata.normalize("NFKD", str(car or "").casefold())
         name = "".join(c for c in name if not unicodedata.combining(c))
-        if "499p" in name or "sc63" in name or "sc 63" in name:
-            return ""
+        name = re.sub(r"[^a-z0-9]", "", name)
         models = {
-            "ferrari": ("296", "ferrari"),
-            "lamborghini": ("lamborghini", "huracan"),
-            "mercedes": ("mercedes", "amg gt3", "amg gt 3"),
+            "ferrari": ("ferrari296", "296gt3", "296lmgt3"),
+            "lamborghini": ("huracan",),
+            "mercedes": ("amggt3", "amglmgt3", "mercedesamg"),
+            "bmw": ("bmwm4", "m4gt3", "m4lmgt3"),
+            "porsche": ("911gt3r", "911lmgt3r", "911lmgt3"),
+            "mclaren": ("720sgt3", "720slmgt3"),
+            "astonmartin": ("vantageamrgt3", "vantagelmgt3", "vantageamrlmgt3", "vantagegt3"),
+            "corvette": ("z06gt3", "z06lmgt3", "corvettez06"),
+            "ford": ("mustanggt3", "mustanglmgt3", "fordmustang"),
+            "lexus": ("lexusrcf", "rcfgt3", "rcflmgt3"),
         }
         for slug, aliases in models.items():
-            if any(alias in name for alias in aliases):
+            if name == slug or any(alias in name for alias in aliases):
                 path = os.path.join(HERE, "artwork", f"lmu-car-{slug}.png")
                 return path if os.path.isfile(path) else ""
         return ""
@@ -13939,7 +13945,14 @@ class HomePage(tk.Frame):
     def session_car_art(self, game, session):
         if game != "lmu" or not session or not self.session_art(game, session):
             return ""
-        return self.lmu_car_art(" ".join(str(session.get(field) or "") for field in ("model", "car", "vehicle")))
+        cls = str(session.get("cls") or "").upper()
+        if cls in ("HYPERCAR", "GTE", "LMP2", "LMP3", "PACE"):
+            return ""
+        for field in ("model", "car", "vehicle"):
+            art = self.lmu_car_art(session.get(field))
+            if art:
+                return art
+        return ""
 
     def game_art(self, game):
         if game not in self._steam_art:
