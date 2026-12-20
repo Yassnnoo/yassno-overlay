@@ -1168,8 +1168,10 @@ def read_aero(buf, off):
     force = struct.unpack_from("<2d", buf, off + 508)
     loads = tuple(_f64(buf, off + 848 + i * 260 + 104) for i in range(4))
     accel = struct.unpack_from("<3d", buf, off + 208)
-    if not all(math.isfinite(v) for v in force + loads + accel):
+    if not all(math.isfinite(v) for v in accel):
         return None
+    if not all(math.isfinite(v) and abs(v) < 100000 for v in force):
+        force = (0.0, 0.0)
     flap = tuple(buf[off + 616:off + 618])
     if any(n > 1 for n in flap):
         return None

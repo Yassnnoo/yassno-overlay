@@ -172,6 +172,36 @@ class AeroTests(unittest.TestCase):
                 self.assertIsNone(tracker.result)
 
 
+    def test_lmu_calibrates_without_stopping_or_repeating_track_position(self):
+        tracker = O.AeroTracker()
+        me = dict(player=True, key=1, vehicle="car", speed=0, fuel=30, lap_dist=0)
+        aero = dict(damage=False, force=(0, 0), loads=None, accel=(0, 0, 0), flap=(0, 0))
+        frame = dict(game="lmu", track="test", session_start=1, cars=[me], aero=aero,
+                     inputs=dict(brk=0, steer=0), player_elapsed=0)
+        fuel_weight = me["fuel"] * .75 * 9.81 / 2
+        t = 0
+        for speed in (15, 23, 31, 39, 47, 55):
+            for accel in (0, 2):
+                for _ in range(5):
+                    t += .2
+                    me.update(speed=speed, lap_dist=me["lap_dist"] + 17)
+                    x = speed ** 2 / 2500
+                    aero.update(loads=(4000 + 1000*x + 150*accel + fuel_weight,
+                                       5000 + 2000*x - 150*accel + fuel_weight), accel=(0, 0, accel))
+                    frame["player_elapsed"] = t
+                    tracker.update(frame)
+        self.assertIsNone(tracker.static)
+        self.assertTrue(tracker.ready)
+        self.assertEqual(tracker.result, (0, 0, 0))
+        aero["damage"] = True
+        for i in range(8):
+            t += .2
+            me.update(speed=50, lap_dist=2000 + i * 19)
+            aero.update(loads=(4900 + fuel_weight, 6600 + fuel_weight), accel=(0, 0, 0))
+            frame["player_elapsed"] = t
+            tracker.update(frame)
+        self.assertEqual(tuple(round(v, 1) for v in tracker.result), (10, 20, 16.7))
+
 class Misc(unittest.TestCase):
     def test_session_clock(self):
         fr = {"label": "PRACTICE", "kind": "PRACTICE", "elapsed": 100.0, "end_et": 900.0, "max_laps": 0, "cars": []}

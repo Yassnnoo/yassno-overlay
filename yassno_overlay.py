@@ -38,7 +38,7 @@ Standings Overlay (v5) — таблица результатов поверх Le
     Ctrl+Shift+Y  — вид шин (подробная / компактная / износ)
 Нужен режим игры «Окно без рамки» (Borderless) или «В окне».
 """
-APP_VERSION = "4.0.7"
+APP_VERSION = "4.0.8"
 import argparse
 import bisect
 import collections
@@ -6259,13 +6259,16 @@ def _oil_color(t):
 
 
 class AeroTracker:
-    """Clean reference for the current car/session, sampled only in comparable conditions."""
+    """Estimate axle downforce against undamaged telemetry from the current car."""
+
     def __init__(self):
         self.key = None
         self.reset()
 
     def reset(self):
         self.clean = {}
+        self.load_samples = {}
+        self.load_models = {}
         self.static = None
         self.samples = collections.deque(maxlen=12)
         self.result = None
@@ -6274,6 +6277,98 @@ class AeroTracker:
         self.damage = None
         self.damage_state = None
         self.source = None
+        self.in_garage = False
+        self.ready = False
+        self.reason = "waiting"
+        self._fit_second = None
+
+    @staticmethod
+    def fuel_adjust(loads, fuel):
+        # Fuel weighs about .75 kg/L. Equal axle split is an approximation.
+        weight = fuel * .75 * 9.81 / 2
+        return tuple(v - weight for v in loads)
+
+    def direct_reference(self, speed, flap):
+        band = round(speed / 8)
+        # A nearby speed band on a different straight is usable after v²
+        # normalisation. Prefer the actual speed band whenever it is known.
+        for candidate in (band, band - 1, band + 1):
+            ref = self.clean.get((flap, candidate))
+            if ref and len(ref) >= 4:
+                return tuple(sorted(row[j] for row in ref)[len(ref) // 2] for j in range(2))
+        return None
+
+    def fit_load_model(self, flap):
+        """F = static load + aero coefficient * v² + acceleration weight transfer."""
+        groups = [q for (f, _, _), q in self.load_samples.items() if f == flap]
+        if not groups:
+            return None
+        # Give each speed/acceleration band equal weight; a long straight must
+        # not dominate the estimate of the low-speed intercept.
+        rows = [tuple(sum(r[j] for r in q) / len(q) for j in range(4)) for q in groups if len(q) >= 3]
+        if not rows:
+            return None
+        if self.static is not None:
+            # A stationary reading gives a direct intercept. Fit the remaining
+            # two coefficients without requiring several different speeds.
+            if sum(len(q) for q in groups) < 4:
+                return None
+            static = self.static
+            if max(r[0] for r in rows) < .20:
+                return None
+            dx = [r[0] for r in rows]
+            dz = [r[1] for r in rows]
+            y = [[r[2 + j] - static[j] for r in rows] for j in range(2)]
+        else:
+            if len(rows) < 5 or sum(len(q) for q in groups) < 18 or max(r[0] for r in rows) - min(r[0] for r in rows) < .35:
+                return None
+            mx = sum(r[0] for r in rows) / len(rows)
+            mz = sum(r[1] for r in rows) / len(rows)
+            dx = [r[0] - mx for r in rows]
+            dz = [r[1] - mz for r in rows]
+            means = [sum(r[2 + j] for r in rows) / len(rows) for j in range(2)]
+            y = [[r[2 + j] - means[j] for r in rows] for j in range(2)]
+        xx = sum(x*x for x in dx)
+        zz = sum(z*z for z in dz)
+        xz = sum(x*z for x, z in zip(dx, dz))
+        if xx < .01:
+            return None
+        det = xx * zz - xz*xz
+        model = []
+        for j in range(2):
+            xy = sum(x*v for x, v in zip(dx, y[j]))
+            zy = sum(z*v for z, v in zip(dz, y[j]))
+            if det > xx * zz * .05 and zz > .05:
+                aero = (xy * zz - zy * xz) / det
+                transfer = (zy * xx - xy * xz) / det
+            else:
+                # With little acceleration variation only use the aero slope.
+                if max(abs(r[1]) for r in rows) > .75:
+                    return None
+                aero, transfer = xy / xx, 0.0
+            intercept = static[j] if self.static is not None else means[j] - aero * mx - transfer * mz
+            if not (500 < intercept < 20000 and 100 < aero < 30000 and abs(transfer) < 3000):
+                return None
+            error = math.sqrt(sum((r[2 + j] - intercept - aero*r[0] - transfer*r[1])**2 for r in rows) / len(rows))
+            if error > max(350.0, aero * .35):
+                return None
+            model.append((intercept, aero, transfer))
+        return tuple(model)
+
+    def add_estimate(self, current, expected, reference, source):
+        if self.source == 0 and source == 1:
+            return
+        if self.source != source:
+            self.samples.clear()
+            self.result = None
+            self.source = source
+        if min(reference) <= 100:
+            return
+        lost = tuple(expected[i] - current[i] for i in range(2))
+        values = (lost[0] / reference[0], lost[1] / reference[1], sum(lost) / sum(reference))
+        self.samples.append(tuple(max(0., min(100., v * 100)) for v in values))
+        if len(self.samples) >= 5:
+            self.result = tuple(sorted(row[j] for row in self.samples)[len(self.samples) // 2] for j in range(3))
 
     def update(self, frame):
         me = next((c for c in frame.get("cars", ()) if c.get("player")), None)
@@ -6281,9 +6376,12 @@ class AeroTracker:
         if frame.get("game") not in ("lmu", "rf2") or not me or not a:
             self.status = "Нет данных"
             self.result = None
+            self.reason = "no telemetry"
             return
         key = (frame.get("game"), frame.get("track"), frame.get("session_start"), me.get("key"), me.get("vehicle"))
         t = frame.get("player_elapsed")
+        if t is None:
+            t = frame.get("elapsed")
         if t is None:
             return
         if key != self.key or t < self.last - 1:
@@ -6299,77 +6397,119 @@ class AeroTracker:
             self.result = None
             self.damage_state = damage_state
             self.source = None
+            if damaged:
+                self.load_models = {}
         self.damage = damaged
-        self.status = "Повреждение" if damaged else "Исправна" if self.result is not None else "Калибровка"
         speed, fuel = me["speed"], me.get("fuel", 0)
-        if me.get("garage") and not damaged:
+        garage = bool(me.get("garage"))
+        if garage and not self.in_garage and not damaged:
             self.clean.clear()
+            self.load_samples.clear()
+            self.load_models.clear()
             self.static = None
+            self.ready = False
             self.result = None
-        if not damaged and speed < 2 and a["loads"] and abs(a["accel"][1]) < .5:
-            self.static = (fuel, a["loads"])
-        if me.get("garage"):
-            return
+        self.in_garage = garage
         inp = frame.get("inputs") or {}
-        if speed < 40 or me.get("in_pits") or me.get("off_track") or not inp or inp.get("brk", 1) > .05 or abs(inp.get("steer", 1)) > .10:
-            return
         ax, ay, az = a["accel"]
-        if abs(ax) > 2 or abs(ay) > 1 or abs(az) > 4:
+        loads = self.fuel_adjust(a["loads"], fuel) if a["loads"] else None
+        force = a["force"]
+        valid_force = all(0 <= v < 100000 for v in force) and max(force) > 100
+        if not damaged:
+            # A clean car is the zero-loss reference. Keep collecting until
+            # there are sufficient data to estimate subsequent damage.
+            if valid_force or loads:
+                self.result = (0, 0, 0)
+            self.status = "Исправна" if self.ready else "Калибровка"
+            if not valid_force and not loads:
+                self.status = "Нет данных"
+                self.result = None
+            if speed < 2 and loads and abs(ay) < .7 and abs(az) < .7:
+                self.static = loads if self.static is None else tuple(.9 * old + .1 * new for old, new in zip(self.static, loads))
+        else:
+            self.status = "Повреждение" if self.ready else "Нет эталона"
+        if garage or me.get("in_pits") or me.get("off_track") or not inp or abs(inp.get("steer", 1)) > .2:
+            self.reason = "not on a straight"
+            return
+        if inp.get("brk", 1) > .12 or abs(ax) > 3 or abs(ay) > 2.5 or abs(az) > 7:
+            self.reason = "unstable load"
             return
         length = frame.get("track_len", 0)
         if length > 100:
             for car in frame["cars"]:
                 if car is me or car.get("in_pits") or car.get("garage"):
                     continue
-                gap = (car.get("lap_dist", 0) - me["lap_dist"]) % length
-                if 0 < gap < 80:
+                if 0 < (car.get("lap_dist", 0) - me["lap_dist"]) % length < 45:
+                    self.reason = "draft"
                     return
-        # Same stretch of track, speed band and flap state; fuel band and
-        # longitudinal acceleration matter especially for tyre-load estimates.
-        bin_key = (int(me["lap_dist"] / 60), round(speed / 5), round(az / 2), a["flap"])
-        keys = (bin_key, bin_key + (round(fuel / 5),))
-        scale = speed * speed
-        direct = tuple(v / scale for v in a["force"])
-        if not (all(0 <= v < 100000 for v in a["force"]) and
-                (all(v > 100 for v in a["force"]) or damaged and max(a["force"]) > 100)):
-            direct = None
-        loads = None
-        if self.static and a["loads"] and abs(fuel - self.static[0]) <= 20 and abs(az) <= 1:
-            # Approximate fuel mass correction, distributed over the two axles.
-            # Matching the fuel band keeps the remaining uncertainty limited.
-            fuel_load = (fuel - self.static[0]) * .75 * 9.81 / 2
-            dynamic = tuple(v - w - fuel_load for v, w in zip(a["loads"], self.static[1]))
-            if all(v > 200 for v in dynamic):
-                loads = tuple(v / scale for v in dynamic)
+        flap = a["flap"]
+        v2 = speed*speed
         if not damaged:
-            if not (direct or loads):
-                return
-            for k, val in zip(keys, (direct, loads)):
-                if val:
-                    queue = self.clean.setdefault(k, collections.deque(maxlen=12))
-                    queue.append(val)
-                    if len(queue) >= 4:
-                        self.result = (0, 0, 0)
-                        self.status = "Исправна"
+            if speed >= 25 and valid_force and min(force) > 100:
+                q = self.clean.setdefault((flap, round(speed / 8)), collections.deque(maxlen=32))
+                q.append(tuple(v / v2 for v in force))
+                if len(q) >= 4:
+                    self.ready = True
+            if loads and speed >= 5:
+                q = self.load_samples.setdefault((flap, round(speed / 8), round(az / 2)), collections.deque(maxlen=24))
+                q.append((v2 / 2500, az, *loads))
+                # Fit at most once per second while the car is clean.
+                if int(t) != getattr(self, "_fit_second", None):
+                    self._fit_second = int(t)
+                    model = self.fit_load_model(flap)
+                    if model:
+                        self.load_models[flap] = model
+                        self.ready = True
+            if self.ready:
+                self.status = "Исправна"
+            self.reason = "clean reference"
             return
-        for i, (k, current) in enumerate(zip(keys, (direct, loads))):
-            ref = self.clean.get(k)
-            if current is None or not ref or len(ref) < 4:
-                continue
-            if self.source == 0 and i == 1:
-                continue
-            if self.source != i:
-                self.samples.clear()
-                self.result = None
-                self.source = i
-            avg = tuple(sum(row[j] for row in ref) / len(ref) for j in range(2))
-            losses = (max(0., min(100., 100 * (1 - current[0] / avg[0]))),
-                      max(0., min(100., 100 * (1 - current[1] / avg[1]))),
-                      max(0., min(100., 100 * (1 - sum(current) / sum(avg)))))
-            self.samples.append(losses)
-            if len(self.samples) >= 5:
-                self.result = tuple(sorted(row[j] for row in self.samples)[len(self.samples) // 2] for j in range(3))
-            break
+        if speed < 25:
+            self.reason = "low speed"
+            return
+        ref = self.direct_reference(speed, flap)
+        if ref and valid_force:
+            expected = tuple(v * v2 for v in ref)
+            self.add_estimate(force, expected, expected, 0)
+            self.reason = "downforce channels"
+            return
+        model = self.load_models.get(flap)
+        if model is None:
+            model = self.fit_load_model(flap)
+            if model:
+                self.load_models[flap] = model
+        if model and loads:
+            reference = tuple(aero * v2 / 2500 for _, aero, _ in model)
+            expected = tuple(static + reference[i] + transfer * az for i, (static, _, transfer) in enumerate(model))
+            self.add_estimate(loads, expected, reference, 1)
+            self.ready = True
+            self.reason = "wheel loads"
+        else:
+            self.reason = "missing clean reference"
+            self.status = "Нет эталона"
+
+
+    def log_diagnostics(self, frame):
+        now = time.monotonic()
+        if now < getattr(self, "_next_log", 0):
+            return
+        self._next_log = now + 15
+        a = frame.get("aero") or {}
+        me = next((c for c in frame.get("cars", ()) if c.get("player")), {})
+        line = (f"{time.strftime('%H:%M:%S')} {self.status} | {self.reason} | "
+                f"speed={me.get('speed', 0)*3.6:.0f}km/h damage={a.get('damage_state')} "
+                f"force={a.get('force')} loads={a.get('loads')} accel={a.get('accel')} "
+                f"direct={sum(map(len, self.clean.values()))} load={sum(map(len, self.load_samples.values()))} "
+                f"static={self.static is not None} model={bool(self.load_models)} result={self.result}\n")
+        try:
+            folder = os.path.join(HERE, "logs")
+            os.makedirs(folder, exist_ok=True)
+            path = os.path.join(folder, "aero-" + frame["game"] + ".log")
+            mode = "w" if os.path.isfile(path) and os.path.getsize(path) > 256000 else "a"
+            with open(path, mode, encoding="utf-8") as file:
+                file.write(line)
+        except OSError:
+            pass
 
 
 aero_tracker = AeroTracker()
@@ -8828,6 +8968,8 @@ class Overlay:
                     alert_engine.update(frame, self.cfg)
                     if frame.get("game") in ("lmu", "rf2"):
                         aero_tracker.update(frame)
+                        if self.cfg.get("aero", False):
+                            aero_tracker.log_diagnostics(frame)
                 except Exception as e:
                     if not getattr(self, "_aux_err", False):
                         self._aux_err = True
