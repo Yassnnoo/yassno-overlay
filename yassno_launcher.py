@@ -91,7 +91,7 @@ def _preload_pil():
 
 threading.Thread(target=_preload_pil, daemon=True).start()
 
-APP_VERSION = "4.0.5"
+APP_VERSION = "4.0.6"
 HERE = os.path.dirname(os.path.abspath(__file__))
 OVERLAY = os.path.join(HERE, "yassno_overlay.py")
 PROFILES = os.path.join(HERE, "profiles")
@@ -242,6 +242,8 @@ MODES = {"stand_mode": [("table", "Таблица"), ("compact", "Компакт
 MAP_RADII = [200, 300, 500, 800, 1200]
 UPDATE_FILES = ("yassno_ir_setups.py", "iracing_setup_catalog.txt", "yassno_setup_sources.py", "yassno_setups.py", "yassno_move.py", "yassno_overlay.py", "yassno_launcher.py", "yassno_svgmap.py", "yassno_readers.py", "yassno_driver_tags.py", "yassno_tyre_panel.py", "yassno_native_map.py", "yassno-map-rust.exe", "yassno_ets2.py", "yassno_ets2_save.py", "yassno_ets2_stats.py", "yassno_route.py", "ets2_roads.txt", "ets2_cities.txt", "README.txt")
 BACKUP_DIR = os.path.join(HERE, "backup")
+UPDATE_INTERVAL_MS = 2 * 60 * 1000
+UPDATE_FOCUS_COOLDOWN = 30.0
 UPDATE_REPO, UPDATE_BRANCH = "Yassnnoo/yassno-overlay", "main"        # откуда лаунчер сам берёт обновления
 UPDATE_EXT = (".py", ".txt", ".png", ".cmd")
 UPDATE_BLOCK = ("profiles", "stats", "maps", "logs", "backup")        # свои данные обновление не трогает
@@ -1938,7 +1940,8 @@ def valid_hex(c):
 # язык интерфейса
 # ---------------------------------------------------------------------------
 LANG = "ru"
-EN = {}                                   # русская строка -> английская (заполняется ниже)
+EN = {
+    "Автоматически проверять обновления": "Automatically check for updates",}                                   # русская строка -> английская (заполняется ниже)
 EN_PREFIX = []                            # (русский префикс, английский префикс) для строк с подстановками
 EN_SUFFIX = []
 
@@ -11128,7 +11131,7 @@ class SettingsPage(ttk.Frame):
         ttk.Button(box, text="Установить из zip…", command=self.install_update).grid(row=1, column=0, sticky="w", padx=(0, 8))
         ttk.Button(box, text="Откатить", command=self.rollback).grid(row=1, column=1, sticky="w")
         ttk.Button(box, text="Проверить обновления", command=lambda: self.app.check_update(True)).grid(row=2, column=0, sticky="w", padx=(0, 8), pady=(8, 0))
-        Toggle(box, "Проверять при запуске лаунчера", self.v["auto_update"], bg=UI_PANEL).grid(row=3, column=0, columnspan=2, sticky="w", pady=(6, 0))
+        Toggle(box, "Автоматически проверять обновления", self.v["auto_update"], bg=UI_PANEL).grid(row=3, column=0, columnspan=2, sticky="w", pady=(6, 0))
         self.refresh_version()
 
         box = self.settings_card(P["data"], "Папки")
@@ -11349,8 +11352,11 @@ class SettingsPage(ttk.Frame):
 
     def apply(self):
         cfg = self.app.cfg
+        auto_update_before = cfg.get("auto_update", True)
         for k in ("win_start", "start_min", "min_tray", "close_tray", "stop_on_exit", "telemetry", "auto_update", "intro_anim", "ui_anim", "accent_by_game", "shadows", "perf_log"):
             cfg[k] = bool(self.v[k].get())
+        if cfg["auto_update"] and not auto_update_before:
+            self.app.check_update(False)
         global UI_ANIM, ACCENT_BY_GAME
         UI_ANIM = cfg["ui_anim"]
         if ACCENT_BY_GAME != cfg["accent_by_game"]:
@@ -14766,8 +14772,8 @@ class App:
         self.root.after(2500, self.install_stats_plugin)
         if "--minimized" in sys.argv or self.cfg.get("start_min_now"):
             self.root.after(400, self.start_hidden)
-        if self.cfg.get("auto_update", True):
-            self.root.after(4000, self.auto_check)
+        self.root.after(4000, self.auto_check)
+        self.root.bind("<FocusIn>", self.check_update_on_focus, add="+")
         threading.Thread(target=prune_backups, daemon=True).start()     # разовая уборка накопившихся копий
         if os.name == "nt" and "--minimized" not in sys.argv and not self.cfg.get("shortcut_asked"):
             self.root.after(2500, self.offer_shortcut)
@@ -15599,6 +15605,7 @@ class App:
         self.root.state("normal")
         self.root.lift()
         self.root.focus_force()
+        self.check_update_on_focus()
 
     def start_hidden(self):
         if self.cfg.get("min_tray") and tray_supported():
@@ -15640,16 +15647,34 @@ class App:
 
     # ---------- обновление из репозитория ----------
     def check_update(self, manual=False):
+        if getattr(self, "upd_busy", False):
+            return
+        if getattr(self, "_upd_checking", False):
+            if manual:
+                self._upd_manual_pending = True
+            return
+        now = time.monotonic()
+        last = getattr(self, "_upd_last_check", None)
+        if not manual and last is not None and now - last < UPDATE_FOCUS_COOLDOWN:
+            return
+        self._upd_checking = True
+        self._upd_last_check = now
+
         def work():
             info, err = check_online_update()
             self.tray_q.put(("upd_info", info, err, manual))
         threading.Thread(target=work, daemon=True).start()
 
     def auto_check(self):
-        """Тихая проверка в фоне при запуске и раз в 3 часа: окон не показывает, только подсвечивает чип версии."""
+        """Проверка при запуске и каждые две минуты, в том числе в трее."""
         if self.cfg.get("auto_update", True):
             self.check_update(False)
-        self.root.after(3 * 3600 * 1000, self.auto_check)
+        self.root.after(UPDATE_INTERVAL_MS, self.auto_check)
+
+    def check_update_on_focus(self, event=None):
+        if not self.cfg.get("auto_update", True) or self.root.state() != "normal":
+            return
+        self.check_update(False)
 
     def set_version_chip(self):
         info = getattr(self, "upd_info", None)
@@ -15673,6 +15698,9 @@ class App:
             self.check_update(True)
 
     def on_update_info(self, info, err, manual):
+        self._upd_checking = False
+        manual = manual or getattr(self, "_upd_manual_pending", False)
+        self._upd_manual_pending = False
         if err:
             if manual:
                 mb_error("Обновление", tr("Не удалось проверить обновления:") + "\n" + err)

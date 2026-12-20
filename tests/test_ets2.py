@@ -571,6 +571,37 @@ class UpdaterRef(unittest.TestCase):
         self.assertTrue(callable(L.head_sha))
 
 
+    def test_auto_check_schedule_and_focus(self):
+        from types import SimpleNamespace
+        from unittest.mock import Mock
+        L = yassno_launcher
+        app = SimpleNamespace(cfg={"auto_update": False}, check_update=Mock(),
+                              root=SimpleNamespace(after=Mock(), state=lambda: "normal"), auto_check=Mock())
+        L.App.auto_check(app)
+        app.check_update.assert_not_called()
+        app.root.after.assert_called_once_with(120000, app.auto_check)
+        app.cfg["auto_update"] = True
+        L.App.auto_check(app)
+        L.App.check_update_on_focus(app)
+        self.assertEqual(app.check_update.call_count, 2)
+
+    def test_checks_are_coalesced_and_manual_bypasses_cooldown(self):
+        from types import SimpleNamespace
+        from unittest.mock import patch
+        L = yassno_launcher
+        app = SimpleNamespace(upd_busy=False)
+        with patch.object(L.threading, "Thread") as thread, patch.object(L.time, "monotonic", return_value=100):
+            L.App.check_update(app)
+            L.App.check_update(app, True)
+            self.assertEqual(thread.call_count, 1)
+            self.assertTrue(app._upd_manual_pending)
+            app._upd_checking = False
+            L.App.check_update(app)
+            self.assertEqual(thread.call_count, 1)
+            L.App.check_update(app, True)
+            self.assertEqual(thread.call_count, 2)
+
+
 class NoBlankFrame(unittest.TestCase):
     """Перерисовка окна ETS2 не оставляет пустого холста: старые элементы стираются только после рисования новых."""
 
