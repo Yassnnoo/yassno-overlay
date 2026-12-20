@@ -91,7 +91,7 @@ def _preload_pil():
 
 threading.Thread(target=_preload_pil, daemon=True).start()
 
-APP_VERSION = "4.0.6"
+APP_VERSION = "4.0.7"
 HERE = os.path.dirname(os.path.abspath(__file__))
 OVERLAY = os.path.join(HERE, "yassno_overlay.py")
 PROFILES = os.path.join(HERE, "profiles")
@@ -261,8 +261,9 @@ def head_sha():
     """Хеш последнего коммита ветки (через API GitHub). По нему файлы берутся без задержки кэша raw.githubusercontent
     (по имени ветки свежий релиз виден только минут через пять). Не вышло — пустая строка, тогда качаем по ветке."""
     try:
-        req = urllib.request.Request(f"https://api.github.com/repos/{UPDATE_REPO}/commits/{UPDATE_BRANCH}",
-                                     headers={"User-Agent": "yassno-overlay-updater", "Accept": "application/vnd.github.sha"})
+        req = urllib.request.Request(f"https://api.github.com/repos/{UPDATE_REPO}/commits/{UPDATE_BRANCH}?t={time.time_ns()}",
+                                     headers={"User-Agent": "yassno-overlay-updater", "Accept": "application/vnd.github.sha",
+                                              "Cache-Control": "no-cache"})
         with urllib.request.urlopen(req, timeout=8) as r:
             sha = r.read(100).decode("ascii", "ignore").strip()
         return sha if re.fullmatch(r"[0-9a-f]{40}", sha) else ""

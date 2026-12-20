@@ -571,6 +571,17 @@ class UpdaterRef(unittest.TestCase):
         self.assertTrue(callable(L.head_sha))
 
 
+    def test_head_sha_requests_fresh_commit(self):
+        from unittest.mock import patch, MagicMock
+        L = yassno_launcher
+        response = MagicMock()
+        response.__enter__.return_value.read.return_value = b"a" * 40
+        with patch.object(L.urllib.request, "urlopen", return_value=response) as fetch:
+            self.assertEqual(L.head_sha(), "a" * 40)
+            request = fetch.call_args.args[0]
+            self.assertIn("/commits/main?t=", request.full_url)
+            self.assertEqual(request.get_header("Cache-control"), "no-cache")
+
     def test_auto_check_schedule_and_focus(self):
         from types import SimpleNamespace
         from unittest.mock import Mock
