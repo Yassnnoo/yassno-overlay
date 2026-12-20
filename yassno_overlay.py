@@ -38,7 +38,7 @@ Standings Overlay (v5) — таблица результатов поверх Le
     Ctrl+Shift+Y  — вид шин (подробная / компактная / износ)
 Нужен режим игры «Окно без рамки» (Borderless) или «В окне».
 """
-APP_VERSION = "4.0.10"
+APP_VERSION = "4.0.11"
 import argparse
 import bisect
 import collections
@@ -6268,11 +6268,13 @@ class AeroTracker:
     def reset(self):
         self.clean = {}
         self.load_samples = {}
+        self.load_local = {}
         self.load_models = {}
         self.load_kind = None
         self.static = None
-        self.samples = collections.deque(maxlen=12)
+        self.samples = collections.deque(maxlen=180)
         self.result = None
+        self.last_estimate_at = -1.0
         self.last = -1.0
         self.status = "Калибровка"
         self.damage = None
@@ -6356,20 +6358,69 @@ class AeroTracker:
             model.append((intercept, aero, transfer))
         return tuple(model)
 
+    @staticmethod
+    def median(values):
+        values = sorted(values)
+        n = len(values)
+        return (values[(n - 1) // 2] + values[n // 2]) / 2
+
+    def local_load_correction(self, flap, distance, speed, az, model):
+        """Compensate road profile using clean samples on the same stretch."""
+        pos, sp, acc = int(distance / 80), round(speed / 8), round(az / 2)
+        candidates = []
+        for p in (pos, pos - 1, pos + 1):
+            for v in (sp, sp - 1, sp + 1):
+                for z in (acc, acc - 1, acc + 1):
+                    q = self.load_local.get((flap, p, v, z))
+                    if q and len(q) >= 3:
+                        # Prefer an exact track segment, then the speed and acceleration.
+                        score = abs(p-pos)*4 + abs(v-sp)*2 + abs(z-acc)
+                        candidates.append((score, q))
+        if not candidates:
+            return (0., 0.)
+        _, rows = min(candidates, key=lambda x: x[0])
+        return tuple(self.median(row[2+i] - (static + aero*row[0] + transfer*row[1]) for row in rows)
+                     for i, (static, aero, transfer) in enumerate(model))
+
     def add_estimate(self, current, expected, reference, source):
         if self.source == 0 and source == 1:
             return
         if self.source != source:
             self.samples.clear()
             self.result = None
+            self.last_estimate_at = -1.0
             self.source = source
-        if min(reference) <= 100:
+        if min(reference) <= (450 if source == 1 else 100):
             return
-        lost = tuple(expected[i] - current[i] for i in range(2))
-        values = (lost[0] / reference[0], lost[1] / reference[1], sum(lost) / sum(reference))
-        self.samples.append(tuple(max(0., min(100., v * 100)) for v in values))
-        if len(self.samples) >= 5:
-            self.result = tuple(sorted(row[j] for row in self.samples)[len(self.samples) // 2] for j in range(3))
+        if self.samples and self.last - self.samples[-1][0] < .16:
+            return
+        lost = tuple(100 * (expected[i] - current[i]) / reference[i] for i in range(2))
+        # Preserve signed residuals until aggregation. Clipping every noisy
+        # observation to zero biases the estimate upward.
+        weight = reference[0] / sum(reference)
+        self.samples.append((self.last, lost[0], lost[1], weight))
+        if source == 1:
+            windows = {}
+            for sample in self.samples:
+                windows.setdefault(int(sample[0]), []).append(sample)
+            if len(self.samples) < 12 or len(windows) < 3:
+                return
+            if self.result is not None and self.last - self.last_estimate_at < 1:
+                return
+            # Each independent second has the same influence, regardless of
+            # how many accepted frames occurred there.
+            rows = [tuple(self.median(row[j] for row in window) for j in (1, 2, 3)) for window in windows.values()]
+        else:
+            if len(self.samples) < 5:
+                return
+            rows = [row[1:] for row in self.samples]
+        front, rear, balance = (self.median(row[j] for row in rows) for j in range(3))
+        total = front * balance + rear * (1 - balance)
+        estimate = tuple(max(0., min(100., value)) for value in (front, rear, total))
+        if self.result is not None and source == 1:
+            estimate = tuple(old + max(-3., min(3., .2 * (new - old))) for old, new in zip(self.result, estimate))
+        self.result = estimate
+        self.last_estimate_at = self.last
 
     def update(self, frame):
         me = next((c for c in frame.get("cars", ()) if c.get("player")), None)
@@ -6396,6 +6447,7 @@ class AeroTracker:
         if damage_state != self.damage_state:
             self.samples.clear()
             self.result = None
+            self.last_estimate_at = -1.0
             self.damage_state = damage_state
             self.source = None
         self.damage = damaged
@@ -6404,6 +6456,7 @@ class AeroTracker:
         if garage and not self.in_garage and not damaged:
             self.clean.clear()
             self.load_samples.clear()
+            self.load_local.clear()
             self.load_models.clear()
             self.static = None
             self.ready = False
@@ -6417,6 +6470,7 @@ class AeroTracker:
             if kind != self.load_kind:
                 self.load_kind = kind
                 self.load_samples.clear()
+                self.load_local.clear()
                 self.load_models.clear()
                 self.static = None
                 self.ready = any(len(ref) >= 4 for ref in self.clean.values())
@@ -6473,7 +6527,11 @@ class AeroTracker:
                     self.ready = True
             if loads and speed >= 5:
                 q = self.load_samples.setdefault((flap, round(speed / 8), round(az / 2)), collections.deque(maxlen=24))
-                q.append((v2 / 2500, az, *loads))
+                sample = (v2 / 2500, az, *loads)
+                q.append(sample)
+                local_key = (flap, int(me.get("lap_dist", 0) / 80), round(speed / 8), round(az / 2))
+                local = self.load_local.setdefault(local_key, collections.deque(maxlen=16))
+                local.append(sample)
                 # Fit at most once per second while the car is clean.
                 if int(t) != getattr(self, "_fit_second", None):
                     self._fit_second = int(t)
@@ -6506,8 +6564,19 @@ class AeroTracker:
             if model:
                 self.load_models[flap] = model
         if model and loads:
+            if speed < 35 or abs(ax) > 2.0 or abs(ay) > 1.5 or abs(az) > 4.0 or inp.get("brk", 1) > .05:
+                self.reason = "waiting for steady straight"
+                return
+            # Do not extrapolate the suspension model far beyond observed speeds.
+            band = round(speed / 8)
+            if not any(f == flap and abs(v - band) <= 2 and len(q) >= 3
+                       for (f, v, _), q in self.load_samples.items()):
+                self.reason = "speed outside reference"
+                return
             reference = tuple(aero * v2 / 2500 for _, aero, _ in model)
-            expected = tuple(static + reference[i] + transfer * az for i, (static, _, transfer) in enumerate(model))
+            correction = self.local_load_correction(flap, me.get("lap_dist", 0), speed, az, model)
+            expected = tuple(static + reference[i] + transfer * az + correction[i]
+                             for i, (static, _, transfer) in enumerate(model))
             self.add_estimate(loads, expected, reference, 1)
             self.ready = True
             self.reason = self.load_kind + " loads"
@@ -6527,7 +6596,7 @@ class AeroTracker:
                 f"speed={me.get('speed', 0)*3.6:.0f}km/h damage={a.get('damage_state')} wheel_damage={a.get('wheel_damage')} "
                 f"force={a.get('force')} loads={a.get('loads')} source={a.get('load_source')} accel={a.get('accel')} "
                 f"direct={sum(map(len, self.clean.values()))} load={sum(map(len, self.load_samples.values()))} "
-                f"static={self.static is not None} model={bool(self.load_models)} result={self.result}\n")
+                f"static={self.static is not None} model={bool(self.load_models)} samples={len(self.samples)} result={self.result}\n")
         try:
             folder = os.path.join(HERE, "logs")
             os.makedirs(folder, exist_ok=True)

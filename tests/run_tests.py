@@ -171,7 +171,7 @@ class AeroTests(unittest.TestCase):
                 aero["damage"] = True
                 aero["force"] = (900, 1600) if game == "rf2" else (0, 0)
                 aero["loads"] = (4900, 5600)
-                for i in range(8, 16):
+                for i in range(8, 28):
                     frame["player_elapsed"] = i * .2
                     tracker.update(frame)
                 self.assertEqual(tuple(round(v, 1) for v in tracker.result), (10, 20, 16.7))
@@ -202,7 +202,7 @@ class AeroTests(unittest.TestCase):
         self.assertTrue(tracker.ready)
         self.assertEqual(tracker.result, (0, 0, 0))
         aero["damage"] = True
-        for i in range(8):
+        for i in range(20):
             t += .2
             me.update(speed=50, lap_dist=2000 + i * 19)
             aero.update(loads=(4900 + fuel_weight, 6600 + fuel_weight), accel=(0, 0, 0))
@@ -214,6 +214,18 @@ class AeroTests(unittest.TestCase):
         tracker.update(frame)
         self.assertIsNone(tracker.result)
         self.assertEqual(tracker.reason, "wheel damage")
+
+    def test_suspension_estimate_ignores_short_load_spikes(self):
+        tracker = O.AeroTracker()
+        for i in range(20):
+            tracker.last = i * .2
+            tracker.add_estimate((900, 1600), (1000, 2000), (1000, 2000), 1)
+        self.assertEqual(tuple(round(v, 1) for v in tracker.result), (10, 20, 16.7))
+        # Short kerb/load-transfer disturbances must not rewrite the damage estimate.
+        for i in range(20, 25):
+            tracker.last = i * .2
+            tracker.add_estimate((1500, 2600), (1000, 2000), (1000, 2000), 1)
+        self.assertEqual(tuple(round(v, 1) for v in tracker.result), (10, 20, 16.7))
 
 class Misc(unittest.TestCase):
     def test_session_clock(self):
