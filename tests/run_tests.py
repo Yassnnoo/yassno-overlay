@@ -139,6 +139,14 @@ class AeroTests(unittest.TestCase):
             struct.pack_into("<d", raw, 848 + i * 260 + 104, 2000)
         self.assertEqual(read_aero(raw, 0)["force"], (1000, 2000))
         self.assertEqual(read_aero(raw, 0)["loads"], (4000, 4000))
+        self.assertEqual(read_aero(raw, 0)["load_source"], "tyre")
+        for i in range(4):
+            struct.pack_into("<d", raw, 848 + i * 260 + 104, 0)
+            struct.pack_into("<d", raw, 848 + i * 260 + 16, 3400 + i * 100)
+        self.assertEqual(read_aero(raw, 0)["loads"], (6900, 7300))
+        self.assertEqual(read_aero(raw, 0)["load_source"], "suspension")
+        raw[848+178] = 1
+        self.assertTrue(read_aero(raw, 0)["wheel_damage"])
         raw[544] = 1
         self.assertTrue(read_aero(raw, 0)["damage"])
         raw[544] = 255
@@ -175,7 +183,7 @@ class AeroTests(unittest.TestCase):
     def test_lmu_calibrates_without_stopping_or_repeating_track_position(self):
         tracker = O.AeroTracker()
         me = dict(player=True, key=1, vehicle="car", speed=0, fuel=30, lap_dist=0)
-        aero = dict(damage=False, force=(0, 0), loads=None, accel=(0, 0, 0), flap=(0, 0))
+        aero = dict(damage=False, force=(0, 0), loads=None, load_source="suspension", accel=(0, 0, 0), flap=(0, 0))
         frame = dict(game="lmu", track="test", session_start=1, cars=[me], aero=aero,
                      inputs=dict(brk=0, steer=0), player_elapsed=0)
         fuel_weight = me["fuel"] * .75 * 9.81 / 2
@@ -201,6 +209,11 @@ class AeroTests(unittest.TestCase):
             frame["player_elapsed"] = t
             tracker.update(frame)
         self.assertEqual(tuple(round(v, 1) for v in tracker.result), (10, 20, 16.7))
+        aero["wheel_damage"] = True
+        frame["player_elapsed"] = t + .2
+        tracker.update(frame)
+        self.assertIsNone(tracker.result)
+        self.assertEqual(tracker.reason, "wheel damage")
 
 class Misc(unittest.TestCase):
     def test_session_clock(self):

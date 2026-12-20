@@ -91,7 +91,7 @@ def _preload_pil():
 
 threading.Thread(target=_preload_pil, daemon=True).start()
 
-APP_VERSION = "4.0.9"
+APP_VERSION = "4.0.10"
 HERE = os.path.dirname(os.path.abspath(__file__))
 OVERLAY = os.path.join(HERE, "yassno_overlay.py")
 PROFILES = os.path.join(HERE, "profiles")
@@ -198,7 +198,7 @@ PAGE_NOTES = {
     "delta": "На сколько секунд вы быстрее (зелёный) или медленнее (красный) лучшего круга в этой же точке трассы. Нужен один чистый круг без боксов.",
     "alerts": "Плашка появляется, только когда есть что сказать: жёлтый флаг, штраф, мало топлива или энергии, перегрев шин и тормозов, дождь, последний круг.",
     "tyres": "Температура, давление, остаток протектора и температура тормозов по каждому колесу.",
-    "aero": "Оценка потери прижимной силы относительно исправной машины. Эталон собирается во время обычной езды, даже без остановки. Если нет данных прижима, используются нагрузки на колёса. Сначала проедьте несколько чистых участков на разных скоростях.",
+    "aero": "Оценка потери прижимной силы относительно исправной машины. Эталон собирается во время обычной езды, даже без остановки. Если нет данных прижима, используются нагрузки на колёса или подвеску. Сначала проедьте несколько чистых участков на разных скоростях.",
     "engine": "Температура воды и масла, расход топлива и остаток резины по каждому колесу. Виды: обычный, компактный (одна строка), циферблаты.",
     "pitplan": "Стинт, на сколько кругов хватит топлива и энергии, когда заезжать, таймеры пит-лейна и стоянки, время за рулём у каждого пилота.",
     "sesstime": "Название сессии (практика, квалификация, гонка) и таймер: сколько осталось, какой круг или сколько прошло. Те же данные, что в шапке таблицы, но отдельным окном.",
@@ -14181,7 +14181,13 @@ class HomePage(tk.Frame):
         if game != "lmu" or not session or not self.session_art(game, session):
             return ""
         cls = str(session.get("cls") or "").upper()
-        if cls in ("HYPERCAR", "GTE", "LMP2", "LMP3", "PACE"):
+        if cls == "GTE":
+            name = re.sub(r"[^a-z0-9]", "", str(session.get("model") or session.get("car") or "").casefold())
+            if "vantage" in name and ("astonmartin" in name or "amr" in name):
+                path = os.path.join(HERE, "artwork", "lmu-car-astonmartin-gte.png")
+                return path if os.path.isfile(path) else ""
+            return ""
+        if cls in ("HYPERCAR", "LMP2", "LMP3", "PACE"):
             return ""
         for field in ("model", "car", "vehicle"):
             art = self.lmu_car_art(session.get(field))

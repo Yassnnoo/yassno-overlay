@@ -1,8 +1,9 @@
 {
- "version": "4.0.9",
- "notes": "LMU: добавлено 12 сетапов HYMO и P1Doks 1.4.2 для Lamborghini Huracán GT3 Evo2 на Road Atlanta.",
+ "version": "4.0.10",
+ "notes": "LMU: исправлен источник данных потери прижима — при пустых каналах аэродинамики и шин используются реальные нагрузки подвески. Добавлена отдельная иллюстрация Aston Martin Vantage AMR GTE.",
  "files": [
   "README.txt",
+  "artwork/lmu-car-astonmartin-gte.png",
   "artwork/lmu-car-astonmartin.png",
   "artwork/lmu-car-bmw.png",
   "artwork/lmu-car-corvette.png",

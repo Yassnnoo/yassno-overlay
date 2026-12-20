@@ -38,7 +38,7 @@ Standings Overlay (v5) — таблица результатов поверх Le
     Ctrl+Shift+Y  — вид шин (подробная / компактная / износ)
 Нужен режим игры «Окно без рамки» (Borderless) или «В окне».
 """
-APP_VERSION = "4.0.9"
+APP_VERSION = "4.0.10"
 import argparse
 import bisect
 import collections
@@ -6269,6 +6269,7 @@ class AeroTracker:
         self.clean = {}
         self.load_samples = {}
         self.load_models = {}
+        self.load_kind = None
         self.static = None
         self.samples = collections.deque(maxlen=12)
         self.result = None
@@ -6397,8 +6398,6 @@ class AeroTracker:
             self.result = None
             self.damage_state = damage_state
             self.source = None
-            if damaged:
-                self.load_models = {}
         self.damage = damaged
         speed, fuel = me["speed"], me.get("fuel", 0)
         garage = bool(me.get("garage"))
@@ -6413,8 +6412,30 @@ class AeroTracker:
         inp = frame.get("inputs") or {}
         ax, ay, az = a["accel"]
         loads = self.fuel_adjust(a["loads"], fuel) if a["loads"] else None
+        if loads:
+            kind = a.get("load_source", "tyre")
+            if kind != self.load_kind:
+                self.load_kind = kind
+                self.load_samples.clear()
+                self.load_models.clear()
+                self.static = None
+                self.ready = any(len(ref) >= 4 for ref in self.clean.values())
+                if self.source == 1:
+                    self.samples.clear()
+                    self.result = None
+                    self.source = None
         force = a["force"]
         valid_force = all(0 <= v < 100000 for v in force) and max(force) > 100
+        if a.get("wheel_damage"):
+            # A detached or flat wheel alters its pushrod force independently
+            # of aero. Do not contaminate the clean model or display a false loss.
+            loads = None
+            if not valid_force:
+                self.result = None
+                self.samples.clear()
+                self.status = "Колёса поврежд."
+                self.reason = "wheel damage"
+                return
         if not damaged:
             # A clean car is the zero-loss reference. Keep collecting until
             # there are sufficient data to estimate subsequent damage.
@@ -6473,6 +6494,12 @@ class AeroTracker:
             self.add_estimate(force, expected, expected, 0)
             self.reason = "downforce channels"
             return
+        if a.get("wheel_damage"):
+            self.result = None
+            self.samples.clear()
+            self.status = "Колёса поврежд."
+            self.reason = "wheel damage"
+            return
         model = self.load_models.get(flap)
         if model is None:
             model = self.fit_load_model(flap)
@@ -6483,7 +6510,7 @@ class AeroTracker:
             expected = tuple(static + reference[i] + transfer * az for i, (static, _, transfer) in enumerate(model))
             self.add_estimate(loads, expected, reference, 1)
             self.ready = True
-            self.reason = "wheel loads"
+            self.reason = self.load_kind + " loads"
         else:
             self.reason = "missing clean reference"
             self.status = "Нет эталона"
@@ -6497,8 +6524,8 @@ class AeroTracker:
         a = frame.get("aero") or {}
         me = next((c for c in frame.get("cars", ()) if c.get("player")), {})
         line = (f"{time.strftime('%H:%M:%S')} {self.status} | {self.reason} | "
-                f"speed={me.get('speed', 0)*3.6:.0f}km/h damage={a.get('damage_state')} "
-                f"force={a.get('force')} loads={a.get('loads')} accel={a.get('accel')} "
+                f"speed={me.get('speed', 0)*3.6:.0f}km/h damage={a.get('damage_state')} wheel_damage={a.get('wheel_damage')} "
+                f"force={a.get('force')} loads={a.get('loads')} source={a.get('load_source')} accel={a.get('accel')} "
                 f"direct={sum(map(len, self.clean.values()))} load={sum(map(len, self.load_samples.values()))} "
                 f"static={self.static is not None} model={bool(self.load_models)} result={self.result}\n")
         try:
@@ -6522,7 +6549,11 @@ class AeroWindow(SimpleWindow):
     def draw(self, frame):
         demo = not self.main.locked or bool(frame and frame.get("aero_demo"))
         values = (3, 11, 7) if demo else aero_tracker.result
-        status = "Оценка" if demo or values and aero_tracker.damage else aero_tracker.status
+        status = aero_tracker.status
+        if demo or (values is not None and aero_tracker.damage):
+            status = "Оценка"
+            if not demo and aero_tracker.source == 1 and aero_tracker.load_kind == "suspension":
+                status = "Оценка подв."
         c, _ = _card(self, "ПРИЖИМ", status)
         W, rh = self.width, self.rh
         for i, label in enumerate(("Передняя", "Задняя", "Общая")):

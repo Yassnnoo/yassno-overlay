@@ -721,6 +721,8 @@ class LauncherLook(unittest.TestCase):
         for model in ("Ferrari_499P_2023", "BMW_M_Hybrid_V8_2023", "Porsche_963_2023", "Ferrari_488GTE_LM_2023", "McLaren_720sGChallenge_2026", "Lamborghini_SC63_2024"):
             self.assertEqual(covers.session_car_art("lmu", {"track": "Monza", "model": model}), "")
         self.assertEqual(covers.session_car_art("lmu", {"track": "Monza", "model": "Ferrari", "cls": "HYPERCAR"}), "")
+        gte = {"track": "Circuit de la Sarthe", "model": "Aston Martin Vantage AMR", "car": "ORT by TF #25:LM", "cls": "GTE"}
+        self.assertEqual(os.path.basename(covers.session_car_art("lmu", gte)), "lmu-car-astonmartin-gte.png")
 
     """Цвет под игру, сцена предпросмотра, чипы статуса и анимации лаунчера."""
 

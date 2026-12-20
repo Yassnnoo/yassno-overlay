@@ -1167,17 +1167,24 @@ def read_aero(buf, off):
         return None
     force = struct.unpack_from("<2d", buf, off + 508)
     loads = tuple(_f64(buf, off + 848 + i * 260 + 104) for i in range(4))
+    load_source = "tyre"
+    if not all(100 < v < 30000 for v in loads):
+        # LMU currently leaves mTireLoad and the direct downforce channels at
+        # zero, but still publishes the pushrod forces (mSuspForce).
+        loads = tuple(abs(_f64(buf, off + 848 + i * 260 + 16)) for i in range(4))
+        load_source = "suspension"
     accel = struct.unpack_from("<3d", buf, off + 208)
     if not all(math.isfinite(v) for v in accel):
         return None
     if not all(math.isfinite(v) and abs(v) < 100000 for v in force):
         force = (0.0, 0.0)
     flap = tuple(buf[off + 616:off + 618])
+    wheel_damage = any(buf[off + 848 + i * 260 + j] == 1 for i in range(4) for j in (177, 178))
     if any(n > 1 for n in flap):
         return None
     return {"damage": any(dents) or bool(detached), "damage_state": (dents, detached), "force": tuple(abs(v) for v in force),
             "loads": (sum(loads[:2]), sum(loads[2:])) if all(100 < v < 30000 for v in loads) else None,
-            "accel": accel, "flap": flap}
+            "load_source": load_source, "wheel_damage": wheel_damage, "accel": accel, "flap": flap}
 
 
 def read_inputs(buf, off):
