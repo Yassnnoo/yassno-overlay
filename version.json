@@ -1,6 +1,6 @@
 {
- "version": "4.0.8",
- "notes": "Исправлена калибровка панели потери прижима LMU и rFactor 2: эталон собирается в движении, при отсутствии прямых данных вычисляется модель нагрузки на колёса с учётом скорости и ускорения.",
+ "version": "4.0.9",
+ "notes": "LMU: добавлено 12 сетапов HYMO и P1Doks 1.4.2 для Lamborghini Huracán GT3 Evo2 на Road Atlanta.",
  "files": [
   "README.txt",
   "artwork/lmu-car-astonmartin.png",
