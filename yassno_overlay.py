@@ -38,7 +38,7 @@ Standings Overlay (v5) — таблица результатов поверх Le
     Ctrl+Shift+Y  — вид шин (подробная / компактная / износ)
 Нужен режим игры «Окно без рамки» (Borderless) или «В окне».
 """
-APP_VERSION = "4.0.4"
+APP_VERSION = "4.0.5"
 import argparse
 import bisect
 import collections
@@ -1477,10 +1477,10 @@ DEFAULT_THEME = {"accent": "#f2b705", "text": "#eef1f5", "dim": "#8791a0", "pane
                  "background": "#0b0e13", "border": "#2a3140", "me": "#4da3ff",
                  "throttle": "#2ee26d", "brake": "#ff3b30", "clutch": "#4a90ff"}
 ELEMENTS = ("standings", "relative", "pedals", "shiftlight", "trackmap", "radar", "weather", "lights", "limiter", "fuel",
-            "delta", "alerts", "tyres", "pitplan", "gaps", "engine", "sesstime", "clock", "speedo", "laplog", "micro", "bestlap")
+            "delta", "alerts", "tyres", "pitplan", "gaps", "engine", "sesstime", "clock", "speedo", "laplog", "micro", "bestlap", "aero")
 LAYOUT_POS = ("x", "y", "rel_x", "rel_y", "ped_x", "ped_y", "map_x", "map_y", "radar_x", "radar_y", "wx_x", "wx_y",
               "lights_x", "lights_y", "lim_x", "lim_y", "fuel_x", "fuel_y", "delta_x", "delta_y", "alerts_x", "alerts_y",
-              "tyres_x", "tyres_y", "pitplan_x", "pitplan_y", "gaps_x", "gaps_y", "engine_x", "engine_y", "sesstime_x", "sesstime_y", "clock_x", "clock_y", "speedo_x", "speedo_y", "laplog_x", "laplog_y", "micro_x", "micro_y", "bestlap_x", "bestlap_y")
+              "tyres_x", "tyres_y", "pitplan_x", "pitplan_y", "gaps_x", "gaps_y", "engine_x", "engine_y", "sesstime_x", "sesstime_y", "clock_x", "clock_y", "speedo_x", "speedo_y", "laplog_x", "laplog_y", "micro_x", "micro_y", "bestlap_x", "bestlap_y", "aero_x", "aero_y")
 LAYOUT_SCALE = tuple("scale_" + e for e in ELEMENTS) + ("map_scale", "fuel_scale") + tuple("sx_" + e for e in ELEMENTS) + tuple("sy_" + e for e in ELEMENTS)
 LAYOUT_KEYS = ELEMENTS + ("stand_mode", "map_mode", "delta_view", "delta_theme", "tyres_view", "engine_view", "speedo_view", "speedo_max", "laplog_count", "laplog_best", "laplog_delta", "laplog_temp", "laplog_ref", "laplog_newest") + LAYOUT_POS + LAYOUT_SCALE
 SCREEN_KEYS = LAYOUT_POS + tuple("sx_" + e for e in ELEMENTS) + tuple("sy_" + e for e in ELEMENTS)
@@ -2001,7 +2001,7 @@ SCALE_SPEC = {"trackmap": ("map_scale", 0.5, 3.0, 1.0), "radar": ("radar_scale",
 OVERLAY_NAMES = {"standings": "Таблица", "relative": "Релатив", "pedals": "Ввод", "trackmap": "Карта", "radar": "Радар",
                  "weather": "Погода", "lights": "Огни", "limiter": "Лимитер", "fuel": "Топливо", "delta": "Дельта",
                  "alerts": "Предупреждения", "tyres": "Шины", "pitplan": "План пит-стопа", "gaps": "Отрывы",
-                 "engine": "Двигатель", "sesstime": "Время сессии", "clock": "Часы", "speedo": "Спидометр", "laplog": "Журнал кругов", "micro": "Микро-сектора", "bestlap": "Лучший круг"}
+                 "engine": "Двигатель", "sesstime": "Время сессии", "clock": "Часы", "speedo": "Спидометр", "laplog": "Журнал кругов", "micro": "Микро-сектора", "bestlap": "Лучший круг", "aero": "Прижим"}
 
 
 EDGE = 9                                                        # ширина полосы у края окна, за которую его растягивают
@@ -6258,6 +6258,146 @@ def _oil_color(t):
     return "#4da3ff" if t < 80 else "#2ee26d" if t < 120 else "#ffc107" if t < 135 else "#ff3b30"
 
 
+class AeroTracker:
+    """Clean reference for the current car/session, sampled only in comparable conditions."""
+    def __init__(self):
+        self.key = None
+        self.reset()
+
+    def reset(self):
+        self.clean = {}
+        self.static = None
+        self.samples = collections.deque(maxlen=12)
+        self.result = None
+        self.last = -1.0
+        self.status = "Калибровка"
+        self.damage = None
+        self.damage_state = None
+        self.source = None
+
+    def update(self, frame):
+        me = next((c for c in frame.get("cars", ()) if c.get("player")), None)
+        a = frame.get("aero")
+        if frame.get("game") not in ("lmu", "rf2") or not me or not a:
+            self.status = "Нет данных"
+            self.result = None
+            return
+        key = (frame.get("game"), frame.get("track"), frame.get("session_start"), me.get("key"), me.get("vehicle"))
+        t = frame.get("player_elapsed")
+        if t is None:
+            return
+        if key != self.key or t < self.last - 1:
+            self.key = key
+            self.reset()
+        if t < self.last + .10:
+            return
+        self.last = t
+        damaged = a["damage"]
+        damage_state = a.get("damage_state", damaged)
+        if damage_state != self.damage_state:
+            self.samples.clear()
+            self.result = None
+            self.damage_state = damage_state
+            self.source = None
+        self.damage = damaged
+        self.status = "Повреждение" if damaged else "Исправна" if self.result is not None else "Калибровка"
+        speed, fuel = me["speed"], me.get("fuel", 0)
+        if me.get("garage") and not damaged:
+            self.clean.clear()
+            self.static = None
+            self.result = None
+        if not damaged and speed < 2 and a["loads"] and abs(a["accel"][1]) < .5:
+            self.static = (fuel, a["loads"])
+        if me.get("garage"):
+            return
+        inp = frame.get("inputs") or {}
+        if speed < 40 or me.get("in_pits") or me.get("off_track") or not inp or inp.get("brk", 1) > .05 or abs(inp.get("steer", 1)) > .10:
+            return
+        ax, ay, az = a["accel"]
+        if abs(ax) > 2 or abs(ay) > 1 or abs(az) > 4:
+            return
+        length = frame.get("track_len", 0)
+        if length > 100:
+            for car in frame["cars"]:
+                if car is me or car.get("in_pits") or car.get("garage"):
+                    continue
+                gap = (car.get("lap_dist", 0) - me["lap_dist"]) % length
+                if 0 < gap < 80:
+                    return
+        # Same stretch of track, speed band and flap state; fuel band and
+        # longitudinal acceleration matter especially for tyre-load estimates.
+        bin_key = (int(me["lap_dist"] / 60), round(speed / 5), round(az / 2), a["flap"])
+        keys = (bin_key, bin_key + (round(fuel / 5),))
+        scale = speed * speed
+        direct = tuple(v / scale for v in a["force"])
+        if not (all(0 <= v < 100000 for v in a["force"]) and
+                (all(v > 100 for v in a["force"]) or damaged and max(a["force"]) > 100)):
+            direct = None
+        loads = None
+        if self.static and a["loads"] and abs(fuel - self.static[0]) <= 20 and abs(az) <= 1:
+            # Approximate fuel mass correction, distributed over the two axles.
+            # Matching the fuel band keeps the remaining uncertainty limited.
+            fuel_load = (fuel - self.static[0]) * .75 * 9.81 / 2
+            dynamic = tuple(v - w - fuel_load for v, w in zip(a["loads"], self.static[1]))
+            if all(v > 200 for v in dynamic):
+                loads = tuple(v / scale for v in dynamic)
+        if not damaged:
+            if not (direct or loads):
+                return
+            for k, val in zip(keys, (direct, loads)):
+                if val:
+                    queue = self.clean.setdefault(k, collections.deque(maxlen=12))
+                    queue.append(val)
+                    if len(queue) >= 4:
+                        self.result = (0, 0, 0)
+                        self.status = "Исправна"
+            return
+        for i, (k, current) in enumerate(zip(keys, (direct, loads))):
+            ref = self.clean.get(k)
+            if current is None or not ref or len(ref) < 4:
+                continue
+            if self.source == 0 and i == 1:
+                continue
+            if self.source != i:
+                self.samples.clear()
+                self.result = None
+                self.source = i
+            avg = tuple(sum(row[j] for row in ref) / len(ref) for j in range(2))
+            losses = (max(0., min(100., 100 * (1 - current[0] / avg[0]))),
+                      max(0., min(100., 100 * (1 - current[1] / avg[1]))),
+                      max(0., min(100., 100 * (1 - sum(current) / sum(avg)))))
+            self.samples.append(losses)
+            if len(self.samples) >= 5:
+                self.result = tuple(sorted(row[j] for row in self.samples)[len(self.samples) // 2] for j in range(3))
+            break
+
+
+aero_tracker = AeroTracker()
+
+
+class AeroWindow(SimpleWindow):
+    POS, ON = ("aero_x", "aero_y"), "aero"
+    WIDTH, HEIGHT, HZ = 27.0, 6.5, 5
+
+    def draw(self, frame):
+        demo = not self.main.locked or bool(frame and frame.get("aero_demo"))
+        values = (3, 11, 7) if demo else aero_tracker.result
+        status = "Оценка" if demo or values and aero_tracker.damage else aero_tracker.status
+        c, _ = _card(self, "ПРИЖИМ", status)
+        W, rh = self.width, self.rh
+        for i, label in enumerate(("Передняя", "Задняя", "Общая")):
+            y = int(rh * (2.05 + i * 1.65))
+            val = values[i] if values else None
+            col = DIM if val is None else "#2ee26d" if val < 3 else "#ffc107" if val < 15 else "#ff3b30"
+            c.create_text(14, y, text=label, fill=DIM, anchor="w", font=self.main.small)
+            c.create_text(W - 14, y, text="—" if val is None else ("0%" if val < .5 else f"≈ −{val:.0f}%"), fill=col, anchor="e", font=self.f_mid)
+            bx = int(W * .47)
+            ex = int(W * .65)
+            c.create_rectangle(bx, y-3, ex, y+3, fill=TRACK, outline="")
+            if val is not None:
+                c.create_rectangle(bx, y-3, bx + (ex-bx)*val/100, y+3, fill=col, outline="")
+
+
 class EngineWindow(SimpleWindow):
     """Температура воды и масла, расход топлива и остаток резины. Виды: обычный, компактный, циферблаты."""
     POS, ON = ("engine_x", "engine_y"), "engine"
@@ -6669,7 +6809,7 @@ class Overlay:
     def __init__(self, cfg, logo_dir=None):
         self.cfg = cfg
         for k, v in (("delta", True), ("alerts", True), ("tyres", False), ("pitplan", False), ("gaps", False), ("engine", False),
-                     ("sesstime", False), ("clock", False), ("speedo", False), ("laplog", False), ("micro", False), ("bestlap", False), ("bestlap_hold", 6), ("bestlap_class", False), ("bestlap_plate", False), ("micro_n", 20), ("laplog_count", 5), ("laplog_best", True), ("laplog_delta", True),
+                     ("sesstime", False), ("clock", False), ("speedo", False), ("laplog", False), ("micro", False), ("bestlap", False), ("aero", False), ("bestlap_hold", 6), ("bestlap_class", False), ("bestlap_plate", False), ("micro_n", 20), ("laplog_count", 5), ("laplog_best", True), ("laplog_delta", True),
                      ("laplog_temp", True), ("laplog_ref", "prev"), ("laplog_newest", True), ("speedo_view", "arc"), ("speedo_max", 340), ("st_session", True), ("st_timer", True), ("st_clock", True),
                      ("lmu_menu_hide", True), ("map_pit", True), ("map_turns", True), ("map_brake", True), ("st_poscol", True), ("st_battle", True), ("st_pitinfo", True), ("st_radio", True),
                      ("delta_show_session", True), ("delta_show_mine", True), ("delta_show_pred", True)):
@@ -6782,7 +6922,7 @@ class Overlay:
         self.new_vars = {}
         for key, label in (("delta", "Дельта к лучшему кругу"), ("alerts", "Предупреждения"),
                            ("tyres", "Шины и тормоза"), ("pitplan", "Пит-стоп и стинт"), ("gaps", "Соперники: гэпы и тренд"),
-                           ("engine", "Двигатель и расход"), ("sesstime", "Таймер сессии"), ("clock", "Локальное время"), ("speedo", "Спидометр"), ("laplog", "Журнал кругов"), ("micro", "Микро-сектора"), ("bestlap", "Лучший круг гонки")):
+                           ("engine", "Двигатель и расход"), ("sesstime", "Таймер сессии"), ("clock", "Локальное время"), ("speedo", "Спидометр"), ("laplog", "Журнал кругов"), ("micro", "Микро-сектора"), ("bestlap", "Лучший круг гонки"), ("aero", "Потеря прижима")):
             self.new_vars[key] = tk.BooleanVar(value=bool(cfg.get(key)))
             self.menu.add_checkbutton(label=label, variable=self.new_vars[key],
                                       command=lambda k=key: self._toggle_sub(getattr(self, k), self.new_vars[k]))
@@ -6917,8 +7057,12 @@ class Overlay:
         cfg.setdefault("bestlap_y", 200)
         self.bestlap = BestLapWindow(self)
         self.bestlap.fit_on_screen()
+        cfg.setdefault("aero_x", cfg["engine_x"])
+        cfg.setdefault("aero_y", cfg["engine_y"] + self.engine.height + 16)
+        self.aero = AeroWindow(self)
+        self.aero.fit_on_screen()
         self.subs = [self.rel, self.ped, self.map, self.radar, self.weather, self.lights, self.limiter, self.fuel,
-                     self.delta, self.alerts, self.tyres, self.pitplan, self.gaps, self.engine, self.sesstime, self.clock, self.speedo, self.laplog, self.micro, self.bestlap]
+                     self.delta, self.alerts, self.tyres, self.pitplan, self.gaps, self.engine, self.sesstime, self.clock, self.speedo, self.laplog, self.micro, self.bestlap, self.aero]
         self.perf = None
         if PROFILE:
             self.perf = PerfProbe(PROFILE_GAME)
@@ -7013,6 +7157,8 @@ class Overlay:
 
     def hid(self, on):
         """Скрыто ли окно <on> сейчас: по горячей клавише или из-за гаража (настройка hg_<окно>, у стендинга hide_garage)."""
+        if on == "aero" and getattr(self, "game", "lmu") == "iracing":
+            return True
         if self.user_hidden or getattr(self, "nogame", False):
             return True
         if on == "delta" and getattr(self, "delta_wait", False):
@@ -7320,7 +7466,7 @@ class Overlay:
                         speedo_x=self.cfg["x"], speedo_y=max(0, self.cfg["y"] - 330),
                         laplog_x=self.cfg["x"] + 260, laplog_y=max(0, self.cfg["y"] - 330),
                         micro_x=self.cfg["delta_x"], micro_y=self.cfg["delta_y"] + self.delta.height + 8,
-                        bestlap_x=max(0, sw // 2 - self.bestlap.width // 2), bestlap_y=200)
+                        bestlap_x=max(0, sw // 2 - self.bestlap.width // 2), bestlap_y=200, aero_x=self.cfg["engine_x"], aero_y=self.cfg["engine_y"] + self.engine.height + 16)
         for w in self.subs:
             w.top.geometry(f"+{self.cfg[w.POS[0]]}+{self.cfg[w.POS[1]]}")
             w.fit_on_screen()
@@ -8680,6 +8826,8 @@ class Overlay:
                     wear_tracker.update(frame)
                     gap_tracker.update(frame)
                     alert_engine.update(frame, self.cfg)
+                    if frame.get("game") in ("lmu", "rf2"):
+                        aero_tracker.update(frame)
                 except Exception as e:
                     if not getattr(self, "_aux_err", False):
                         self._aux_err = True
@@ -8831,7 +8979,7 @@ def make_demo_source(game="lmu"):
                 "start_light": sl, "red_lights": 5, "wet": 0.18 + 0.15 * _m.sin(e * 0.1), "player_name": "VLADIMIR ZINOVIEV", "air": 19.0, "track_temp": 31.0,
                 "wind": (3.5 * _m.cos(e * 0.05), 2.2 * _m.sin(e * 0.05)),
                 "rain": 0.04 + 0.03 * _m.sin(e * 0.2), "track_len": 13626.0, "options_location": 3, "game": game, "in_realtime": True, "session_start": 1, "scoring_event": int(e * 2),
-                "player_elapsed": 3600 + e, "cars": cars}
+                "player_elapsed": 3600 + e, "cars": cars, "aero_demo": game in ("rf2", "lmu")}
     return source
 
 

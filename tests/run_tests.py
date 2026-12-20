@@ -130,6 +130,48 @@ class Radar(unittest.TestCase):
         self.assertLessEqual(red[5](red[1] + 50), 0.0)
 
 
+class AeroTests(unittest.TestCase):
+    def test_shared_memory_fields(self):
+        from yassno_readers import read_aero
+        raw = bytearray(1888)
+        struct.pack_into("<2d", raw, 508, 1000, 2000)
+        for i in range(4):
+            struct.pack_into("<d", raw, 848 + i * 260 + 104, 2000)
+        self.assertEqual(read_aero(raw, 0)["force"], (1000, 2000))
+        self.assertEqual(read_aero(raw, 0)["loads"], (4000, 4000))
+        raw[544] = 1
+        self.assertTrue(read_aero(raw, 0)["damage"])
+        raw[544] = 255
+        self.assertIsNone(read_aero(raw, 0))
+
+    def test_estimation_and_session_reset(self):
+        for game in ("rf2", "lmu"):
+            with self.subTest(game=game):
+                tracker = O.AeroTracker()
+                me = dict(player=True, key=1, vehicle="car", speed=0, fuel=30, lap_dist=120)
+                aero = dict(damage=False, force=(0, 0), loads=(4000, 4000), accel=(0, 0, 0), flap=(0, 0))
+                frame = dict(game=game, track="test", session_start=1, cars=[me], aero=aero,
+                             inputs=dict(brk=0, steer=0), player_elapsed=0)
+                tracker.update(frame)
+                me["speed"] = 50
+                aero["force"] = (1000, 2000) if game == "rf2" else (0, 0)
+                aero["loads"] = (5000, 6000)
+                for i in range(1, 8):
+                    frame["player_elapsed"] = i * .2
+                    tracker.update(frame)
+                self.assertEqual(tracker.result, (0, 0, 0))
+                aero["damage"] = True
+                aero["force"] = (900, 1600) if game == "rf2" else (0, 0)
+                aero["loads"] = (4900, 5600)
+                for i in range(8, 16):
+                    frame["player_elapsed"] = i * .2
+                    tracker.update(frame)
+                self.assertEqual(tuple(round(v, 1) for v in tracker.result), (10, 20, 16.7))
+                frame.update(session_start=2, player_elapsed=0)
+                tracker.update(frame)
+                self.assertIsNone(tracker.result)
+
+
 class Misc(unittest.TestCase):
     def test_session_clock(self):
         fr = {"label": "PRACTICE", "kind": "PRACTICE", "elapsed": 100.0, "end_et": 900.0, "max_laps": 0, "cars": []}

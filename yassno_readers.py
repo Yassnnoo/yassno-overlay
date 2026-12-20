@@ -379,6 +379,7 @@ def parse_rf2(sc, tl, cache=None):
     inputs = read_inputs(tl, tel[player["key"]]["_off"]) if (player and tl is not None and player["key"] in tel) else None
     ptel = tel.get(player["key"]) if player else None
     return {
+        "aero": read_aero(tl, ptel["_off"]) if ptel and tl is not None else None,
         "inputs": inputs, "player_pos": (ptel["pos"] if ptel and ptel["pos"] != (0.0, 0.0) else player["pos"] if player else None),
         "player_lap": (ptel["lap"] if ptel and ptel["lap"] >= 0 else player["laps"]) if player else None,
         "track": track, "session_type": session_type, "kind": kind, "label": label,
@@ -990,6 +991,7 @@ def parse_session(buf):
         if buf[off + LMU_LAP_INVALIDATED] == 0 and math.isfinite(value) and abs(value) < 1800.0:
             delta_best = value
     return {
+        "aero": read_aero(buf, ptel["_off"]) if ptel else None,
         "inputs": inputs, "player_pos": (ptel["pos"] if ptel and ptel["pos"] != (0.0, 0.0) else player["pos"] if player else None),
         "player_lap": (ptel["lap"] if ptel and ptel["lap"] >= 0 else player["laps"]) if player else None,
         "player_delta_best": delta_best,
@@ -1155,6 +1157,25 @@ def _parse_telemetry(buf, base, count):
                       _f64(buf, s + _WHEEL_STATE["base"] + WHEELS["temp"]), _f64(buf, s + _WHEEL_STATE["base"] + WHEELS["pressure"])),
         }
     return out
+
+
+def read_aero(buf, off):
+    """TelemInfoV01 / rF2VehicleTelemetry, pack(4), common prefix."""
+    dents = tuple(buf[off + 544:off + 552])
+    detached = buf[off + 542]
+    if len(dents) != 8 or any(n > 2 for n in dents) or detached > 1:
+        return None
+    force = struct.unpack_from("<2d", buf, off + 508)
+    loads = tuple(_f64(buf, off + 848 + i * 260 + 104) for i in range(4))
+    accel = struct.unpack_from("<3d", buf, off + 208)
+    if not all(math.isfinite(v) for v in force + loads + accel):
+        return None
+    flap = tuple(buf[off + 616:off + 618])
+    if any(n > 1 for n in flap):
+        return None
+    return {"damage": any(dents) or bool(detached), "damage_state": (dents, detached), "force": tuple(abs(v) for v in force),
+            "loads": (sum(loads[:2]), sum(loads[2:])) if all(100 < v < 30000 for v in loads) else None,
+            "accel": accel, "flap": flap}
 
 
 def read_inputs(buf, off):

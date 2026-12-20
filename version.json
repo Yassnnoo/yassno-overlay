@@ -1,6 +1,6 @@
 {
- "version": "4.0.4",
- "notes": "iRacing: вкладка сетапов с определением машины и трассы из SDK, ручным поиском, фильтрацией Parc Ferme, прямой установкой открытых .sto и импортом файлов из Garage 61, Majors Garage, RacePal и SOLOX.",
+ "version": "4.0.5",
+ "notes": "LMU и rFactor 2: новая панель оценки потери прижима спереди, сзади и в сумме после повреждений; предпросмотр и редактор расположения.",
  "files": [
   "README.txt",
   "artwork/lmu-car-astonmartin.png",
