@@ -91,7 +91,7 @@ def _preload_pil():
 
 threading.Thread(target=_preload_pil, daemon=True).start()
 
-APP_VERSION = "4.0.11"
+APP_VERSION = "4.0.12"
 HERE = os.path.dirname(os.path.abspath(__file__))
 OVERLAY = os.path.join(HERE, "yassno_overlay.py")
 PROFILES = os.path.join(HERE, "profiles")
@@ -1942,7 +1942,9 @@ def valid_hex(c):
 # ---------------------------------------------------------------------------
 LANG = "ru"
 EN = {
-    "Автоматически проверять обновления": "Automatically check for updates",}                                   # русская строка -> английская (заполняется ниже)
+    "Автоматически проверять обновления": "Automatically check for updates",
+    "Автозапуск оверлея": "Auto-start overlay", "Закрывать с игрой": "Close with game",
+}                                   # русская строка -> английская (заполняется ниже)
 EN_PREFIX = []                            # (русский префикс, английский префикс) для строк с подстановками
 EN_SUFFIX = []
 
@@ -2867,6 +2869,8 @@ def style_card_tree(widget, inside=False):
             widget.configure(style="CardDim.TLabel" if style in ("Dim.TLabel", "CardDim.TLabel") else "Card.TLabel")
     elif inside and isinstance(widget, ttk.Frame):
         widget.configure(style="Card.TFrame")
+    elif inside and isinstance(widget, Toggle) and not isinstance(widget.master, LauncherBackdrop):
+        widget.configure(bg=UI_PANEL)
     for child in widget.winfo_children():
         style_card_tree(child, inside)
 
@@ -3157,6 +3161,8 @@ class StatusChip(tk.Canvas):
         self._height = self.H
         self.font = tkfont.Font(family="Segoe UI Semibold", size=10)
         self.text, self.state = "", "off"
+        if isinstance(parent, LauncherBackdrop):
+            watch_launcher_backdrop(self)
 
     def color(self):
         return {"on": UI_GREEN, "wait": "#f5b921"}.get(self.state, UI_OFF)
@@ -3169,13 +3175,13 @@ class StatusChip(tk.Canvas):
 
     def draw(self):
         try:
-            self.delete("all")
+            self.delete("chip_items")
             col, H, live = self.color(), self.H, self.state != "off"
             w = 44 + max(self.font.measure(line) for line in self.text.split("\n"))
             if self.max_width is not None:
                 w = min(w, self.max_width)
             label = self.create_text(30, 0, text=self.text, anchor="nw", width=w - 43,
-                                     font=self.font, fill=mix(UI_FG, col, 0.2) if live else UI_DIM)
+                                     font=self.font, fill=mix(UI_FG, col, 0.2) if live else UI_DIM, tags="chip_items")
             _, y0, _, y1 = self.bbox(label)
             self._height = H = max(H, y1 - y0 + 10)
             self.config(width=w, height=H)
@@ -3183,10 +3189,10 @@ class StatusChip(tk.Canvas):
             r, x0, y0, x1, y1 = self.H / 2 - 1, 1, 1, w - 2, H - 2
             pts = [x0 + r, y0, x1 - r, y0, x1, y0, x1, y0 + r, x1, y1 - r, x1, y1, x1 - r, y1, x0 + r, y1,
                    x0, y1, x0, y1 - r, x0, y0 + r, x0, y0]
-            self.create_polygon(pts, smooth=True, fill=self.fillc, outline=mix(UI_BORDER, col, 0.6) if live else mix(UI_BORDER, UI_DIM, 0.35))
+            self.create_polygon(pts, smooth=True, fill=self.fillc, outline=mix(UI_BORDER, col, 0.6) if live else mix(UI_BORDER, UI_DIM, 0.35), tags="chip_items")
             cy = H / 2
-            self.create_oval(11, cy - 5, 21, cy + 5, outline=col, width=1, tags="ring", state="hidden")
-            self.create_oval(12, cy - 4, 20, cy + 4, fill=col, outline="", tags="dot")
+            self.create_oval(11, cy - 5, 21, cy + 5, outline=col, width=1, tags=("ring", "chip_items"), state="hidden")
+            self.create_oval(12, cy - 4, 20, cy + 4, fill=col, outline="", tags=("dot", "chip_items"))
             self.itemconfigure(label, anchor="w")
             self.coords(label, 30, cy)
             self.tag_raise(label)
@@ -3207,27 +3213,50 @@ class StatusChip(tk.Canvas):
             pass
 
 
-class Toggle(tk.Frame):
-    """Переключатель-«пилюля»: цвета акцента с ползунком справа — включено, серый с ползунком слева — выключено."""
+class Toggle(tk.Canvas):
+    """Switch and caption drawn together, on the same surface as the parent."""
     W, H = 38, 22
 
     def __init__(self, parent, text, var, bg=None, command=None, font=("Segoe UI", 10)):
-        bg = bg or UI_BG
-        super().__init__(parent, bg=bg, cursor="hand2")
-        self.var, self.command, self.bg = var, command, bg
-        self.cv = tk.Canvas(self, width=self.W, height=self.H, bg=bg, highlightthickness=0, cursor="hand2")
-        self.cv.pack(side="left")
-        self.lbl = tk.Label(self, text=text, bg=bg, fg=UI_FG, font=font, cursor="hand2", anchor="w")
-        self.lbl.pack(side="left", padx=(8, 0))
-        for w in (self, self.cv, self.lbl):
-            w.bind("<Button-1>", self.flip)
+        backdrop = isinstance(parent, LauncherBackdrop)
+        if bg is None:
+            if isinstance(parent, ttk.Widget):
+                bg = ttk.Style(parent).lookup(parent.cget("style") or parent.winfo_class(), "background")
+            else:
+                try:
+                    bg = parent.cget("bg")
+                except tk.TclError:
+                    pass
+        super().__init__(parent, width=self.W, height=self.H, bg=bg or UI_BG,
+                         cursor="hand2", highlightthickness=0, borderwidth=0)
+        self.var, self.command = var, command
+        self.label = self.create_text(self.W + 8, self.H / 2, text=tr(text), font=font,
+                                      fill=UI_FG, anchor="w", justify="left", tags="switch_label")
+        self._layout_label()
+        self.bind("<Button-1>", self.flip)
+        self.bind("<Configure>", lambda e: self.draw(), add="+")
         self._tid = var.trace_add("write", lambda *a: self.on_var())
         self.bind("<Destroy>", self.on_destroy)
         ACCENT_DRAWN.add(self)
+        if backdrop:
+            watch_launcher_backdrop(self)
         try:
-            self.pos = 1.0 if var.get() else 0.0             # положение ползунка: 0 — выключено, 1 — включено
+            self.pos = 1.0 if var.get() else 0.0
         except tk.TclError:
             self.pos = 0.0
+        self.draw()
+
+    def _layout_label(self):
+        if self.itemcget(self.label, "text"):
+            box = self.bbox(self.label)
+            if box:
+                self.configure(width=max(self.W, box[2] + 2), height=max(self.H, box[3] - box[1] + 4))
+        else:
+            self.configure(width=self.W, height=self.H)
+
+    def set_wrap(self, width):
+        self.itemconfigure(self.label, width=width)
+        self._layout_label()
         self.draw()
 
     def on_var(self):
@@ -3263,16 +3292,21 @@ class Toggle(tk.Frame):
         try:
             on = bool(self.var.get())
             pos = max(0.0, min(1.0, getattr(self, "pos", 1.0 if on else 0.0)))
-            c, W, H = self.cv, self.W, self.H
-            c.delete("all")
+            W, H = self.W, self.H
+            cy = max(H, self.winfo_height(), int(self.cget("height"))) / 2
+            y = cy - H / 2
+            self.delete("switch_shape")
             r = H / 2
             col = mix(UI_OFF, UI_ACCENT, pos)
-            c.create_oval(1, 1, H - 1, H - 1, fill=col, outline=col)
-            c.create_oval(W - H + 1, 1, W - 1, H - 1, fill=col, outline=col)
-            c.create_rectangle(r, 1, W - r, H - 1, fill=col, outline=col)
-            kx = r + (W - 2 * r) * pos
-            c.create_oval(kx - r + 4, 4, kx + r - 4, H - 4, fill=mix(UI_KNOB_OFF, UI_ACCENT_FG, pos), outline="")
-            self.lbl.config(fg=UI_FG if on else UI_DIM)
+            self.create_oval(1, y+1, H-1, y+H-1, fill=col, outline=col, tags="switch_shape")
+            self.create_oval(W-H+1, y+1, W-1, y+H-1, fill=col, outline=col, tags="switch_shape")
+            self.create_rectangle(r, y+1, W-r, y+H-1, fill=col, outline=col, tags="switch_shape")
+            kx = r + (W-2*r)*pos
+            self.create_oval(kx-r+4, y+4, kx+r-4, y+H-4,
+                             fill=mix(UI_KNOB_OFF, UI_ACCENT_FG, pos), outline="", tags="switch_shape")
+            self.coords(self.label, W+8, cy)
+            self.itemconfigure(self.label, fill=UI_FG if on else UI_DIM)
+            self.tag_raise(self.label)
         except tk.TclError:
             pass
 
@@ -3508,7 +3542,7 @@ class Ets2Page(ttk.Frame):
 
     def tgl(self, parent, key, text):
         toggle = Toggle(parent, text, self.v[key], bg=UI_BG, command=self.toggled)
-        toggle.lbl.config(wraplength=250, justify="left")
+        toggle.set_wrap(250)
         toggle.pack(anchor="w", pady=3)
 
     def toggled(self):
@@ -4754,12 +4788,12 @@ class ProfilePanel(ttk.Frame):
         tk.Frame(self, bg=UI_BORDER, height=1).grid(row=2, column=0, columnspan=2, sticky="new", pady=(10, 0))
         bar = LauncherBackdrop(self)
         bar.grid(row=2, column=0, columnspan=2, sticky="ew", pady=(21, 0))
-        st = tk.Frame(bar, bg=UI_BG)
-        st.pack(side="left")
-        self.dirty_dot = tk.Label(st, text="●", bg=UI_BG, fg=UI_BG, font=("Segoe UI", 10), bd=0)
-        self.dirty_dot.pack(side="left", padx=(2, 6))
-        self.dirty_lbl = tk.Label(st, text=tr("Всё сохранено"), bg=UI_BG, fg=UI_DIM, font=("Segoe UI", 10), bd=0)
-        self.dirty_lbl.pack(side="left")
+        self.dirty_status = LauncherBackdrop(bar, height=28)
+        self.dirty_status.pack(side="left")
+        self.dirty_dot = self.dirty_status.create_oval(4, 10, 12, 18, fill=UI_ACCENT, outline="", state="hidden")
+        self.dirty_lbl = self.dirty_status.create_text(18, 14, text=tr("Всё сохранено"), fill=UI_DIM,
+                                                       font=("Segoe UI", 10), anchor="w")
+        self.dirty_status.configure(width=self.dirty_status.bbox(self.dirty_lbl)[2] + 3)
         more = ttk.Menubutton(bar, text=tr("Ещё"), style="Ghost.TMenubutton")
         mm = tk.Menu(more, tearoff=0, bg=UI_PANEL, fg=UI_FG, activebackground=UI_ACCENT, activeforeground=UI_ACCENT_FG, bd=0,
                      font=("Segoe UI", 10))
@@ -4973,10 +5007,10 @@ class ProfilePanel(ttk.Frame):
                 Tip(label, TIPS[text])
             return
         t_ = Toggle(parent, text, var, bg=bg or (UI_PANEL if modern else None))
-        t_.lbl.config(wraplength=250, justify="left")
+        t_.set_wrap(250)
         t_.grid(row=r, column=c, columnspan=span, sticky="w", pady=2)
         if text in TIPS:
-            Tip(t_.lbl, TIPS[text])
+            Tip(t_, TIPS[text])
 
     def slider(self, parent, r, label, var, lo, hi, fmt, cmd=None):
         r = self.lab(parent, r, label)
@@ -5156,7 +5190,7 @@ class ProfilePanel(ttk.Frame):
         r0 = self.nr(box)
         for i, (k, name) in enumerate(items):
             toggle = Toggle(box, name, vars_[k])
-            toggle.lbl.config(wraplength=94 if ncols == 2 else 250, justify="left")
+            toggle.set_wrap(94 if ncols == 2 else 250)
             toggle.grid(row=r0 + i // ncols, column=i % ncols, sticky="w", padx=(0, 5), pady=2)
         box._r = r0 + (len(items) + ncols - 1) // ncols
         for c in range(ncols):
@@ -6010,9 +6044,10 @@ class ProfilePanel(ttk.Frame):
                 b._flash = None
             on = getattr(self, "_dirty", False)
             b.config(text=tr("Сохранить"), style="Dirty.TButton" if on else "TButton")
-            self.dirty_dot.config(fg=UI_ACCENT if on else UI_BG)
-            self.dirty_lbl.config(text=tr("Не сохранено") if on else tr("Всё сохранено"),
-                                  fg=UI_FG if on else UI_DIM)
+            self.dirty_status.itemconfigure(self.dirty_dot, fill=UI_ACCENT, state="normal" if on else "hidden")
+            self.dirty_status.itemconfigure(self.dirty_lbl, text=tr("Не сохранено") if on else tr("Всё сохранено"),
+                                             fill=UI_FG if on else UI_DIM)
+            self.dirty_status.configure(width=self.dirty_status.bbox(self.dirty_lbl)[2] + 3)
         except (tk.TclError, AttributeError):
             pass
 
@@ -11192,6 +11227,8 @@ class SettingsPage(ttk.Frame):
                 widget.configure(style="SettingsDim.TLabel" if style == "Dim.TLabel" else "SettingsCard.TLabel")
             elif inside and isinstance(widget, ttk.Frame):
                 widget.configure(style="SettingsCard.TFrame")
+            elif inside and isinstance(widget, Toggle) and not isinstance(widget.master, LauncherBackdrop):
+                widget.configure(bg=UI_PANEL)
             for child in widget.winfo_children():
                 visit(child, inside)
         visit(self)
@@ -14907,7 +14944,7 @@ class App:
 
         head = LauncherBackdrop(content)
         head.pack(fill="x")
-        chips = tk.Frame(head, bg=UI_BG)                    # живой статус: игра, оверлей, телеметрия
+        chips = LauncherBackdrop(head)                     # живой статус: игра, оверлей, телеметрия
         chips.pack(side="left", padx=(14, 0), pady=(8, 2))
         self.chip_game, self.chip_ov, self.chip_tel = StatusChip(chips), StatusChip(chips), StatusChip(chips)
         self.chip_game.pack(side="left", padx=(0, 8))
@@ -14920,10 +14957,10 @@ class App:
         ttk.Button(head, text="Процессы игр…", command=self.edit_procs).pack(side="right", padx=(0, 14), pady=(8, 2))
         close_toggle = Toggle(head, "Закрывать с игрой", self.close_var, command=self.save_cfg)
         close_toggle.pack(side="right", padx=(0, 14), pady=(8, 2))
-        Tip(close_toggle.lbl, "Закрывать оверлей вместе с игрой")
+        Tip(close_toggle, "Закрывать оверлей вместе с игрой")
         auto_toggle = Toggle(head, "Автозапуск оверлея", self.auto_var, command=self.save_cfg)
         auto_toggle.pack(side="right", padx=(0, 14), pady=(8, 2))
-        Tip(auto_toggle.lbl, "Сам определять игру и запускать оверлей с её профилем")
+        Tip(auto_toggle, "Сам определять игру и запускать оверлей с её профилем")
 
         body = LauncherBackdrop(content)
         body.pack(fill="both", expand=True, padx=14, pady=(2, 10))

@@ -691,6 +691,36 @@ class StatsClear(unittest.TestCase):
 
 
 class LauncherLook(unittest.TestCase):
+    def test_switches_match_background_and_card_surface(self):
+        import tkinter as tk
+        from tkinter import ttk
+        L = yassno_launcher
+        root = tk.Tk()
+        try:
+            root.geometry("720x300")
+            L.setup_style(root)
+            parent = L.LauncherBackdrop(root)
+            parent.pack(fill="both", expand=True)
+            value = tk.BooleanVar(value=True)
+            toggle = L.Toggle(parent, "Автозапуск оверлея", value)
+            toggle.place(x=150, y=50)
+            card = ttk.Frame(parent, style="Card.TFrame")
+            card.place(x=150, y=100, width=300, height=100)
+            card_switch = L.Toggle(card, "Длинная подпись переключателя в карточке", tk.BooleanVar(value=False))
+            card_switch.set_wrap(110)
+            card_switch.pack(anchor="w")
+            root.update()
+            self.assertTrue(toggle.find_withtag("launcher_bg"))
+            self.assertEqual(card_switch.cget("bg"), L.UI_PANEL)
+            self.assertFalse(card_switch.find_withtag("launcher_bg"))
+            self.assertGreater(card_switch.winfo_height(), L.Toggle.H)
+            toggle.flip()
+            toggle.draw()
+            self.assertFalse(value.get())
+            self.assertTrue(toggle.find_withtag("launcher_bg"))
+        finally:
+            root.destroy()
+
     def test_lmu_car_covers(self):
         H = yassno_launcher.HomePage
         class ArtSelection:
