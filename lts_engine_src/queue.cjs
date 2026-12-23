@@ -1,0 +1,73 @@
+'use strict'
+const fs=require('fs'),cp=require('child_process'),path=require('path')
+const {log}=require('./scan.cjs')
+const cache=new Map(),file=k=>path.join(__dirname,'result-'+k+'.json')
+let active=null,wait=null,dirty=true,status='',lastBlocked=0
+const opts={windowsHide:true,cwd:__dirname,stdio:['ignore','pipe','pipe']}
+function request(k,manual=false,id,mode='normal',limit=0){
+ if(mode==='stop'&&active){active.stop();lastBlocked=Date.now();dirty=false}
+ if(mode==='saved'){
+ const nightKey=k==='auto'?cache.get(k)?.id:k
+ const dest=file('night-'+(nightKey||k))
+ return fs.existsSync(dest)?{data:JSON.parse(fs.readFileSync(dest,'utf8')),status:'Сохранённый ночной расчёт',pending:false}:{status:'Нет сохранённого ночного расчёта',pending:false}
+ }
+ if(!/^(auto|Jerez|Suzuka|AOS_[A-Za-z0-9_]+)$/.test(k))throw Error('track')
+ if(!cache.has(k)){
+ try{const d=JSON.parse(fs.readFileSync(file(k),'utf8'));cache.set(k,d.report&&!d.report.variants?null:d)}catch{cache.set(k,null)}
+ }
+ if(!active&&mode!=="stop"&&(manual||dirty||!cache.get(k))&&(manual||Date.now()-lastBlocked>30000))start(k,id,mode==="night",limit)
+ return {status,pending:!!active,deep:active?.deep,progress:active?.progress,data:cache.get(k)}
+}
+function start(k,id,deep,limit){
+ dirty=false;status='Проверяю игру и оверлей…'
+ const guard=cp.spawn(path.join(__dirname,'guard.exe'),[String(process.pid),String(limit)],opts)
+ const job=active={guard,k,deep,stop:()=>end("Расчёт остановлен")}
+ const timer=setTimeout(()=>end('Расчёт остановлен по таймеру',true),deep?7200000:120000)
+ function end(message,retry=false){
+ if(active!==job)return
+ clearTimeout(timer);active=null;status=message
+ if(retry){dirty=true;lastBlocked=Date.now()}
+ if(job.child)job.child.kill()
+ guard.kill()
+ }
+ guard.on('error',()=>end('Не удалось проверить процессы. Расчёт приостановлен.',true))
+ guard.on('exit',code=>{
+ if(code===5||code===6)return end(code===5?'Датчик CPU недоступен. Для контроля температуры запусти LibreHardwareMonitor.':'Достигнут предел температуры CPU. Ночной расчёт остановлен.')
+ end(code===4?'Расчёт уже запущен в другом окне':code===2?'Пауза · игра или оверлей активны либо список процессов недоступен':'Пауза · нет контроля процессов',true)})
+ guard.stdout.once('data',msg=>{
+ if(active!==job||String(msg).trim()!=='ready')return
+ status='Читаю LOG и считаю варианты…'
+ const child=job.child=cp.spawn(process.execPath,['--max-old-space-size=256','engine.cjs',k,id||'',deep?'night':'normal',String(process.pid)],opts)
+ let out='',err=''
+ child.stdout.setEncoding('utf8');child.stderr.setEncoding('utf8')
+ child.stdout.on('data',b=>out+=b);let tail=''
+ child.stderr.on('data',b=>{
+ const lines=(tail+b).split('\n');tail=lines.pop()
+ for(let s of lines){
+ if(s.startsWith('PROGRESS ')){
+ try{job.progress=JSON.parse(s.slice(9));status=(deep?'Ночной поиск':'Подбор')+' · '+job.progress.count+' / '+job.progress.target+' · '+job.progress.runs+' прогонов'}catch{}
+ }else err+=s+'\n'
+ }
+ })
+ child.on('error',e=>end(e.message,true))
+ child.on('close',code=>{
+ if(active!==job)return
+ if(code!==0)return end(err.match(/Error: (.*)/)?.[1]||'Ошибка расчёта',true)
+ try{
+ const result=JSON.parse(out)
+ const dest=file(deep?'night-'+k:k)
+ fs.writeFileSync(dest+'.'+process.pid+'.tmp',out)
+ fs.renameSync(dest+'.'+process.pid+'.tmp',dest)
+ if(deep&&k==='auto'&&result.id){const byTrack=file('night-'+result.id);fs.writeFileSync(byTrack+'.tmp',out);fs.renameSync(byTrack+'.tmp',byTrack)}
+ cache.set(k,result)
+ if(k==='auto'&&!id)cache.set(result.id,result)
+ end('')
+ }catch(e){end(e.message,true)}
+ })
+ })
+}
+try{fs.watch(log,{persistent:false},(_,n)=>{
+ if(!n||!/\.(ldx?|svm)$/i.test(n))return
+ clearTimeout(wait);wait=setTimeout(()=>{dirty=true},6000).unref()
+}).on('error',()=>{dirty=true})}catch{}
+module.exports={request,running:()=>!!active}

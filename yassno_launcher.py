@@ -27,10 +27,12 @@ import time
 import traceback
 import urllib.request
 import weakref
+from pathlib import Path
 import webbrowser
 import unicodedata
 import yassno_lmu_schedule as lmu_schedule
 import yassno_ir_schedule as ir_schedule
+import yassno_lts as lts
 from yassno_readers import read_ir_profile, read_ir_setup_session
 import tkinter as tk
 import tkinter.font as tkfont
@@ -91,7 +93,7 @@ def _preload_pil():
 
 threading.Thread(target=_preload_pil, daemon=True).start()
 
-APP_VERSION = "4.0.12"
+APP_VERSION = "4.0.13"
 HERE = os.path.dirname(os.path.abspath(__file__))
 OVERLAY = os.path.join(HERE, "yassno_overlay.py")
 PROFILES = os.path.join(HERE, "profiles")
@@ -240,7 +242,7 @@ MODES = {"stand_mode": [("table", "Таблица"), ("compact", "Компакт
          "tyres_view": [("table", "Подробная"), ("compact", "Компактная: шины рисунком"),
                        ("wear", "Износ: остаток и за круг"), ("zones", "Три зоны: температура и остаток")]}
 MAP_RADII = [200, 300, 500, 800, 1200]
-UPDATE_FILES = ("yassno_ir_setups.py", "iracing_setup_catalog.txt", "yassno_setup_sources.py", "yassno_setups.py", "yassno_move.py", "yassno_overlay.py", "yassno_launcher.py", "yassno_svgmap.py", "yassno_readers.py", "yassno_driver_tags.py", "yassno_tyre_panel.py", "yassno_native_map.py", "yassno-map-rust.exe", "yassno_ets2.py", "yassno_ets2_save.py", "yassno_ets2_stats.py", "yassno_route.py", "ets2_roads.txt", "ets2_cities.txt", "README.txt")
+UPDATE_FILES = ("yassno_lts.py", "lts_engine_bundle.txt", "yassno_ir_setups.py", "iracing_setup_catalog.txt", "yassno_setup_sources.py", "yassno_setups.py", "yassno_move.py", "yassno_overlay.py", "yassno_launcher.py", "yassno_svgmap.py", "yassno_readers.py", "yassno_driver_tags.py", "yassno_tyre_panel.py", "yassno_native_map.py", "yassno-map-rust.exe", "yassno_ets2.py", "yassno_ets2_save.py", "yassno_ets2_stats.py", "yassno_route.py", "ets2_roads.txt", "ets2_cities.txt", "README.txt")
 BACKUP_DIR = os.path.join(HERE, "backup")
 UPDATE_INTERVAL_MS = 2 * 60 * 1000
 UPDATE_FOCUS_COOLDOWN = 30.0
@@ -773,7 +775,7 @@ def default_launcher():
     return {"autostart": True, "close_with_game": True, "theme": "dark", "lang": "ru", "win_start": False,
             "start_min": False, "min_tray": False, "close_tray": False, "stop_on_exit": False, "poll_sec": 2.5,
             "apps_close": True, "launch_with_game": True, "telemetry": True, "i2_path": "", "tel_strips": [],
-            "auto_update": True, "shortcut_asked": False, "last_view": "", "intro_anim": True, "ui_anim": True, "accent_by_game": True, "shadows": True, "perf_log": False, "rf2_dir": "", "home_covers": {}, "last_launched_game": ""}
+            "auto_update": True, "shortcut_asked": False, "last_view": "", "intro_anim": True, "ui_anim": True, "accent_by_game": True, "shadows": True, "perf_log": False, "rf2_dir": "", "lts_dir": "", "home_covers": {}, "last_launched_game": ""}
 
 
 def load_launcher():
@@ -1541,6 +1543,95 @@ class BackdropText(LauncherBackdrop):
         self._fit()
 
 
+def draw_tree_mirror(canvas, tree, x, y, width, height):
+    """Draw visible Treeview rows and headings in the scroll animation surface."""
+    style = ttk.Style(tree)
+    name = tree.cget("style") or "Treeview"
+    bg = style.lookup(name, "fieldbackground") or style.lookup(name, "background") or UI_FIELD
+    fg = style.lookup(name, "foreground") or UI_FG
+    heading_bg = style.lookup(name + ".Heading", "background") or UI_PANEL
+    heading_fg = style.lookup(name + ".Heading", "foreground") or UI_FG
+    font = tkfont.Font(font=style.lookup(name, "font") or ("Segoe UI", 10))
+    heading_font = tkfont.Font(font=style.lookup(name + ".Heading", "font") or ("Segoe UI Semibold", 10))
+    tag = "mirror_tree"
+    canvas.create_rectangle(x, y, x + width, y + height, fill=bg, outline=UI_BORDER, tags=tag)
+    cols = list(tree.cget("columns"))
+    shown = list(tree.cget("displaycolumns"))
+    if shown == ["#all"]:
+        shown = cols
+    else:
+        shown = [cols[int(c)] if str(c).isdigit() and int(c) < len(cols) else c for c in shown]
+    show = tuple(map(str, tree.cget("show")))
+    if "tree" in show:
+        shown.insert(0, "#0")
+    if not shown:
+        return
+    widths = [int(tree.column(c, "width")) for c in shown]
+    shift = float(tree.xview()[0]) * sum(widths)
+    offsets = []
+    pos = 1 - shift
+    for col, w in zip(shown, widths):
+        offsets.append((col, pos, pos+w)); pos += w
+
+    def cell(text, left, right, cy, color, f, anchor="w"):
+        left, right = max(1, left), min(width-1, right)
+        space = right-left-10
+        if space <= 0:
+            return
+        value = str(text or "")
+        if f.measure(value) > space:
+            lo, hi = 0, len(value)
+            while lo < hi:
+                mid = (lo+hi+1)//2
+                if f.measure(value[:mid]+"…") <= space: lo = mid
+                else: hi = mid-1
+            value = value[:lo]+"…"
+        anchor = str(anchor)
+        anchor = anchor if anchor in ("w", "e", "center") else "w"
+        tx = left+5 if anchor == "w" else right-5 if anchor == "e" else (left+right)/2
+        canvas.create_text(x+tx, y+cy, text=value, anchor=anchor, font=f, fill=color, tags=tag)
+
+    visible = []
+    seen = set()
+    depth = {}
+    for cy in range(1, height, 4):
+        item = tree.identify_row(cy)
+        if not item or item in seen:
+            continue
+        seen.add(item)
+        bounds = tree.bbox(item)
+        if bounds:
+            visible.append((item, bounds))
+            parent, level = tree.parent(item), 0
+            while parent:
+                level += 1
+                parent = tree.parent(parent)
+            depth[item] = level
+    header_h = min((bounds[1] for _, bounds in visible), default=heading_font.metrics("linespace")+8) if "headings" in show else 1
+    header_h = max(1, min(height, header_h))
+    if "headings" in show:
+        canvas.create_rectangle(x+1,y+1,x+width-1,y+header_h,fill=heading_bg,outline="",tags=tag)
+        for col, left, right in offsets:
+            cell(tree.heading(col, "text"),left,right,header_h/2,heading_fg,heading_font,tree.heading(col,"anchor"))
+    selected = set(tree.selection())
+    for item, (_, top, _, rh) in visible:
+        bottom = min(height-1, top+rh)
+        if top < header_h or bottom-top < 2: continue
+        row_bg, row_fg = bg, fg
+        for label in tree.item(item,"tags"):
+            options = tree.tag_configure(label)
+            row_bg = options.get("background") or row_bg
+            row_fg = options.get("foreground") or row_fg
+        if item in selected:
+            row_bg = style.lookup(name,"background",("selected",)) or UI_ACTIVE
+            row_fg = style.lookup(name,"foreground",("selected",)) or UI_FG
+        canvas.create_rectangle(x+1,y+top,x+width-1,y+bottom,fill=row_bg,outline="",tags=tag)
+        for col,left,right in offsets:
+            value = tree.item(item,"text") if col == "#0" else tree.set(item,col)
+            if col == "#0": left += 12*depth.get(item,0)
+            cell(value,left,right,(top+bottom)/2,row_fg,font,tree.column(col,"anchor"))
+
+
 class HomeViewport(LauncherBackdrop):
     """Smooth document scrolling using canvas items while the native controls remain stationary."""
 
@@ -1667,6 +1758,14 @@ class HomeViewport(LauncherBackdrop):
                         continue
                     if kind == "text":
                         self._mirror_items[(widget, item)] = copy
+            elif isinstance(widget, ttk.Treeview):
+                draw_tree_mirror(mirror, widget, x, y, w, h)
+            elif isinstance(widget, ttk.Progressbar):
+                maximum = max(1., float(widget.cget("maximum")))
+                value = max(0., min(1., float(widget.cget("value"))/maximum))
+                mirror.create_rectangle(x, y, x+w, y+h, fill=UI_FIELD, outline="")
+                if value:
+                    mirror.create_rectangle(x, y, x+w*value, y+h, fill=UI_ACCENT, outline="")
             elif isinstance(widget, (tk.Label, tk.Button, ttk.Label, ttk.Button, ttk.Combobox, ttk.Entry, ttk.Spinbox, tk.Entry, tk.Spinbox, ttk.Checkbutton)):
                 style = ttk.Style(widget)
                 def option(name, default):
@@ -11822,6 +11921,289 @@ class ScrollPage(ttk.Frame):
         pass
 
 
+class LTSPage(ScrollPage):
+    TITLE = "Инженер LTS"
+    SUB = "rFactor 2 · AOS RP 94 · Ferrari №27. Экспериментальная модель по твоим записям телеметрии."
+    MODERN = True
+    MODES = {"Race": "Гонка", "Qualifying": "Квалификация", "Stable": "Стабильный", "Personal": "Под тебя", "Experimental": "Эксперимент"}
+
+    def __init__(self, parent, app):
+        super().__init__(parent, app)
+        self.client = app.lts_client
+        self.data, self.busy, self.pending, self.saved = None, False, False, False
+        self.responses = queue.Queue()
+        self.track_ids = ["auto"]
+        self.track = "auto"
+        self.mode = "Race"
+        self.next_poll = 0
+        self.after(350, self.poll)
+
+    def fill(self, body):
+        row = launcher_card_section(body, "Анализ телеметрии")
+        row.pack(fill="x", pady=(0, 12))
+        tools = ttk.Frame(row, style="Card.TFrame")
+        tools.pack(fill="x")
+        self.track_box = ttk.Combobox(tools, state="readonly", width=25)
+        self.track_box.pack(side="left", padx=(0, 8))
+        self.track_box.bind("<<ComboboxSelected>>", self.change_track)
+        self.refresh_btn = ttk.Button(tools, text="Обновить", command=lambda: self.scan(True))
+        self.refresh_btn.pack(side="left", padx=4)
+        self.night_btn = ttk.Button(tools, text="Глубокий поиск", style="Accent.TButton", command=lambda: self.task("night"))
+        self.night_btn.pack(side="left", padx=4)
+        self.saved_btn = ttk.Button(tools, text="Итог поиска", command=lambda: self.task("saved"))
+        self.saved_btn.pack(side="left", padx=4)
+        self.stop_btn = ttk.Button(tools, text="Остановить", command=lambda: self.task("stop"))
+        self.stop_btn.pack(side="left", padx=4)
+        self.temp = tk.StringVar(value="0")
+        ttk.Label(tools, text="CPU, °C (0 = выкл.)", style="CardDim.TLabel").pack(side="left", padx=(12, 4))
+        ttk.Combobox(tools, textvariable=self.temp, values=("0", "75", "80", "85", "90"), state="readonly", width=4).pack(side="left")
+        self.status = ttk.Label(row, text="Подключение к локальному LTS…", style="CardDim.TLabel")
+        self.status.pack(anchor="w", pady=(10, 4))
+        self.progress = ttk.Progressbar(row, mode="determinate")
+        self.progress.pack(fill="x", pady=(0, 5))
+        ttk.Button(row, text="Сводка из боксов", command=lambda: self.submit("pit", "pit")).pack(anchor="w")
+        self.pit_status = ttk.Label(row, text="", wraplength=950, style="CardDim.TLabel")
+        self.pit_status.pack(anchor="w")
+        path_row = ttk.Frame(row, style="Card.TFrame"); path_row.pack(fill="x", pady=(6, 0))
+        ttk.Button(path_row, text="Папка LTS…", command=self.choose_lts_path).pack(side="left", padx=(0, 8))
+        self.path_label = ttk.Label(path_row, text=str(self.client.path), style="CardDim.TLabel")
+        self.path_label.pack(side="left", fill="x", expand=True)
+        metrics = launcher_card_section(body, "Профили сетапов")
+        metrics.pack(fill="x", pady=(0, 12))
+        choice = ttk.Frame(metrics, style="Card.TFrame")
+        choice.pack(fill="x")
+        self.mode_buttons = {}
+        for mode, name in self.MODES.items():
+            button = ttk.Button(choice, text=name, command=lambda m=mode: self.pick_mode(m))
+            button.pack(side="left", padx=(0, 6))
+            self.mode_buttons[mode] = button
+        self.title = ttk.Label(metrics, text="Ожидаю данные", font=("Segoe UI Semibold", 17), style="Card.TLabel")
+        self.title.pack(anchor="w", pady=(12, 2))
+        self.info = ttk.Label(metrics, text="", wraplength=1000, style="CardDim.TLabel")
+        self.info.pack(anchor="w", pady=(0, 8))
+        self.changes = ttk.Treeview(metrics, columns=("name", "base", "new"), show="headings", height=7)
+        for col, label, width in (("name", "Настройка", 270), ("base", "База", 160), ("new", "Предложение", 180)):
+            self.changes.heading(col, text=label); self.changes.column(col, width=width, anchor="w")
+        self.changes.pack(fill="x")
+        install_row = ttk.Frame(metrics, style="Card.TFrame"); install_row.pack(fill="x", pady=(8, 3))
+        self.install_btn = ttk.Button(install_row, text="Сохранить сетап в rFactor 2", style="Accent.TButton", command=self.install)
+        self.install_btn.pack(side="left", padx=(0, 8))
+        self.export_btn = ttk.Button(install_row, text="Экспорт SVM…", command=self.export)
+        self.export_btn.pack(side="left")
+        self.install_note = ttk.Label(metrics, text="", style="CardDim.TLabel", wraplength=950)
+        self.install_note.pack(anchor="w")
+        compare = launcher_card_section(body, "Сравнение выездов")
+        compare.pack(fill="x", pady=(0, 12))
+        bar = ttk.Frame(compare, style="Card.TFrame"); bar.pack(fill="x")
+        self.a_box = ttk.Combobox(bar, state="readonly", width=36); self.a_box.pack(side="left", padx=(0, 8))
+        self.b_box = ttk.Combobox(bar, state="readonly", width=36); self.b_box.pack(side="left", padx=(0, 8))
+        self.choose_btn = ttk.Button(bar, text="Рассчитать от выезда", command=lambda: self.scan(True, self.session_id()))
+        self.choose_btn.pack(side="left")
+        for box in (self.a_box, self.b_box): box.bind("<<ComboboxSelected>>", lambda e: self.draw_comparison())
+        self.comparison = ttk.Label(compare, text="", style="CardDim.TLabel"); self.comparison.pack(anchor="w", pady=5)
+        self.graph = tk.Canvas(compare, height=210, bg=UI_BG, highlightthickness=0); self.graph.pack(fill="x")
+        self.graph.bind("<Configure>", lambda e: self.draw_comparison())
+        self.map = tk.Canvas(compare, height=220, bg=UI_BG, highlightthickness=0); self.map.pack(fill="x", pady=(8, 0))
+        self.map.bind("<Configure>", lambda e: self.draw_map())
+        self.detail = ttk.Label(compare, text="", style="CardDim.TLabel", wraplength=1000); self.detail.pack(anchor="w", pady=6)
+        engineering = launcher_card_section(body, "Инженерный отчёт")
+        engineering.pack(fill="x", pady=(0, 12))
+        self.engineering = ttk.Label(engineering, text="", justify="left", wraplength=1050, style="CardDim.TLabel")
+        self.engineering.pack(anchor="w", pady=(0, 8))
+        self.feedback = ttk.Treeview(engineering, columns=("name", "pairs", "effect"), show="headings", height=7)
+        for col, label in (("name", "Параметр"), ("pairs", "Пар выездов"), ("effect", "Поправка")):
+            self.feedback.heading(col, text=label); self.feedback.column(col, width=180, anchor="w")
+        self.feedback.pack(fill="x")
+        self.render_data()
+        self.next_poll = 0
+
+    def choose_lts_path(self):
+        directory = filedialog.askdirectory(parent=self, title="Папка автономного Yassno LTS", initialdir=str(self.client.path))
+        if not directory:
+            return
+        if not all(os.path.isfile(os.path.join(directory, name)) for name in ("server.cjs", "guard.exe")):
+            self.status.configure(text="В папке нет server.cjs и guard.exe")
+            return
+        if self.busy or self.pending:
+            self.status.configure(text="Дождись завершения расчёта или останови его")
+            return
+        self.client.close()
+        self.client.path = Path(directory)
+        self.app.cfg["lts_dir"] = directory
+        self.app.save_cfg()
+        self.path_label.configure(text=directory)
+        self.data = None
+        self.saved = False
+        self.scan()
+
+    def root_dir(self):
+        root = self.app.cfg.get("rf2_dir") or find_rf2_dir()
+        if not root or not os.path.isdir(os.path.join(root, "UserData", "player", "Settings")):
+            raise RuntimeError("Не найдена папка rFactor 2")
+        return root
+
+    def submit(self, route, kind="data"):
+        if self.busy or not self.winfo_exists(): return
+        self.busy = True
+        self.update_buttons()
+        version = self.data.get("date") if self.data and kind == "data" and not route.startswith("task/") else None
+        def work():
+            try:
+                self.responses.put((kind, self.client.request(self.root_dir(), route, version), None))
+            except Exception as exc:
+                self.responses.put((kind, None, str(exc)))
+        threading.Thread(target=work, daemon=True).start()
+
+    def scan(self, manual=False, sid=None):
+        self.saved = False
+        route = "scan?" + self.track
+        if manual: route += "&refresh" + ("=" + sid if sid else "")
+        self.submit(route)
+
+    def task(self, action):
+        self.saved = action in ("saved", "stop")
+        data = self.data or {}
+        base = (data.get("report") or {}).get("base")
+        sid = next((v.get("id") for v in data.get("sessions", []) if v.get("file") == base), None) if action == "night" else None
+        self.submit(f"task/{self.track}/{action}/{self.temp.get()}" + ("/" + sid if sid else ""))
+
+    def session_id(self):
+        sessions = (self.data or {}).get("sessions", [])
+        index = self.a_box.current()
+        return sessions[index].get("id") if 0 <= index < len(sessions) else None
+
+    def change_track(self, event=None):
+        i = self.track_box.current()
+        if 0 <= i < len(self.track_ids):
+            self.track = self.track_ids[i]
+            self.data = None
+            self.render_data()
+            self.scan()
+
+    def poll(self):
+        if not self.winfo_exists(): return
+        try:
+            kind, result, error = self.responses.get_nowait()
+            self.busy = False
+            if hasattr(self, "status") and self.status.winfo_exists():
+                if kind == "pit":
+                    self.pit_status.configure(text=error or result.get("error") or f"{result.get('file', '')} · {result.get('time', '—')} · {result.get('liters', '—')} л · крылья {result.get('front', '—')} / {result.get('rear', '—')}")
+                elif error:
+                    self.status.configure(text=error)
+                    self.pending = False
+                else:
+                    self.pending = bool(result.get("pending"))
+                    self.status.configure(text=result.get("status") or "Готово")
+                    progress = result.get("progress") or {}
+                    self.progress.configure(maximum=max(1, progress.get("target", 1)), value=progress.get("count", 0))
+                    if result.get("data"):
+                        self.data = result["data"]
+                        self.render_data()
+                self.update_buttons()
+            self.next_poll = time.monotonic() + (1.2 if self.pending else 15)
+        except queue.Empty: pass
+        if self.winfo_viewable() and hasattr(self, "status") and not self.busy and not self.saved and time.monotonic() >= self.next_poll:
+            self.scan()
+        self.after(350, self.poll)
+
+    def update_buttons(self):
+        available = bool(((self.data or {}).get("report") or {}).get("variants"))
+        if not hasattr(self, "refresh_btn"): return
+        for b in (self.refresh_btn, self.night_btn, self.saved_btn, self.choose_btn):
+            b.configure(state="disabled" if self.busy or self.pending or (b in (self.night_btn, self.choose_btn) and not available) else "normal")
+        self.track_box.configure(state="disabled" if self.busy or self.pending else "readonly")
+        self.stop_btn.configure(state="normal" if self.pending and not self.busy else "disabled")
+        self.install_btn.configure(state="normal" if available else "disabled")
+        self.export_btn.configure(state="normal" if available else "disabled")
+
+    def render_data(self):
+        d = self.data or {}
+        options = d.get("options") or []
+        if options: self.track_ids = ["auto"] + [item[0] for item in options]
+        names = ["Авто · последний LOG"] + [item[1] for item in options]
+        if options or not self.track_box.cget("values"):
+            self.track_box.configure(values=names)
+            self.track_box.current(self.track_ids.index(self.track) if self.track in self.track_ids and options else 0)
+        sessions = d.get("sessions") or []
+        labels = [f"{v.get('name', 'LOG')} · {v.get('t', 0):.3f} с · {v.get('fuel', 0):.1f} л" for v in sessions]
+        base = (d.get("report") or {}).get("base")
+        base_index = next((i for i, v in enumerate(sessions) if v.get("file") == base), 0)
+        for box, idx in ((self.a_box, 0), (self.b_box, base_index)):
+            box.configure(values=labels)
+            if labels: box.current(idx)
+            else: box.set("")
+        self.pick_mode(self.mode)
+        self.draw_map(); self.draw_comparison()
+        self.update_buttons()
+
+    def pick_mode(self, mode):
+        self.mode = mode
+        for key, btn in self.mode_buttons.items(): btn.configure(style="Accent.TButton" if key == mode else "TButton")
+        d = self.data or {}; report = d.get("report") or {}; v = (report.get("variants") or {}).get(mode)
+        self.changes.delete(*self.changes.get_children())
+        self.feedback.delete(*self.feedback.get_children())
+        if not v:
+            self.title.configure(text=d.get("track", "Ожидаю данные")); self.info.configure(text="Нет рассчитанного профиля")
+            self.engineering.configure(text="\n".join(d.get("errors", [])[:3]))
+            self.detail.configure(text="")
+            return
+        self.title.configure(text=f"{d.get('track')} · {self.MODES[mode]} · {v['liters']} л · Δ {v['expected']:+.3f} с")
+        self.info.configure(text=f"{report.get('count', 0):,} вариантов · {report.get('runs', 0):,} прогонов · калибровка {report.get('train', 0)} выездов · ошибка {report.get('err', 0):+.3f} с. Результат требует проверки на трассе.")
+        for change in v.get("changes", []) or [("Оставить базу", "—", "—")]: self.changes.insert("", "end", values=change)
+        fuel = report.get("burn") or 0
+        self.detail.configure(text=f"Расход {fuel:.2f} л/круг · {report.get('measured', 0)} кругов · {len(d.get('sessions', []))} выездов" + (" · глубокий поиск" if report.get("deep") else ""))
+        losses = " / ".join(f"{x:.2f}" if isinstance(x, (int, float)) else "—" for x in report.get("losses", []))
+        verified = "на отдельном круге" if report.get("validated") else "на исходном круге"
+        checks = (report.get("feedback") or {}).get("checks") or []
+        driver = report.get("driver") or {}
+        def pct(k):
+            v = driver.get(k)
+            return f"{v*100:.0f}%" if isinstance(v, (int, float)) else "—"
+        self.engineering.configure(text=f"Калибровка {verified} · износ FL / FR / RL / RR: {losses} п.п./круг\nГаз в поворотах: {pct('power')} · торможение с поворотом: {pct('trail')} · проверено прогнозов: {len(checks)}\nРасход и темп являются экспериментальными оценками.")
+        for entry in report.get("effects", []):
+            value = entry.get("value")
+            self.feedback.insert("", "end", values=(entry.get("name"), entry.get("pairs"), f"{value:+.3f} с" if isinstance(value, (int, float)) and entry.get("pairs", 0)>=2 else "Мало данных"))
+
+    def install(self):
+        try:
+            path = lts.install_setup(self.client.path, self.root_dir(), self.data, self.mode)
+            self.install_note.configure(text=f"Сохранено: {path}", foreground=UI_GREEN)
+        except Exception as exc:
+            self.install_note.configure(text=str(exc), foreground=UI_DIM)
+
+    def export(self):
+        try:
+            raw = lts.setup_bytes(self.data, self.mode)
+            path = filedialog.asksaveasfilename(parent=self, defaultextension=".svm", filetypes=(("Сетап rFactor 2", "*.svm"),), initialfile=f"LTS_{self.data['id'][4:]}_{self.mode}.svm")
+            if path:
+                with open(path, "wb") as file: file.write(raw)
+                self.install_note.configure(text=f"Экспортировано: {path}", foreground=UI_GREEN)
+        except Exception as exc:
+            self.install_note.configure(text=str(exc), foreground=UI_DIM)
+
+    def draw_map(self):
+        if not hasattr(self, "map"): return
+        c = self.map; c.delete("all"); pts = (self.data or {}).get("points") or []
+        if len(pts) < 2: return
+        w,h=max(20,c.winfo_width()),max(20,c.winfo_height()); xs=[p[0] for p in pts]; ys=[p[1] for p in pts]
+        k=min((w-32)/max(1,max(xs)-min(xs)),(h-32)/max(1,max(ys)-min(ys)))
+        mx=(max(xs)+min(xs))/2; my=(max(ys)+min(ys))/2
+        coords=[n for p in pts[::max(1,len(pts)//600)] for n in (w/2+(p[0]-mx)*k,h/2+(p[1]-my)*k)]
+        if len(coords)>=4: c.create_line(*coords,*coords[:2],fill=UI_ACCENT,width=3,joinstyle="round")
+
+    def draw_comparison(self):
+        if not hasattr(self, "graph"): return
+        c=self.graph; c.delete("all"); sessions=(self.data or {}).get("sessions") or []; a,b=self.a_box.current(),self.b_box.current()
+        if not (0<=a<len(sessions) and 0<=b<len(sessions)):return
+        sa,sb=sessions[a],sessions[b]; self.comparison.configure(text=f"{sa['t']:.3f} с / {sb['t']:.3f} с · Δ {sa['t']-sb['t']:+.3f} с · скорость {sa['max']:.0f} / {sb['max']:.0f} км/ч")
+        width,height=max(50,c.winfo_width()),max(30,c.winfo_height())
+        for speed in (0,100,200,300):
+            y=height-20-speed*(height-32)/350;c.create_line(40,y,width-8,y,fill=UI_BORDER);c.create_text(4,y,text=str(speed),anchor="w",fill=UI_DIM)
+        for session,color in ((sb,UI_DIM),(sa,UI_ACCENT)):
+            prof=session.get("profile") or []; points=[v for i,speed in enumerate(prof) if speed is not None for v in (40+i*(width-50)/max(1,len(prof)-1),height-20-speed*(height-32)/350)]
+            if len(points)>=4:c.create_line(*points,fill=color,width=2)
+
+
 class Ets2StatsPage(ScrollPage):
     """Статистика ETS 2: всё, что пишет плагин yassno_ets2_stats.dll. Плагин работает внутри игры и пишет файлы всегда,
     даже когда лаунчер закрыт; лаунчер при открытии подхватывает их (yassno_ets2_stats.py) и показывает."""
@@ -13077,6 +13459,7 @@ class Sidebar(tk.Frame):
             ("stats", "Статистика", app.show_stats),
             ("setups", "Сетапы", lambda: app.open_panel_page("general", "Сетапы")),
             ("apps", "Программы", lambda: app.open_panel_page("apps")),
+            ("lts", "Инженер LTS", app.show_lts),
             ("settings", "Настройки лаунчера", app.show_settings),
         )
         self.tabs = {}
@@ -13130,6 +13513,18 @@ class Sidebar(tk.Frame):
                 lb.config(text=tr(text))
         except tk.TclError:
             pass
+
+    def set_tab_visible(self, name, visible):
+        _, row = self.tabs[name]
+        if visible and not row.winfo_manager():
+            following = list(self.tabs).index(name) + 1
+            before = next((box for _, box in list(self.tabs.values())[following:] if box.winfo_manager()), None)
+            options = {"side": "left", "padx": 3, "pady": 5}
+            if before is not None:
+                options["before"] = before
+            row.pack(**options)
+        elif not visible and row.winfo_manager():
+            row.pack_forget()
 
     def mark(self, name):
         """Подсветка текущей вкладки (name — одна из NAMES или None)."""
@@ -14772,6 +15167,7 @@ class App:
                 self.root.attributes("-alpha", 0.0)
             except tk.TclError:
                 pass
+        self.lts_client = lts.LTSClient(self.cfg.get("lts_dir") or lts.DEFAULT_LTS)
         self.runner = Runner()
         self.detected, self.found_proc = None, ""
         self._auto_stopped_game = None
@@ -14851,6 +15247,8 @@ class App:
     # ---------- построение интерфейса ----------
     def accent_key(self):
         """Чей акцент показывать: открытая плитка, а на «Статистике» и «Настройках» — выбранная игра."""
+        if self.view == "lts":
+            return "rf2"
         if self.view in ("ac", "ets2"):
             return self.view
         if self.view in ("home", "setups", "apps") and self.home_sub:
@@ -14982,6 +15380,7 @@ class App:
         self.home_page = HomePage(self.holder, self)
         self.setups_page = SetupsPage(self.holder, self)
         self.apps_page = AppsPage(self.holder, self)
+        self.lts_page = LTSPage(self.holder, self)
         if self.view == "home":
             self.show_home(self.home_game)
         elif self.view == "ets2":
@@ -14996,6 +15395,8 @@ class App:
             self.show_setups()
         elif self.view == "apps":
             self.show_apps()
+        elif self.view == "lts":
+            self.show_lts()
         else:
             self.select_game(self.selected)
         translate_tree(self.root)
@@ -15097,6 +15498,8 @@ class App:
         self.home_page.pack_forget()
         self.setups_page.pack_forget()
         self.apps_page.pack_forget()
+        if hasattr(self, "lts_page"):
+            self.lts_page.pack_forget()
         if game not in self.panels:
             self.make_panel(game)
             translate_tree(self.panels[game])
@@ -15124,6 +15527,8 @@ class App:
         self.home_page.pack_forget()
         self.setups_page.pack_forget()
         self.apps_page.pack_forget()
+        if hasattr(self, "lts_page"):
+            self.lts_page.pack_forget()
         self.ac_page.pack(fill="both", expand=True)
         self.update_tiles()
 
@@ -15134,6 +15539,8 @@ class App:
         self.home_page.pack_forget()
         self.setups_page.pack_forget()
         self.apps_page.pack_forget()
+        if hasattr(self, "lts_page"):
+            self.lts_page.pack_forget()
         for p in self.panels.values():
             p.pack_forget()
         self.settings_page.pack_forget()
@@ -15160,6 +15567,8 @@ class App:
         self.ets2_page.pack_forget()
         self.setups_page.pack_forget()
         self.apps_page.pack_forget()
+        if hasattr(self, "lts_page"):
+            self.lts_page.pack_forget()
         self.home_page.pack(fill="both", expand=True)
         self.home_page.refresh()
         self.update_tiles()
@@ -15169,7 +15578,7 @@ class App:
         self.remember_view("")
         for p in self.panels.values():
             p.pack_forget()
-        for pg in (self.settings_page, self.stats_page, self.ets2_stats_page, self.ac_page, self.ets2_page, self.home_page, self.setups_page, self.apps_page):
+        for pg in (self.settings_page, self.stats_page, self.ets2_stats_page, self.ac_page, self.ets2_page, self.home_page, self.setups_page, self.apps_page, self.lts_page):
             pg.pack_forget()
         if self.selected not in self.panels:
             self.make_panel(self.selected)
@@ -15179,6 +15588,13 @@ class App:
         self.update_tiles()
         page.pack(fill="both", expand=True)
         page.rebuild()
+
+    def lts_available(self):
+        return self.selected == "rf2" and self.home_sub not in ("ac", "ets2") and self.view not in ("ac", "ets2")
+
+    def show_lts(self):
+        if self.lts_available():
+            self._show_only(self.lts_page, "lts")
 
     def show_setups(self):
         """Отдельный экран «Сетапы»."""
@@ -15198,6 +15614,8 @@ class App:
         self.home_page.pack_forget()
         self.setups_page.pack_forget()
         self.apps_page.pack_forget()
+        if hasattr(self, "lts_page"):
+            self.lts_page.pack_forget()
         self.settings_page.pack(fill="both", expand=True)
         self.update_tiles()
 
@@ -15234,6 +15652,8 @@ class App:
         self.home_page.pack_forget()
         self.setups_page.pack_forget()
         self.apps_page.pack_forget()
+        if hasattr(self, "lts_page"):
+            self.lts_page.pack_forget()
         pg = self.stats_page if session_path is not None else self.stats_current()
         pg.pack(fill="both", expand=True)
         if session_path is None:
@@ -15262,6 +15682,7 @@ class App:
         if tb is None:
             return
         tb.relabel("setups", "Повторы" if self.selected == "rf2" and VCR is not None else "Сетапы")
+        tb.set_tab_visible("lts", self.lts_available())
         v = self.view
         if v == "home":
             name = "home" if self.home_game is None else None
@@ -15271,6 +15692,8 @@ class App:
             name = "setups"
         elif v == "apps":
             name = "apps"
+        elif v == "lts":
+            name = "lts"
         elif v == "settings":
             name = "settings"
         elif v in ("ac", "ets2"):
@@ -15312,7 +15735,7 @@ class App:
             return
         tiles, head, body = ch
         v = self.view
-        full = v in ("home", "stats", "settings")
+        full = v in ("home", "stats", "settings", "lts")
         slim = v in ("setups", "apps")
         try:
             if full and tiles.winfo_manager():
@@ -15802,6 +16225,7 @@ class App:
         self.quit_app(stop=False)
 
     def quit_app(self, stop=False):
+        self.lts_client.close()
         if stop:
             self.runner.stop()
             try:
@@ -15893,6 +16317,11 @@ def main():
         app = App()
         ensure_pillow(app)
         app.root.report_callback_exception = lambda *exc: log_error("".join(traceback.format_exception(*exc)))
+        if "--lts" in sys.argv:
+            def open_lts():
+                app.home_pick("rf2")
+                app.show_lts()
+            app.root.after(2800, open_lts)
         app.root.mainloop()
     except Exception:
         text = traceback.format_exc()

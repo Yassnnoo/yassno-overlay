@@ -9,6 +9,9 @@
 Пути настроены под рабочее окружение сессии; при переезде поправьте SRC / DEPLOY / PKG / OUT.
 """
 import filecmp
+import base64
+import io
+import zipfile
 import json
 import os
 import py_compile
@@ -20,7 +23,20 @@ SRC = os.path.dirname(os.path.abspath(__file__))
 PKG = "/tmp/y/yassno-overlay"                      # папка, из которой собирается zip
 DEPLOY = "/mnt/user-data/outputs/deploy"           # то, что кладётся на ПК
 OUT = "/mnt/user-data/outputs"
-CODE = ["yassno_ir_setups.py", "iracing_setup_catalog.txt", "yassno_setup_sources.py", "yassno_move.py", "yassno_overlay.py", "yassno_launcher.py", "yassno_svgmap.py", "yassno_readers.py", "yassno_driver_tags.py", "yassno_native_map.py", "yassno-map-rust.exe", "yassno_tyre_panel.py", "yassno_wheels.py", "yassno_setups.py", "yassno_ets2.py", "yassno_ets2_save.py", "yassno_ets2_stats.py", "yassno_rf2_cars.py", "yassno_vcr.py", "yassno_route.py", "yassno_lmu_schedule.py", "yassno_ir_schedule.py", "ets2_roads.txt", "ets2_cities.txt", "README.txt", "version.json"]
+CODE = ["yassno_lts.py", "lts_engine_bundle.txt", "yassno_ir_setups.py", "iracing_setup_catalog.txt", "yassno_setup_sources.py", "yassno_move.py", "yassno_overlay.py", "yassno_launcher.py", "yassno_svgmap.py", "yassno_readers.py", "yassno_driver_tags.py", "yassno_native_map.py", "yassno-map-rust.exe", "yassno_tyre_panel.py", "yassno_wheels.py", "yassno_setups.py", "yassno_ets2.py", "yassno_ets2_save.py", "yassno_ets2_stats.py", "yassno_rf2_cars.py", "yassno_vcr.py", "yassno_route.py", "yassno_lmu_schedule.py", "yassno_ir_schedule.py", "ets2_roads.txt", "ets2_cities.txt", "README.txt", "version.json"]
+
+
+def build_lts_bundle():
+    from yassno_lts import BUNDLE_FILES
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w", compression=zipfile.ZIP_DEFLATED) as archive:
+        for name in sorted(BUNDLE_FILES):
+            info = zipfile.ZipInfo(name, (2020, 1, 1, 0, 0, 0))
+            info.compress_type = zipfile.ZIP_DEFLATED
+            with open(os.path.join(SRC, "lts_engine_src", name), "rb") as file:
+                archive.writestr(info, file.read())
+    with open(os.path.join(SRC, "lts_engine_bundle.txt"), "w", encoding="ascii") as file:
+        file.write(base64.b64encode(buf.getvalue()).decode("ascii") + "\n")
 
 
 def fail(msg):
@@ -50,6 +66,7 @@ def main():
         print(__doc__)
         sys.exit(2)
     ver, notes, items = sys.argv[1], sys.argv[2], sys.argv[3:]
+    build_lts_bundle()
     old = None
     for f in ("yassno_overlay.py", "yassno_launcher.py"):
         p = os.path.join(SRC, f)
@@ -63,7 +80,7 @@ def main():
     vp = os.path.join(SRC, "version.json")
     v = json.load(open(vp, encoding="utf-8"))
     v["version"], v["notes"] = ver, notes
-    for need in ("yassno_ir_setups.py", "iracing_setup_catalog.txt", "yassno_setup_sources.py", "yassno_move.py", "yassno_readers.py", "yassno_wheels.py", "yassno_setups.py", "yassno_svgmap.py", "yassno_ets2.py", "yassno_ets2_save.py", "yassno_ets2_stats.py", "yassno_rf2_cars.py", "yassno_vcr.py", "yassno_route.py", "ets2_roads.txt", "ets2_cities.txt", "logos/tile_ets2_on.png", "logos/tile_ets2_off.png", "logos/tile_ac_on.png", "logos/tile_ac_off.png", "logos/peugeot.png", "logos/genesis.png", "logos/ginetta.png", "logos/ligier.png") + tuple("logos/c/%s.png" % n for n in ("ferrari","porsche","bmw","mclaren","astonmartin","chevrolet","lamborghini","ford","lexus","mercedes","toyota","peugeot","cadillac","alpine","genesis","ginetta","ligier","oreca","isottafraschini")):
+    for need in ("yassno_lts.py", "lts_engine_bundle.txt", "yassno_ir_setups.py", "iracing_setup_catalog.txt", "yassno_setup_sources.py", "yassno_move.py", "yassno_readers.py", "yassno_wheels.py", "yassno_setups.py", "yassno_svgmap.py", "yassno_ets2.py", "yassno_ets2_save.py", "yassno_ets2_stats.py", "yassno_rf2_cars.py", "yassno_vcr.py", "yassno_route.py", "ets2_roads.txt", "ets2_cities.txt", "logos/tile_ets2_on.png", "logos/tile_ets2_off.png", "logos/tile_ac_on.png", "logos/tile_ac_off.png", "logos/peugeot.png", "logos/genesis.png", "logos/ginetta.png", "logos/ligier.png") + tuple("logos/c/%s.png" % n for n in ("ferrari","porsche","bmw","mclaren","astonmartin","chevrolet","lamborghini","ford","lexus","mercedes","toyota","peugeot","cadillac","alpine","genesis","ginetta","ligier","oreca","isottafraschini")):
         if need not in v["files"]:
             v["files"].append(need)
     v["files"] = sorted(set(v["files"]))

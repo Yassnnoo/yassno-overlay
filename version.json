@@ -1,6 +1,6 @@
 {
- "version": "4.0.12",
- "notes": "Исправлены подложки переключателей, индикаторов статуса и надписей сохранения: на всех страницах они совпадают с фоном лаунчера или карточек.",
+ "version": "4.0.13",
+ "notes": "Инженер LTS для rFactor 2/AOS RP 94 с отдельным защищённым расчётом, пятью профилями и установкой сетапов. Исправлено исчезновение таблиц при плавной прокрутке.",
  "files": [
   "README.txt",
   "artwork/lmu-car-astonmartin-gte.png",
@@ -87,6 +87,7 @@
   "logos/tile_rf2_off.png",
   "logos/tile_rf2_on.png",
   "logos/toyota.png",
+  "lts_engine_bundle.txt",
   "plugins/rf2-shared-memory-license.txt",
   "plugins/rf2-shared-memory-readme.txt",
   "run-demo-lmu.cmd",
@@ -103,6 +104,7 @@
   "yassno_ir_setups.py",
   "yassno_launcher.py",
   "yassno_lmu_schedule.py",
+  "yassno_lts.py",
   "yassno_move.py",
   "yassno_native_map.py",
   "yassno_overlay.py",

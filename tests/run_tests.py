@@ -130,6 +130,42 @@ class Radar(unittest.TestCase):
         self.assertLessEqual(red[5](red[1] + 50), 0.0)
 
 
+class LTSPublicBundleTests(unittest.TestCase):
+    def test_bundle_contains_only_program_files_and_preserves_local_data(self):
+        import tempfile
+        from pathlib import Path
+        import yassno_lts as lts
+        with tempfile.TemporaryDirectory() as folder:
+            target = Path(folder)
+            lts.prepare_bundle(target)
+            self.assertEqual({p.name for p in target.iterdir()}, set(lts.BUNDLE_FILES) | {".bundle-version"})
+            history = target / "history"
+            history.mkdir()
+            (history / "sample.json").write_text("{}", encoding="utf-8")
+            lts.prepare_bundle(target)
+            self.assertTrue((history / "sample.json").is_file())
+
+    def test_setup_install_validates_car_and_never_overwrites(self):
+        import base64, tempfile
+        from pathlib import Path
+        import yassno_lts as lts
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            (root / "UserData/player/Settings").mkdir(parents=True)
+            (root / "Installed/Locations/AOS_Test/1.0").mkdir(parents=True)
+            local = root / "lts"
+            gdb = local / "data/tracks/AOS_Test/1.0/AOS_Test.gdb"
+            gdb.parent.mkdir(parents=True)
+            gdb.write_text("SettingsFolder = AOS_Test", encoding="ascii")
+            body = b"// FERRARI_RP94_27.VEH\n[GENERAL]\nFuelSetting=20\n"
+            data = {"id":"AOS_Test", "report":{"variants":{"Race":{"svm":base64.b64encode(body).decode()}}}}
+            a = lts.install_setup(local, root, data, "Race")
+            b = lts.install_setup(local, root, data, "Race")
+            self.assertNotEqual(a,b)
+            self.assertEqual(a.read_bytes(),body)
+            self.assertEqual(b.read_bytes(),body)
+
+
 class AeroTests(unittest.TestCase):
     def test_shared_memory_fields(self):
         from yassno_readers import read_aero

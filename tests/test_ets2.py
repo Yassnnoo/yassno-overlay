@@ -691,6 +691,36 @@ class StatsClear(unittest.TestCase):
 
 
 class LauncherLook(unittest.TestCase):
+    def test_treeview_keeps_headers_and_values_during_scroll(self):
+        import tkinter as tk
+        from tkinter import ttk
+        L = yassno_launcher
+        root = tk.Tk()
+        try:
+            root.geometry("680x350")
+            L.setup_style(root)
+            viewport = L.HomeViewport(root)
+            viewport.pack(fill="both", expand=True)
+            content = L.LauncherBackdrop(viewport)
+            viewport.mount(content, 4)
+            table = ttk.Treeview(content, columns=("name", "value"), show="headings", height=6)
+            table.heading("name", text="Настройка")
+            table.heading("value", text="Значение")
+            table.insert("", "end", values=("Переднее крыло", "17.5 °"))
+            table.insert("", "end", values=("Заднее крыло", "42"))
+            table.pack(fill="x")
+            root.update()
+            viewport._start_mirror()
+            mirror = viewport._mirror
+            texts = [mirror.itemcget(i, "text") for i in mirror.find_withtag("mirror_tree") if mirror.type(i) == "text"]
+            self.assertIn("Настройка", texts)
+            self.assertIn("Переднее крыло", texts)
+            self.assertIn("42", texts)
+            viewport._finish_scroll(immediate=True)
+            self.assertIsNone(viewport._mirror)
+        finally:
+            root.destroy()
+
     def test_switches_match_background_and_card_surface(self):
         import tkinter as tk
         from tkinter import ttk
