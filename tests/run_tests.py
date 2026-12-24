@@ -6,9 +6,12 @@ import os
 import struct
 import subprocess
 import sys
+import tempfile
 import time
 import types
 import unittest
+from pathlib import Path
+from unittest.mock import patch
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
@@ -48,6 +51,70 @@ class LapsWord(unittest.TestCase):
              21: "КРУГ", 22: "КРУГА", 25: "КРУГОВ", 101: "КРУГ", 111: "КРУГОВ", 112: "КРУГОВ", 122: "КРУГА", 0: "КРУГОВ"}
         for n, word in w.items():
             self.assertEqual(O.laps_word(n), word, n)
+
+
+class IncrementalUpdate(unittest.TestCase):
+    def test_only_changed_or_missing_files_are_downloaded(self):
+        import yassno_launcher as launcher
+
+        payloads = {"README.txt": b"same\n", "yassno_launcher.py": b"version = 2\n",
+                    "logos/c/ford.png": b"image"}
+        info = {"files": list(payloads),
+                "sha256": {name: launcher.update_digest(name, body) for name, body in payloads.items()},
+                "ref": "release"}
+        progress = []
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            (root / "README.txt").write_bytes(b"same\r\n")
+            (root / "yassno_launcher.py").write_bytes(b"version = 1\n")
+            with patch.multiple(launcher, HERE=folder, BACKUP_DIR=str(root / "backup")), \
+                    patch.object(launcher, "raw_url", side_effect=lambda name, ref: name) as url, \
+                    patch.object(launcher, "http_get", side_effect=lambda url: payloads[url.split("?")[0]]):
+                self.assertIsNone(launcher.apply_online_update(info, lambda *args: progress.append(args)))
+                self.assertEqual([call.args for call in url.call_args_list],
+                                 [("yassno_launcher.py", "release"), ("logos/c/ford.png", "release")])
+                self.assertEqual(progress, [(0, 2), (1, 2), (2, 2)])
+                self.assertEqual((root / "README.txt").read_bytes(), b"same\r\n")
+                self.assertEqual((root / "yassno_launcher.py").read_bytes(), payloads["yassno_launcher.py"])
+                self.assertEqual((root / "logos/c/ford.png").read_bytes(), payloads["logos/c/ford.png"])
+                url.reset_mock()
+                self.assertIsNone(launcher.apply_online_update(info))
+                url.assert_not_called()
+
+    def test_bad_checksum_leaves_existing_files_intact(self):
+        import yassno_launcher as launcher
+
+        name = "README.txt"
+        with tempfile.TemporaryDirectory() as folder:
+            original = Path(folder, name)
+            original.write_bytes(b"old")
+            info = {"files": [name], "sha256": {name: launcher.update_digest(name, b"expected")}}
+            with patch.object(launcher, "HERE", folder), patch.object(launcher, "http_get", return_value=b"other"):
+                self.assertIn("контрольная сумма", launcher.apply_online_update(info))
+            self.assertEqual(original.read_bytes(), b"old")
+
+    def test_install_failure_restores_replaced_files(self):
+        import yassno_launcher as launcher
+
+        replace = os.replace
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            (root / "README.txt").write_bytes(b"old")
+            (root / "yassno_overlay.py").write_bytes(b"old overlay")
+
+            def replace_with_locked_overlay(src, dst):
+                if dst == root / "yassno_overlay.py":
+                    raise PermissionError("locked")
+                return replace(src, dst)
+
+            info = {"files": ["README.txt", "logo.png", "yassno_overlay.py"]}
+            with patch.multiple(launcher, HERE=folder, BACKUP_DIR=str(root / "backup")), \
+                    patch.object(launcher, "http_get", return_value=b"# new"), \
+                    patch.object(launcher.os, "replace", side_effect=replace_with_locked_overlay):
+                self.assertIn("locked", launcher.apply_online_update(info))
+            self.assertEqual((root / "README.txt").read_bytes(), b"old")
+            self.assertFalse((root / "logo.png").exists())
+            self.assertEqual((root / "yassno_overlay.py").read_bytes(), b"old overlay")
 
 
 class IracingRadio(unittest.TestCase):

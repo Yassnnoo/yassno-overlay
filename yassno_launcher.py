@@ -11,6 +11,7 @@ import array
 import struct
 import bisect
 import gzip
+import hashlib
 import uuid
 import json
 import glob
@@ -22,6 +23,7 @@ import os
 import queue
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 import traceback
@@ -93,7 +95,7 @@ def _preload_pil():
 
 threading.Thread(target=_preload_pil, daemon=True).start()
 
-APP_VERSION = "4.0.13"
+APP_VERSION = "4.0.14"
 HERE = os.path.dirname(os.path.abspath(__file__))
 OVERLAY = os.path.join(HERE, "yassno_overlay.py")
 PROFILES = os.path.join(HERE, "profiles")
@@ -465,10 +467,18 @@ def safe_rel(p):
     """Путь из списка обновления: только внутри папки программы, только свои файлы."""
     p = str(p).replace("\\", "/").strip()
     parts = p.split("/")
-    if (not p or p.startswith("/") or ":" in p or ".." in parts or len(parts) > 2 or "" in parts
+    max_depth = 3 if parts[:2] == ["logos", "c"] else 2
+    if (not p or p.startswith("/") or ":" in p or ".." in parts or len(parts) > max_depth or "" in parts
             or parts[0] in UPDATE_BLOCK or (p != "yassno-map-rust.exe" and not p.lower().endswith(UPDATE_EXT))):
         return None
     return p
+
+
+def update_digest(rel, body):
+    """Git stores release text with LF, while Windows checkouts can use CRLF."""
+    if rel.lower().endswith((".py", ".txt", ".cmd")):
+        body = body.replace(b"\r\n", b"\n")
+    return hashlib.sha256(body).hexdigest()
 
 
 def check_online_update():
@@ -477,12 +487,16 @@ def check_online_update():
         ref = head_sha()
         data = json.loads(http_get(raw_url("version.json", ref) + "?t=%d" % time.time(), 15).decode("utf-8"))
         ver = str(data["version"])
-        files = [f for f in (safe_rel(x) for x in data.get("files", [])) if f]
+        files = list(dict.fromkeys(f for f in (safe_rel(x) for x in data.get("files", [])) if f))
+        hashes = data.get("sha256", {})
+        if not isinstance(hashes, dict) or any(
+                f in hashes and not re.fullmatch(r"[a-f0-9]{64}", str(hashes[f])) for f in files):
+            return None, "некорректные контрольные суммы в version.json"
         if not ver_tuple(ver) or "yassno_overlay.py" not in files or "yassno_launcher.py" not in files:
             return None, "в version.json нет нужных файлов"
     except Exception as e:
         return None, str(e)
-    return {"version": ver, "notes": str(data.get("notes", ""))[:700], "files": files, "ref": ref,
+    return {"version": ver, "notes": str(data.get("notes", ""))[:700], "files": files, "sha256": hashes, "ref": ref,
             "newer": ver_tuple(ver) > ver_tuple(APP_VERSION) and not ETS2_TEST_BUILD}, None
 
 
@@ -503,16 +517,26 @@ def prune_backups(keep=3):
 
 
 def apply_online_update(info, progress=None):
-    """Скачивает все файлы, проверяет, сохраняет копию старых в backup и заменяет. Возвращает текст ошибки или None."""
+    """Install verified files that differ from the release, keeping legacy manifests usable."""
+    candidates = {}
     got = {}
     try:
-        total = len(info["files"])
-        for n, rel in enumerate(info["files"]):
+        hashes = info.get("sha256", {})
+        for rel in info["files"]:
+            dst = Path(HERE, rel)
+            expected = hashes.get(rel)
+            if expected and dst.is_file() and update_digest(rel, dst.read_bytes()) == expected:
+                continue
+            candidates[rel] = expected
+        total = len(candidates)
+        for n, (rel, expected) in enumerate(candidates.items()):
             if progress:
                 progress(n, total)
             body = http_get(raw_url(rel, info.get("ref")) + "?t=%d" % time.time())
             if not body:
                 return f"пустой файл {rel}"
+            if expected and update_digest(rel, body) != expected:
+                return f"не совпадает контрольная сумма {rel}"
             if rel.endswith(".py"):
                 compile(body, rel, "exec")                       # битый файл не ставим
             got[rel] = body
@@ -520,23 +544,47 @@ def apply_online_update(info, progress=None):
         return f"{e}"
     if progress:
         progress(total, total)
+    if not got:
+        return None
     try:
+        install_update_files(got)
+    except OSError as e:
+        return str(e)
+    prune_backups()                                          # старые копии не копятся (раньше папка росла до сотен МБ)
+    return None
+
+
+def install_update_files(got):
+    with tempfile.TemporaryDirectory(prefix=".update-", dir=HERE) as tmp:
+        staged = Path(tmp)
+        originals = {}
+        for index, (rel, body) in enumerate(got.items()):
+            dst = Path(HERE, rel)
+            dst.parent.mkdir(parents=True, exist_ok=True)
+            (staged / str(index)).write_bytes(body)
+            if dst.is_file():
+                originals[dst] = staged / f"{index}.bak"
+                shutil.copyfile(dst, originals[dst])
+
         bdir = os.path.join(BACKUP_DIR, time.strftime("%Y%m%d-%H%M%S"))
         os.makedirs(bdir, exist_ok=True)
         for name in UPDATE_FILES:
             src = os.path.join(HERE, name)
             if os.path.isfile(src):
                 shutil.copyfile(src, os.path.join(bdir, name))
-        for rel, body in got.items():
-            dst = os.path.join(HERE, *rel.split("/"))
-            os.makedirs(os.path.dirname(dst), exist_ok=True)
-            with open(dst + ".new", "wb") as f:
-                f.write(body)
-            os.replace(dst + ".new", dst)
-    except OSError as e:
-        return f"{e}"
-    prune_backups()                                          # старые копии не копятся (раньше папка росла до сотен МБ)
-    return None
+        installed = []
+        try:
+            for index, rel in enumerate(got):
+                dst = Path(HERE, rel)
+                os.replace(staged / str(index), dst)
+                installed.append(dst)
+        except OSError:
+            for dst in reversed(installed):
+                if dst in originals:
+                    os.replace(originals[dst], dst)
+                else:
+                    dst.unlink()
+            raise
 
 HOTKEYS = [("lock", "Режим перемещения окон"), ("reset", "Вернуть окна на экран"), ("quit", "Выйти из оверлея"),
            ("hide", "Спрятать / показать оверлей"), ("tim", "Вид тайминга"), ("map", "Вид карты"),
@@ -16187,7 +16235,8 @@ class App:
                + tr("Установить сейчас? Текущие файлы сохранятся в папке backup, настройки не меняются."))
         if messagebox.askyesno(tr("Обновление"), msg):
             self.upd_busy = True
-            self.on_upd_progress(0, max(1, len(info["files"])))
+            self.topbar.ver.set(tr("Сверка файлов…"), "wait")
+            self.topbar.show_progress(0)
 
             def work():
                 err = apply_online_update(info, lambda n, t: self.tray_q.put(("upd_prog", n, t)))

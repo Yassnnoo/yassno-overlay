@@ -18,6 +18,7 @@ import py_compile
 import shutil
 import subprocess
 import sys
+from pathlib import Path
 
 SRC = os.path.dirname(os.path.abspath(__file__))
 PKG = "/tmp/y/yassno-overlay"                      # папка, из которой собирается zip
@@ -59,6 +60,16 @@ def verify(folder):
     sys.exit(1 if bad else 0)
 
 
+def write_manifest(path, manifest):
+    from yassno_launcher import update_digest
+
+    manifest["sha256"] = {
+        rel: update_digest(rel, Path(SRC, rel).read_bytes())
+        for rel in manifest["files"]
+    }
+    Path(path).write_text(json.dumps(manifest, ensure_ascii=False, indent=1) + "\n", encoding="utf-8")
+
+
 def main():
     if len(sys.argv) >= 3 and sys.argv[1] == "verify":
         verify(sys.argv[2])
@@ -84,7 +95,6 @@ def main():
         if need not in v["files"]:
             v["files"].append(need)
     v["files"] = sorted(set(v["files"]))
-    json.dump(v, open(vp, "w", encoding="utf-8"), ensure_ascii=False, indent=1)
     rp = os.path.join(SRC, "README.txt")
     r = open(rp, encoding="utf-8").read()
     marker = f"=== {old} ==="
@@ -92,6 +102,7 @@ def main():
         fail(f"в README нет блока {marker}")
     block = f"=== {ver} ===\n" + "\n".join(items or [notes]) + "\n\n"
     open(rp, "w", encoding="utf-8").write(r.replace(marker, block + marker, 1))
+    write_manifest(vp, v)
     for f in CODE:
         if f.endswith(".py"):
             try:
