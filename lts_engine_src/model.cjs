@@ -27,7 +27,7 @@ return {t:dt.reduce((s,v)=>s+v,0),V,dt,gears:V.map(v=>power(v)[1])}}
 let calibration={drag:0,brake:1,power:1},extra=null,braking=.95,drive=.75
 const base=[2.0,3.0],best=[1.0,.75,.95,.75,.001],wear=0
 const avg=a=>a.reduce((s,x)=>s+x,0)/a.length
-const hdv=read('F1_1994_FERRARI1.HDV'),gears=[...read('F1_1994_GEARS.INI').split('[FINAL_DRIVE]')[0].matchAll(/Ratio=\((\d+),(\d+)\)/g)].map(m=>m[2]/m[1])
+const hdv=read('vehicle'),gears=[...read('F1_1994_GEARS.INI').split('[FINAL_DRIVE]')[0].matchAll(/Ratio=\((\d+),(\d+)\)/g)].map(m=>m[2]/m[1])
 const finalBlock=read('F1_1994_GEARS.INI').split('[FINAL_DRIVE]')[1]
 const bevel=finalBlock.match(/Bevel=\((\d+),(\d+)\)/)
 const finals=[...finalBlock.matchAll(/Ratio=\((\d+),(\d+)\)/g)].map(m=>(bevel?bevel[2]/bevel[1]:1)*m[2]/m[1])

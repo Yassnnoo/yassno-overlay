@@ -15,8 +15,8 @@ const server=http.createServer((req,res)=>{
   require('./pit.cjs')().then(r=>res.end(JSON.stringify(r)),e=>res.end(JSON.stringify({error:e.message})))
   return
  }
- if(/^scan(?:\?(auto|Jerez|Suzuka|AOS_[A-Za-z0-9_]+)(?:&refresh(?:=[a-f0-9]{16})?)?)?$/.test(name)){last=Date.now();res.setHeader('Content-Type','application/json');let result=request(name.split('?')[1]?.split('&')[0]||'auto',name.includes('&refresh'),name.split('=')[1]);if(result.data&&String(result.data.date)===req.headers['x-version'])result.data=undefined;res.end(JSON.stringify(result));return}
- const command=name.match(/^task\/(auto|AOS_[A-Za-z0-9_]+)\/(night|stop|saved)\/(0|75|80|85|90)(?:\/([a-f0-9]{16}))?$/)
+ if(/^scan(?:\?(auto|Jerez|Suzuka|AOS_[A-Za-z0-9_]+)(?:~[A-Z]+_RP94_\d{2})?(?:&refresh(?:=[a-f0-9]{16})?)?)?$/.test(name)){last=Date.now();res.setHeader('Content-Type','application/json');let result=request(name.split('?')[1]?.split('&')[0]||'auto',name.includes('&refresh'),name.split('=')[1]);if(result.data&&String(result.data.date)===req.headers['x-version'])result.data=undefined;res.end(JSON.stringify(result));return}
+ const command=name.match(/^task\/((?:auto|AOS_[A-Za-z0-9_]+)(?:~[A-Z]+_RP94_\d{2})?)\/(night|stop|saved)\/(0|75|80|85|90)(?:\/([a-f0-9]{16}))?$/)
  if(command){
   last=Date.now()
   const [,k,mode,limit,id]=command

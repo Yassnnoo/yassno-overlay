@@ -5,15 +5,22 @@ const cache=new Map(),file=k=>path.join(__dirname,'result-'+k+'.json')
 let active=null,wait=null,dirty=true,status='',lastBlocked=0
 const opts={windowsHide:true,cwd:__dirname,stdio:['ignore','pipe','pipe']}
 function request(k,manual=false,id,mode='normal',limit=0){
+ if(!/^(auto|Jerez|Suzuka|AOS_[A-Za-z0-9_]+)(~[A-Z]+_RP94_\d{2})?$/.test(k))throw Error('track')
  if(mode==='stop'&&active){active.stop();lastBlocked=Date.now();dirty=false}
  if(mode==='saved'){
- const nightKey=k==='auto'?cache.get(k)?.id:k
- const dest=file('night-'+(nightKey||k))
- return fs.existsSync(dest)?{data:JSON.parse(fs.readFileSync(dest,'utf8')),status:'Сохранённый ночной расчёт',pending:false}:{status:'Нет сохранённого ночного расчёта',pending:false}
+ const nightKey=cache.get(k)?.scope
+ if(!nightKey)return {status:'Сначала выбери машину и трассу',pending:false}
+ const dest=file('night-'+nightKey)
+ if(fs.existsSync(dest)){
+  const data=JSON.parse(fs.readFileSync(dest,'utf8'))
+  if(data.id===cache.get(k).id&&(data.car||'FERRARI_RP94_27')===cache.get(k).car)
+   return {data:{...cache.get(k),...data},status:'Сохранённый ночной расчёт',pending:false}
  }
- if(!/^(auto|Jerez|Suzuka|AOS_[A-Za-z0-9_]+)$/.test(k))throw Error('track')
+ return {status:'Нет сохранённого ночного расчёта',pending:false}
+ }
+
  if(!cache.has(k)){
- try{const d=JSON.parse(fs.readFileSync(file(k),'utf8'));cache.set(k,d.report&&!d.report.variants?null:d)}catch{cache.set(k,null)}
+ try{const d=JSON.parse(fs.readFileSync(file(k),'utf8'));cache.set(k,d.car&&d.report?.variants?d:null)}catch{cache.set(k,null)}
  }
  if(!active&&mode!=="stop"&&(manual||dirty||!cache.get(k))&&(manual||Date.now()-lastBlocked>30000))start(k,id,mode==="night",limit)
  return {status,pending:!!active,deep:active?.deep,progress:active?.progress,data:cache.get(k)}
@@ -55,12 +62,15 @@ function start(k,id,deep,limit){
  if(code!==0)return end(err.match(/Error: (.*)/)?.[1]||'Ошибка расчёта',true)
  try{
  const result=JSON.parse(out)
- const dest=file(deep?'night-'+k:k)
+ const dest=file(deep?'night-'+(result.scope||k):k)
  fs.writeFileSync(dest+'.'+process.pid+'.tmp',out)
  fs.renameSync(dest+'.'+process.pid+'.tmp',dest)
- if(deep&&k==='auto'&&result.id){const byTrack=file('night-'+result.id);fs.writeFileSync(byTrack+'.tmp',out);fs.renameSync(byTrack+'.tmp',byTrack)}
+
  cache.set(k,result)
- if(k==='auto'&&!id)cache.set(result.id,result)
+ if(result.id&&result.car&&!id&&!deep){
+  cache.set(result.id+'~'+result.car,result)
+  if(k==='auto')cache.set(result.id,result)
+ }
  end('')
  }catch(e){end(e.message,true)}
  })

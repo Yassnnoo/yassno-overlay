@@ -212,6 +212,54 @@ class LTSPublicBundleTests(unittest.TestCase):
             lts.prepare_bundle(target)
             self.assertTrue((history / "sample.json").is_file())
 
+    def test_setup_car_must_match_selected_car(self):
+        import base64
+        import yassno_lts as lts
+        body = b"//VEH=C:\\rFactor 2\\MCLAREN_RP94_07.VEH\r\n[GENERAL]\r\nFuelSetting=20\r\n"
+        data = {"car": "MCLAREN_RP94_07", "report": {"variants": {"Race": {"svm": base64.b64encode(body).decode()}}}}
+        self.assertEqual(lts.setup_bytes(data, "Race"), body)
+        data["car"] = "MCLAREN_RP94_08"
+        with self.assertRaises(ValueError):
+            lts.setup_bytes(data, "Race")
+
+    def test_node_installs_once_and_rejects_bad_downloads(self):
+        import hashlib, io
+        import yassno_lts as lts
+        with tempfile.TemporaryDirectory() as td:
+            target = Path(td) / "node.exe"
+            with patch.multiple(lts, NODE_DIR=Path(td), NODE_SHA256=hashlib.sha256(b"node").hexdigest()), \
+                    patch.object(lts, "node_ready", side_effect=lambda path: bool(path and target.parent in Path(path).parents)), \
+                    patch.object(lts.urllib.request, "urlopen", side_effect=[io.BytesIO(b"bad"), io.BytesIO(b"node")]) as get:
+                with self.assertRaisesRegex(RuntimeError, "сумма"):
+                    lts.ensure_node()
+                self.assertFalse(target.exists())
+                self.assertEqual(lts.ensure_node(), str(target))
+                self.assertEqual(lts.ensure_node(), str(target))
+                self.assertEqual(get.call_count, 2)
+
+    def test_existing_node_does_not_download(self):
+        import yassno_lts as lts
+        with patch.object(lts.shutil, "which", return_value="node.exe"), \
+                patch.object(lts, "node_ready", return_value=True), patch.object(lts.urllib.request, "urlopen") as get:
+            self.assertEqual(lts.ensure_node(), "node.exe")
+            get.assert_not_called()
+
+    def test_history_import_keeps_original_and_skips_foreign_files(self):
+        import yassno_lts as lts
+        with tempfile.TemporaryDirectory() as td:
+            src, dst = Path(td, "old"), Path(td, "new")
+            track = src / "AOS_Test"
+            track.mkdir(parents=True)
+            (track / "forecasts.json").write_text("[]")
+            (track / "notes.txt").write_text("private")
+            lts.import_old_history(src, dst)
+            self.assertTrue((track / "forecasts.json").exists())
+            self.assertFalse((dst / track.name / "notes.txt").exists())
+            current = dst / track.name / "forecasts.json"
+            current.write_text("[1]")
+            lts.import_old_history(src, dst)
+            self.assertEqual(current.read_text(), "[1]")
+
     def test_setup_install_validates_car_and_never_overwrites(self):
         import base64, tempfile
         from pathlib import Path

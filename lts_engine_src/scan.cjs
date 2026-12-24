@@ -5,8 +5,14 @@ const log=path.join(game,'LOG')
 function setup(file){
  return parse(fs.readFileSync(file,'latin1'))
 }
+const {grid}=require('./physics.cjs')
+function vehicle(txt){
+ const id=txt.match(/^\s*\/\/VEH\s*=\s*(?:.*[\\/])?([A-Z]+_RP94_\d{2})\.VEH\s*$/im)?.[1]?.toUpperCase()
+ if(!grid.has(id))throw Error('Нужен сетап AOS RP 94')
+ return id
+}
 function parse(txt){
- if(!/FERRARI_RP94_27\.VEH/i.test(txt))throw Error('Другая машина')
+ const car=vehicle(txt)
  let group='',keys={},sig={}
  for(let line of txt.split(/\r?\n/)){
  if(line.startsWith('[')) group=line.trim()
@@ -18,7 +24,7 @@ function parse(txt){
  for(const ax of ['FRONT','REAR'])for(const key of ['Camber','Pressure','Packer','SlowBump','FastBump','SlowRebound','FastRebound']){
  z.push(sig['['+ax+'LEFT]'+key+'Setting']??0)
  }
- return {z,sig,signature:JSON.stringify(Object.entries(sig).sort()),liters:keys.FuelSetting+1}
+ return {car,z,sig,signature:JSON.stringify(Object.entries(sig).sort()),liters:keys.FuelSetting+1}
 }
 function session(stem,length=4235){
  const meta=fs.readFileSync(stem+'.ldx','utf8'),time=meta.match(/Id="Fastest Time" Value="(\d+):([\d.]+)"/),lap=+meta.match(/Id="Fastest Lap" Value="(\d+)"/)?.[1]
@@ -77,7 +83,7 @@ function session(stem,length=4235){
  }
  if(Math.abs(Math.max(...bins.map((v,i)=>v[1]?i*10:0))-length)>50)throw Error('Длина круга не совпадает с AIW')
  let profile=bins.map(([sum,n])=>n?Math.round(sum/n*10)/10:null)
- return {...require('./telemetry.cjs').extract({starts,hz,o,v,i,end,t}),liters:sv.liters,temps:tires.filter(t=>t.n>=10).map(t=>[t.k,...t.total.map(v=>Math.round(v/t.n))]),estimated,settings:sv.sig,t,lap,fuel:+v('Fuel Level',i).toFixed(2),max:+max.toFixed(2),limit:limit/hz,profile,signature:sv.signature,z:sv.z}
+ return {...require('./telemetry.cjs').extract({starts,hz,o,v,i,end,t}),car:sv.car,liters:sv.liters,temps:tires.filter(t=>t.n>=10).map(t=>[t.k,...t.total.map(v=>Math.round(v/t.n))]),estimated,settings:sv.sig,t,lap,fuel:+v('Fuel Level',i).toFixed(2),max:+max.toFixed(2),limit:limit/hz,profile,signature:sv.signature,z:sv.z}
 }
 
 const locations=require('./locations.cjs')
@@ -92,39 +98,62 @@ function catalog(){
  return entries
 }
 function scan(choice='auto'){
+ const [trackChoice,wanted]=choice.split('~')
+ if(wanted&&!grid.has(wanted))throw Error('Нет такой машины AOS RP 94')
  const logs=(fs.existsSync(log)?fs.readdirSync(log,{withFileTypes:true}):[]).filter(e=>e.isFile()&&/\.ld$/i.test(e.name)).map(e=>({file:e.name,mtime:fs.statSync(path.join(log,e.name)).mtimeMs})).sort((a,b)=>b.mtime-a.mtime)
  const entries=catalog(),options=Object.entries(entries).map(([id,t])=>[id,t.name])
- const id=Object.keys(entries).find(k=>choice==='auto'?logs[0]?.file.includes(' - '+entries[k].title+' - '):k===choice||entries[k].name===choice)
- if(!id)return {track:'Нет трассы AOS',options,line:[],length:0,sessions:[],setups:[],errors:['Нет подходящей AIW для '+(logs[0]?.file||'пустого LOG')]}
- const {file:aiw,name:track,folder,title}=entries[id]
+ const byCar=new Map()
+ let id=trackChoice==='auto'?null:Object.keys(entries).find(k=>k===trackChoice||entries[k].name===trackChoice)
+ for(const row of logs){
+  const key=id||Object.keys(entries).find(k=>row.file.includes(' - '+entries[k].title+' - '))
+  if(!key||!row.file.includes(' - '+entries[key].title+' - '))continue
+  const stem=path.join(log,row.file.slice(0,-3))
+  if(!fs.existsSync(stem+'.ldx'))continue
+  let car
+  try{car=vehicle(fs.readFileSync(stem+'.svm','latin1'))}catch{continue}
+  if(!id){
+   if(trackChoice!=='auto'||(wanted&&wanted!==car))continue
+   id=key
+  }
+  if(!byCar.has(car))byCar.set(car,[])
+  const group=byCar.get(car)
+  if(group.length<32)group.push(row)
+ }
+ const cars=[...byCar.keys()].map(k=>[k,grid.get(k).name])
+ const car=wanted||cars[0]?.[0],carName=grid.get(car)?.name
+ if(!id)return {track:'Нет трассы AOS',options,cars,line:[],length:0,sessions:[],setups:[],errors:['Нет подходящей записи AOS RP 94 с LD, LDX и SVM']}
+ // Keep the original Ferrari history at the pre-multi-car location.
+ const scope=car==='FERRARI_RP94_27'?id:id+'_'+car
+ const {file:aiw,name:track,folder}=entries[id]
  const garages=[folder].map(n=>path.join(game,'UserData/player/Settings',n))
  const line=require('./track.cjs')(aiw)
  const length=Math.round(line.at(-1).d+line.at(-1).ds)
  let setups=[],sessions=[],errors=[]
  for(let garage of garages)if(fs.existsSync(garage))for(let n of fs.readdirSync(garage).filter(n=>/\.svm$/i.test(n))){
- try{let {signature,z,liters}=setup(path.join(garage,n));setups.push({name:n.slice(0,-4),signature,z,liters})}catch{}
+ try{let {signature,z,liters,car:owner}=setup(path.join(garage,n));if(owner!==car)continue;setups.push({name:n.slice(0,-4),signature,z,liters})}catch{}
  }
- for(let {file} of logs.filter(r=>r.file.includes(' - '+title+' - ')).slice(0,32)){
+ for(let {file} of byCar.get(car)||[]){
  let stem=path.join(log,file.slice(0,-3))
  try{
  let st=fs.statSync(stem+'.ld')
  if(st.size>300e6||Date.now()-st.mtimeMs<3000){errors.push(file+' — запись или слишком большой файл');continue}
  let key=[length,...['.ld','.ldx','.svm'].flatMap(ext=>{const stat=fs.statSync(stem+ext);return [stat.size,stat.mtimeMs]})].join('-')
- const dir=path.join(__dirname,'history',id)
+ const dir=path.join(__dirname,'history',scope)
  const dest=path.join(dir,require('crypto').createHash('sha256').update(file).digest('hex')+'.json')
  let cached
  try{cached=JSON.parse(fs.readFileSync(dest,'utf8'))}catch{}
- let a=cached?.key===key&&cached.record.driver?cached.record:session(stem,length)
- if(cached?.key!==key&&a){
+ let a=cached?.key===key&&cached.record.car===car&&cached.record.driver?cached.record:session(stem,length)
+ if(a&&a!==cached?.record&&a.car===car){
  fs.mkdirSync(dir,{recursive:true})
  fs.writeFileSync(dest+'.tmp',JSON.stringify({key,record:a,file}))
  fs.renameSync(dest+'.tmp',dest)
  }
- if(!a||!a.z.every(Number.isFinite))continue
+ if(!a||a.car!==car||!a.z.every(Number.isFinite))continue
  let {signature,...rest}=a
  sessions.push({...rest,stamp:st.mtimeMs,id:require('crypto').createHash('sha256').update(file+signature).digest('hex').slice(0,16),file,name:setups.find(s=>s.signature===signature)?.name||'SVM из LOG'})
  }catch(e){errors.push(file+' — '+(e.code||e.message))}
  }
- return {track,id,options,line,length,sessions,errors,setups:setups.map(({signature,...s})=>s)}
+ if(!sessions.length)errors.unshift('Нет подходящих полных кругов '+(carName||'AOS RP 94')+' на этой трассе')
+ return {track,id,options,car,carName,cars,scope,line,length,sessions,errors,setups:setups.map(({signature,...s})=>s)}
 }
 module.exports={parse,catalog,setup,scan,session,log,game}

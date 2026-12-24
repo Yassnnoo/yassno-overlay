@@ -45,12 +45,12 @@ function show(data){
  D=data
  if(D.options){let sel=el("track"),old=sel.value;sel.replaceChildren(new Option("Авто · последний LOG","auto"));for(let [id,name] of D.options)sel.add(new Option(name,id));sel.value=old==="auto"?"auto":D.id}
  const r=D.report,a=D.sessions.find(s=>s.file===r?.base)
- el('title').textContent=D.track+' · Ferrari №27'
+ el('title').textContent=D.track+' · '+(D.carName||'AOS RP 94')
  el('stamp').textContent='Расчёт от '+new Date(D.date).toLocaleString()+' · '+D.sessions.length+' выездов'
  el('err').textContent=D.errors.slice(0,3).join('\n')
  el('plan').hidden=!r?.variants;el('profiles').replaceChildren();el('panel').hidden=!D.points.length;el('compare').hidden=el('brief').hidden=!a
  if(D.points.length){route(0);el('distance').textContent='AIW · '+D.length+' м · '+D.points.length+' точек'}
- if(!a||!r.variants){el('err').textContent+='\nНет подходящих полных кругов Ferrari №27';return}
+ if(!a||!r.variants){el('err').textContent+='\nНет подходящих полных кругов AOS RP 94';return}
  el('distance').textContent='AIW · '+D.length+' м · '+D.points.length+' точек · ползунок под графиком'
  el('base').textContent=(r.manual?'Твой выбор · ':'Автобаза · ' )+a.name+' · '+fmt(a.t)+' · '+a.fuel+' л · '+a.file
  renderProfiles(r,a)

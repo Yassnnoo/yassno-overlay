@@ -10,14 +10,15 @@ import re
 import shutil
 import subprocess
 import threading
+import tempfile
 import urllib.request
 from pathlib import Path
 
 
-LOCAL_LTS = Path.home() / 'Documents' / 'Codex' / 'Yassno-LTS'
 HERE = Path(__file__).resolve().parent
 BUNDLED_LTS = HERE / 'cache' / 'lts-engine'
-DEFAULT_LTS = LOCAL_LTS if (LOCAL_LTS / 'server.cjs').is_file() else BUNDLED_LTS
+DEFAULT_LTS = BUNDLED_LTS
+LEGACY_HISTORY = Path.home() / 'Documents' / 'Codex' / 'Yassno-LTS' / 'history'
 BUNDLE_FILES = frozenset(('server.cjs', 'queue.cjs', 'scan.cjs', 'engine.cjs', 'model.cjs', 'learn.cjs',
                           'locations.cjs', 'track.cjs', 'telemetry.cjs', 'search.cjs', 'journal.cjs', 'pit.cjs',
                           'physics.cjs', 'Guard.cs', 'guard.exe', 'index.html', 'ui.js', 'profiles.js'))
@@ -44,6 +45,72 @@ PROFILES = ('Race', 'Qualifying', 'Stable', 'Personal', 'Experimental')
 TRACK = re.compile(r'AOS_[A-Za-z0-9_]+\Z')
 
 
+NODE_VERSION = '24.24.0'
+NODE_SHA256 = '48d1892809ac34d21aed7b21b3fbf6d6a4273b34a6637215e02f2d8fcefcb38e'
+NODE_URL = f'https://nodejs.org/dist/v{NODE_VERSION}/win-x64/node.exe'
+NODE_DIR = Path(os.environ.get('LOCALAPPDATA') or HERE / 'cache') / 'Yassno' / 'node' / NODE_VERSION
+
+
+def import_old_history(source, destination):
+    """Keep earlier Ferrari feedback when upgrading from the standalone engine."""
+    if not source.is_dir() or destination.exists():
+        return
+    with tempfile.TemporaryDirectory(dir=destination.parent) as stage:
+        for folder in source.iterdir():
+            if not folder.is_dir() or not TRACK.fullmatch(folder.name):
+                continue
+            for file in folder.iterdir():
+                if not file.is_file() or not re.fullmatch(r'(?:forecasts|[a-f0-9]{64})\.json', file.name):
+                    continue
+                target = Path(stage, folder.name, file.name)
+                target.parent.mkdir(exist_ok=True)
+                shutil.copyfile(file, target)
+        os.replace(stage, destination)
+
+
+def node_ready(exe):
+    if not exe or not Path(exe).is_file():
+        return False
+    try:
+        version = subprocess.check_output([str(exe), '--version'], timeout=5, stderr=subprocess.DEVNULL,
+                                          creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
+        return int(version.strip().removeprefix(b'v').split(b'.')[0]) >= 18
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return False
+
+
+def ensure_node(notify=None):
+    target = NODE_DIR / 'node.exe'
+    candidates = [shutil.which('node.exe'), Path(os.environ.get('ProgramFiles', 'C:/Program Files')) / 'nodejs/node.exe',
+                  Path(os.environ.get('LOCALAPPDATA', str(HERE))) / 'Programs/nodejs/node.exe']
+    for candidate in candidates:
+        if node_ready(candidate):
+            return str(candidate)
+    if target.is_file() and hashlib.sha256(target.read_bytes()).hexdigest() == NODE_SHA256 and node_ready(target):
+        return str(target)
+    if notify:
+        notify('Скачиваю Node.js для инженера с nodejs.org…')
+    NODE_DIR.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=NODE_DIR) as stage:
+        temp = Path(stage) / 'node.exe'
+        digest = hashlib.sha256()
+        try:
+            with urllib.request.urlopen(NODE_URL, timeout=60) as response, temp.open('wb') as out:
+                while chunk := response.read(1024 * 1024):
+                    if out.tell() + len(chunk) > 160 * 1024 * 1024:
+                        raise RuntimeError('Слишком большой файл Node.js')
+                    digest.update(chunk)
+                    out.write(chunk)
+        except OSError as exc:
+            raise RuntimeError(f'Не удалось скачать Node.js. Проверь интернет и нажми «Обновить». {exc}') from exc
+        if digest.hexdigest() != NODE_SHA256:
+            raise RuntimeError('Контрольная сумма Node.js не совпала. Повтори загрузку кнопкой «Обновить».')
+        if not node_ready(temp):
+            raise RuntimeError('Не удалось запустить Node.js для Windows x64')
+        os.replace(temp, target)
+    return str(target)
+
+
 class LTSClient:
     def __init__(self, path=DEFAULT_LTS):
         self.path = Path(path)
@@ -51,6 +118,8 @@ class LTSClient:
         self.url = None
         self.root = None
         self.lock = threading.Lock()
+        self.notify = None
+        self.node = None
 
     def _start(self, root):
         if self.process and self.process.poll() is None and self.url and self.root == root:
@@ -58,16 +127,15 @@ class LTSClient:
         self.close()
         if self.path == BUNDLED_LTS:
             prepare_bundle(self.path)
-        node = shutil.which('node.exe') or shutil.which('node')
-        if not node:
-            candidate = Path(os.environ.get('ProgramFiles', 'C:/Program Files')) / 'nodejs' / 'node.exe'
-            node = str(candidate) if candidate.is_file() else None
-        if not node or not (self.path / 'server.cjs').is_file():
-            raise RuntimeError('Для LTS нужен Node.js (nodejs.org) и исправная папка движка')
+            import_old_history(LEGACY_HISTORY, self.path / "history")
+        if not (self.path / 'server.cjs').is_file():
+            raise RuntimeError('Не найден server.cjs в папке LTS')
         if not (self.path / 'guard.exe').is_file():
             raise RuntimeError('Не найден guard.exe — расчёт недоступен')
+        if not self.node or not Path(self.node).is_file():
+            self.node = ensure_node(self.notify)
         env = dict(os.environ, RF2_ROOT=str(root))
-        self.process = subprocess.Popen([node, 'server.cjs'], cwd=self.path, env=env,
+        self.process = subprocess.Popen([self.node, 'server.cjs'], cwd=self.path, env=env,
                                         stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                                         stderr=subprocess.DEVNULL, text=True, encoding='utf-8',
                                         creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
@@ -128,8 +196,12 @@ def setup_bytes(data, profile):
         raise ValueError('Неизвестный профиль')
     report = data['report']
     raw = base64.b64decode(report['variants'][profile]['svm'], validate=True)
-    if not (0 < len(raw) < 256 * 1024 and b'FERRARI_RP94_27.VEH' in raw.upper() and b'[GENERAL]' in raw.upper()):
-        raise ValueError('Неверный сетап Ferrari AOS RP 94')
+    if not (0 < len(raw) < 256 * 1024 and b'[GENERAL]' in raw.upper()):
+        raise ValueError('Неверный сетап AOS RP 94')
+    vehicles = re.findall(rb'^\s*//(?:VEH\s*=\s*(?:.*[\\/])?|\s+)([A-Z]+_RP94_\d{2})\.VEH\s*$', raw.upper(), re.M)
+    # Older reports were generated exclusively for Ferrari 27.
+    if len(vehicles) != 1 or vehicles[0].decode('ascii') != data.get('car', 'FERRARI_RP94_27'):
+        raise ValueError('Машина в сетапе не соответствует выбранному выезду')
     return raw
 
 
@@ -138,7 +210,7 @@ def install_setup(lts_path, game_root, data, profile):
     report = data["report"]
     folder = settings_folder(lts_path, game_root, data['id'])
     folder.mkdir(exist_ok=True)
-    name = 'LTS_' + data['id'][4:] + '_' + profile + ('_Night' if report.get('deep') else '')
+    name = 'LTS_' + data['id'][4:] + '_' + data.get('car', 'FERRARI_RP94_27').replace('_RP94_', '_') + '_' + profile + ('_Night' if report.get('deep') else '')
     for i in range(1000):
         dest = folder / (name + (f'_{i+1}' if i else '') + '.svm')
         try:

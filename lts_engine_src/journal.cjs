@@ -5,7 +5,7 @@ function history(track,sessions){
  const list=[...sessions],files=new Set(list.map(s=>s.file))
  if(fs.existsSync(dir))for(let n of fs.readdirSync(dir).filter(n=>/^[a-f0-9]{64}\.json$/.test(n))){
  const {key,record,file}=JSON.parse(fs.readFileSync(path.join(dir,n),'utf8'))
- if(files.has(file)||!record.driver)continue
+ if(files.has(file)||!record.driver||(record.car&&record.car!==sessions[0]?.car))continue
  list.push({...record,file,stamp:Number(key.split('-')[2])})
  }
  return list

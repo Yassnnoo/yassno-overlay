@@ -1,4 +1,7 @@
 @echo off
+setlocal
 cd /d "%~dp0"
-python yassno_launcher.py
+call "%~dp0yassno-start.cmd"
+if errorlevel 1 exit /b 1
+"%YASSNO_PYTHON%" yassno_launcher.py
 pause

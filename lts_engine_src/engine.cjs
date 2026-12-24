@@ -1,5 +1,6 @@
 'use strict'
-const fs=require('fs'),path=require('path'),{scan,log}=require('./scan.cjs'),model=require('./model.cjs')
+const fs=require('fs'),path=require('path'),{scan,log}=require('./scan.cjs')
+let model
 const mean=a=>a.reduce((s,x)=>s+x,0)/a.length
 const controls=[
  ['Пружины перед','Spring',150,10,10,' N/mm','FRONT'],
@@ -46,28 +47,31 @@ function analyze(choice,id,options={}){
  if(id&&!selected)throw Error('Заезд изменился или больше не доступен')
  const refSession=selected||sessions[0]
 
+ require('./physics.cjs').prepare(rest.car)
+ model=require('./model.cjs')
  const {conditions,profile,evaluate,fit,learn}=require('./learn.cjs')
  const pool=sessions.filter(a=>conditions(a,refSession)).sort((a,b)=>a.t-b.t)
  const a=selected||pool[0],source=fs.readFileSync(path.join(log,a.file.slice(0,-3)+'.svm'),'utf8')
+ if(require('./scan.cjs').parse(source).car!==rest.car)throw Error('Машина в исходном SVM изменилась')
  model.setReference(a.z)
  const train=pool.filter(s=>s!==a&&s.t<pool[0].t*1.04).slice(0,4)
  if(!train.length)train.push(a)
  const cal=fit(line,train),check=profile(line,a,evaluate(line,a,cal))
  const journal=require('./journal.cjs')
- const history=journal.history(rest.id,sessions)
+ const history=journal.history(rest.scope,sessions)
  const learning=learn(history.filter(s=>conditions(a,s)).sort((x,y)=>x.t-y.t),a,controls,line,cal)
- learning.corrections=journal.corrections(rest.id,a,history,controls)
+ learning.corrections=journal.corrections(rest.scope,a,history,controls)
  const {results,...stats}=require('./search.cjs').search({line,cal,a,pool,controls,learning,...options})
  const variants={}
  for(const [mode,r] of Object.entries(results)){
  const svm=generate(source,r.z,r.changes,mode,r.liters)
  const parsed=require('./scan.cjs').parse(Buffer.from(svm,'base64').toString('utf8'))
- if(parsed.liters!==r.liters||r.z.some((v,i)=>Math.abs(v-parsed.z[i])>.0001))throw Error('Ошибка проверки '+mode)
+ if(parsed.car!==rest.car||parsed.liters!==r.liters||r.z.some((v,i)=>Math.abs(v-parsed.z[i])>.0001))throw Error('Ошибка проверки '+mode)
  const changes=r.changes.map(i=>[controls[i][0],label(i,a.z[i]),label(i,r.z[i])])
  if(a.liters!==r.liters)changes.push(['Топливо',a.liters+' л',r.liters+' л'])
  variants[mode]={liters:r.liters,delta:r.delta,expected:r.expected,exit:r.exit,risk:r.risk,adjust:r.adjust,changes,svm}
  }
- const feedback=require('./journal.cjs').review(rest.id,a,variants,history)
+ const feedback=require('./journal.cjs').review(rest.scope,a,variants,history)
  data.report={manual:!!id,base:a.file,train:train.length,validated:!train.includes(a),cal,...check,...stats,variants,feedback,effects:learning.effects,hit:learning.hit,total:learning.total,...variants.Race}
  data.date=Date.now()
  return data

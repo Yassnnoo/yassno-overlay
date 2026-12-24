@@ -95,7 +95,7 @@ def _preload_pil():
 
 threading.Thread(target=_preload_pil, daemon=True).start()
 
-APP_VERSION = "4.0.14"
+APP_VERSION = "4.0.15"
 HERE = os.path.dirname(os.path.abspath(__file__))
 OVERLAY = os.path.join(HERE, "yassno_overlay.py")
 PROFILES = os.path.join(HERE, "profiles")
@@ -244,7 +244,8 @@ MODES = {"stand_mode": [("table", "Таблица"), ("compact", "Компакт
          "tyres_view": [("table", "Подробная"), ("compact", "Компактная: шины рисунком"),
                        ("wear", "Износ: остаток и за круг"), ("zones", "Три зоны: температура и остаток")]}
 MAP_RADII = [200, 300, 500, 800, 1200]
-UPDATE_FILES = ("yassno_lts.py", "lts_engine_bundle.txt", "yassno_ir_setups.py", "iracing_setup_catalog.txt", "yassno_setup_sources.py", "yassno_setups.py", "yassno_move.py", "yassno_overlay.py", "yassno_launcher.py", "yassno_svgmap.py", "yassno_readers.py", "yassno_driver_tags.py", "yassno_tyre_panel.py", "yassno_native_map.py", "yassno-map-rust.exe", "yassno_ets2.py", "yassno_ets2_save.py", "yassno_ets2_stats.py", "yassno_route.py", "ets2_roads.txt", "ets2_cities.txt", "README.txt")
+UPDATE_FILES = ("yassno-start.cmd", "run-launcher.cmd", "run.cmd", "run-launcher-debug.cmd", "diagnose.cmd",
+                "run-demo-lmu.cmd", "run-demo-rf2.cmd", "yassno_lts.py", "lts_engine_bundle.txt", "yassno_ir_setups.py", "iracing_setup_catalog.txt", "yassno_setup_sources.py", "yassno_setups.py", "yassno_move.py", "yassno_overlay.py", "yassno_launcher.py", "yassno_svgmap.py", "yassno_readers.py", "yassno_driver_tags.py", "yassno_tyre_panel.py", "yassno_native_map.py", "yassno-map-rust.exe", "yassno_ets2.py", "yassno_ets2_save.py", "yassno_ets2_stats.py", "yassno_route.py", "ets2_roads.txt", "ets2_cities.txt", "README.txt")
 BACKUP_DIR = os.path.join(HERE, "backup")
 UPDATE_INTERVAL_MS = 2 * 60 * 1000
 UPDATE_FOCUS_COOLDOWN = 30.0
@@ -11971,7 +11972,7 @@ class ScrollPage(ttk.Frame):
 
 class LTSPage(ScrollPage):
     TITLE = "Инженер LTS"
-    SUB = "rFactor 2 · AOS RP 94 · Ferrari №27. Экспериментальная модель по твоим записям телеметрии."
+    SUB = "rFactor 2 · AOS RP 94 · Автовыбор машины по телеметрии. История и расчёты отдельно для каждой машины и трассы."
     MODERN = True
     MODES = {"Race": "Гонка", "Qualifying": "Квалификация", "Stable": "Стабильный", "Personal": "Под тебя", "Experimental": "Эксперимент"}
 
@@ -11980,6 +11981,9 @@ class LTSPage(ScrollPage):
         self.client = app.lts_client
         self.data, self.busy, self.pending, self.saved = None, False, False, False
         self.responses = queue.Queue()
+        self.client.notify = lambda message: self.responses.put(("progress", message, None))
+        self.car_ids = [""]
+        self.car = ""
         self.track_ids = ["auto"]
         self.track = "auto"
         self.mode = "Race"
@@ -12014,7 +12018,11 @@ class LTSPage(ScrollPage):
         self.pit_status.pack(anchor="w")
         path_row = ttk.Frame(row, style="Card.TFrame"); path_row.pack(fill="x", pady=(6, 0))
         ttk.Button(path_row, text="Папка LTS…", command=self.choose_lts_path).pack(side="left", padx=(0, 8))
-        self.path_label = ttk.Label(path_row, text=str(self.client.path), style="CardDim.TLabel")
+        self.car_box = ttk.Combobox(path_row, state="readonly", width=23, values=["Авто · машина из LOG"])
+        self.car_box.current(0)
+        self.car_box.bind("<<ComboboxSelected>>", self.change_car)
+        self.car_box.pack(side="left", padx=(0, 8))
+        self.path_label = ttk.Label(path_row, text=str(self.client.path), style="CardDim.TLabel", width=28)
         self.path_label.pack(side="left", fill="x", expand=True)
         metrics = launcher_card_section(body, "Профили сетапов")
         metrics.pack(fill="x", pady=(0, 12))
@@ -12080,7 +12088,10 @@ class LTSPage(ScrollPage):
         self.app.cfg["lts_dir"] = directory
         self.app.save_cfg()
         self.path_label.configure(text=directory)
+        self.car = ""
+        self.car_box.current(0)
         self.data = None
+        self.render_data()
         self.saved = False
         self.scan()
 
@@ -12104,7 +12115,7 @@ class LTSPage(ScrollPage):
 
     def scan(self, manual=False, sid=None):
         self.saved = False
-        route = "scan?" + self.track
+        route = "scan?" + self.selection()
         if manual: route += "&refresh" + ("=" + sid if sid else "")
         self.submit(route)
 
@@ -12113,31 +12124,50 @@ class LTSPage(ScrollPage):
         data = self.data or {}
         base = (data.get("report") or {}).get("base")
         sid = next((v.get("id") for v in data.get("sessions", []) if v.get("file") == base), None) if action == "night" else None
-        self.submit(f"task/{self.track}/{action}/{self.temp.get()}" + ("/" + sid if sid else ""))
+        self.submit(f"task/{self.selection()}/{action}/{self.temp.get()}" + ("/" + sid if sid else ""))
 
     def session_id(self):
         sessions = (self.data or {}).get("sessions", [])
         index = self.a_box.current()
         return sessions[index].get("id") if 0 <= index < len(sessions) else None
 
+    def selection(self):
+        return self.track + ("~" + self.car if self.car else "")
+
+    def change_car(self, event=None):
+        i = self.car_box.current()
+        if 0 <= i < len(self.car_ids):
+            self.car = self.car_ids[i]
+            self.data = None
+            self.render_data()
+            self.scan(True)
+
     def change_track(self, event=None):
         i = self.track_box.current()
         if 0 <= i < len(self.track_ids):
             self.track = self.track_ids[i]
+            self.car = ""
+            self.car_box.current(0)
             self.data = None
             self.render_data()
-            self.scan()
+            self.scan(True)
 
     def poll(self):
         if not self.winfo_exists(): return
         try:
             kind, result, error = self.responses.get_nowait()
+            if kind == "progress":
+                if hasattr(self, "status") and self.status.winfo_exists():
+                    self.status.configure(text=result)
+                self.after(350, self.poll)
+                return
             self.busy = False
             if hasattr(self, "status") and self.status.winfo_exists():
                 if kind == "pit":
                     self.pit_status.configure(text=error or result.get("error") or f"{result.get('file', '')} · {result.get('time', '—')} · {result.get('liters', '—')} л · крылья {result.get('front', '—')} / {result.get('rear', '—')}")
                 elif error:
                     self.status.configure(text=error)
+                    self.saved = True  # Повтор вручную, чтобы не зацикливать скачивание без сети.
                     self.pending = False
                 else:
                     self.pending = bool(result.get("pending"))
@@ -12160,12 +12190,20 @@ class LTSPage(ScrollPage):
         for b in (self.refresh_btn, self.night_btn, self.saved_btn, self.choose_btn):
             b.configure(state="disabled" if self.busy or self.pending or (b in (self.night_btn, self.choose_btn) and not available) else "normal")
         self.track_box.configure(state="disabled" if self.busy or self.pending else "readonly")
+        self.car_box.configure(state="disabled" if self.busy or self.pending else "readonly")
         self.stop_btn.configure(state="normal" if self.pending and not self.busy else "disabled")
         self.install_btn.configure(state="normal" if available else "disabled")
         self.export_btn.configure(state="normal" if available else "disabled")
 
     def render_data(self):
         d = self.data or {}
+        if "cars" in d:
+            cars = dict(d["cars"])
+            if self.car and self.car not in cars:
+                cars[self.car] = d.get("carName") or self.car
+            self.car_ids = ["", *cars]
+            self.car_box.configure(values=["Авто · машина из LOG", *cars.values()])
+            self.car_box.current(self.car_ids.index(self.car) if self.car in self.car_ids else 0)
         options = d.get("options") or []
         if options: self.track_ids = ["auto"] + [item[0] for item in options]
         names = ["Авто · последний LOG"] + [item[1] for item in options]
@@ -12191,11 +12229,12 @@ class LTSPage(ScrollPage):
         self.changes.delete(*self.changes.get_children())
         self.feedback.delete(*self.feedback.get_children())
         if not v:
-            self.title.configure(text=d.get("track", "Ожидаю данные")); self.info.configure(text="Нет рассчитанного профиля")
+            self.title.configure(text=" · ".join(filter(None, (d.get("track", "Ожидаю данные"), d.get("carName")))))
+            self.info.configure(text="Нет рассчитанного профиля")
             self.engineering.configure(text="\n".join(d.get("errors", [])[:3]))
             self.detail.configure(text="")
             return
-        self.title.configure(text=f"{d.get('track')} · {self.MODES[mode]} · {v['liters']} л · Δ {v['expected']:+.3f} с")
+        self.title.configure(text=f"{d.get('track')} · {d.get('carName', 'AOS RP 94')} · {self.MODES[mode]} · {v['liters']} л · Δ {v['expected']:+.3f} с")
         self.info.configure(text=f"{report.get('count', 0):,} вариантов · {report.get('runs', 0):,} прогонов · калибровка {report.get('train', 0)} выездов · ошибка {report.get('err', 0):+.3f} с. Результат требует проверки на трассе.")
         for change in v.get("changes", []) or [("Оставить базу", "—", "—")]: self.changes.insert("", "end", values=change)
         fuel = report.get("burn") or 0
@@ -12222,7 +12261,7 @@ class LTSPage(ScrollPage):
     def export(self):
         try:
             raw = lts.setup_bytes(self.data, self.mode)
-            path = filedialog.asksaveasfilename(parent=self, defaultextension=".svm", filetypes=(("Сетап rFactor 2", "*.svm"),), initialfile=f"LTS_{self.data['id'][4:]}_{self.mode}.svm")
+            path = filedialog.asksaveasfilename(parent=self, defaultextension=".svm", filetypes=(("Сетап rFactor 2", "*.svm"),), initialfile=f"LTS_{self.data['id'][4:]}_{self.data.get('car', 'FERRARI_RP94_27')}_{self.mode}.svm")
             if path:
                 with open(path, "wb") as file: file.write(raw)
                 self.install_note.configure(text=f"Экспортировано: {path}", foreground=UI_GREEN)
