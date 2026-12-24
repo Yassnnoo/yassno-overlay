@@ -3,6 +3,13 @@ const fs=require('fs'),cp=require('child_process'),path=require('path')
 const {log}=require('./scan.cjs')
 const cache=new Map(),file=k=>path.join(__dirname,'result-'+k+'.json')
 let active=null,wait=null,dirty=true,status='',lastBlocked=0
+let preview=null
+const pauses={
+ 2:'Не удалось получить список процессов. Нажми «Обновить» для повторной проверки.',
+ 7:'Оверлей активен. Останови его после выезда — расчёт продолжится автоматически.',
+ 8:'rFactor 2 запущен. Для расчёта закрой игру и останови оверлей.',
+ 9:'Запущен другой симулятор. Для расчёта закрой его и останови оверлей.'
+}
 const opts={windowsHide:true,cwd:__dirname,stdio:['ignore','pipe','pipe']}
 function request(k,manual=false,id,mode='normal',limit=0){
  if(!/^(auto|Jerez|Suzuka|AOS_[A-Za-z0-9_]+)(~[A-Z]+_RP94_\d{2})?$/.test(k))throw Error('track')
@@ -22,11 +29,11 @@ function request(k,manual=false,id,mode='normal',limit=0){
  if(!cache.has(k)){
  try{const d=JSON.parse(fs.readFileSync(file(k),'utf8'));cache.set(k,d.car&&d.report?.variants?d:null)}catch{cache.set(k,null)}
  }
- if(!active&&mode!=="stop"&&(manual||dirty||!cache.get(k))&&(manual||Date.now()-lastBlocked>30000))start(k,id,mode==="night",limit)
- return {status,pending:!!active,deep:active?.deep,progress:active?.progress,data:cache.get(k)}
+ if(!active&&mode!=="stop"&&(manual||dirty||!cache.get(k)?.report)&&(manual||Date.now()-lastBlocked>30000))start(k,id,mode==="night",limit)
+ return {status,preview:preview?.key===k?preview.data:undefined,pending:!!active||!!preview?.reading,deep:active?.deep,progress:active?.progress,data:cache.get(k)}
 }
 function start(k,id,deep,limit){
- dirty=false;status='Проверяю игру и оверлей…'
+ dirty=false;preview=null;status='Проверяю игру и оверлей…'
  const guard=cp.spawn(path.join(__dirname,'guard.exe'),[String(process.pid),String(limit)],opts)
  const job=active={guard,k,deep,stop:()=>end("Расчёт остановлен")}
  const timer=setTimeout(()=>end('Расчёт остановлен по таймеру',true),deep?7200000:120000)
@@ -40,7 +47,13 @@ function start(k,id,deep,limit){
  guard.on('error',()=>end('Не удалось проверить процессы. Расчёт приостановлен.',true))
  guard.on('exit',code=>{
  if(code===5||code===6)return end(code===5?'Датчик CPU недоступен. Для контроля температуры запусти LibreHardwareMonitor.':'Достигнут предел температуры CPU. Ночной расчёт остановлен.')
- end(code===4?'Расчёт уже запущен в другом окне':code===2?'Пауза · игра или оверлей активны либо список процессов недоступен':'Пауза · нет контроля процессов',true)})
+ if(active!==job)return
+ const reason=pauses[code]
+ if(!reason)return end(code===4?'Расчёт уже запущен в другом окне':'Пауза · нет контроля процессов',true)
+ end(reason,true)
+ const ticket=preview={key:k,reading:true}
+ require('./pit.cjs').preview(k).then(data=>ticket.data=data).catch(e=>{ticket.data={note:'Не удалось прочитать LOG: '+e.message}}).finally(()=>{ticket.reading=false})
+ })
  guard.stdout.once('data',msg=>{
  if(active!==job||String(msg).trim()!=='ready')return
  status='Читаю LOG и считаю варианты…'
@@ -71,7 +84,10 @@ function start(k,id,deep,limit){
   cache.set(result.id+'~'+result.car,result)
   if(k==='auto')cache.set(result.id,result)
  }
- end('')
+ const latestError=result.errors?.[0]
+ if(!result.sessions?.length)return end(latestError||'Нет полных кругов')
+ const skipped=latestError&&latestError.split(' — ')[0]>result.sessions[0].file
+ end(skipped?'Предыдущий выезд · новая запись пропущена: '+latestError:'')
  }catch(e){end(e.message,true)}
  })
  })

@@ -3,19 +3,21 @@ using System.Diagnostics;
 using System.Management;
 using System.Threading;
 class Guard {
- static bool Busy(){
+ static int Busy(){
   Mutex m;
-  if(Mutex.TryOpenExisting(@"Local\YassnoOverlayMain",out m)){m.Dispose();return true;}
+  if(Mutex.TryOpenExisting(@"Local\YassnoOverlayMain",out m)){m.Dispose();return 7;}
   var list=Process.GetProcesses();
   try{
-   if(list.Length<5)return true;
+   if(list.Length<5)return 2;
    foreach(var p in list){
     string n;
     try{n=p.ProcessName.ToLowerInvariant();}catch(InvalidOperationException){continue;}
-    if(n=="rfactor2"||n=="rfactor2 dedicated"||n=="yassno-overlay"||n=="yassnooverlay"||n=="le mans ultimate"||n=="iracingsim64dx11")return true;
+    if(n=="rfactor2"||n=="rfactor2 dedicated")return 8;
+    if(n=="yassno-overlay"||n=="yassnooverlay")return 7;
+    if(n=="le mans ultimate"||n=="iracingsim64dx11")return 9;
    }
   }finally{foreach(var p in list)p.Dispose();}
-  return false;
+  return 0;
  }
 
  static int Temperature(int limit){
@@ -42,13 +44,13 @@ class Guard {
  }
  static int Main(string[] args){
   try{
-   if(Busy())return 2;
+   int busy=Busy();if(busy!=0)return busy;
    if(args.Length==0)return 0;
    bool owner;using(var gate=new Mutex(true,@"Local\YassnoLTSWorker",out owner)){
    if(!owner)return 4;
    int limit=args.Length>1?int.Parse(args[1]):0;
    int t=Temperature(limit);if(t!=0)return t;
-   if(Busy())return 2;
+   busy=Busy();if(busy!=0)return busy;
    Console.WriteLine("ready");
    int blocks=0;
    if(limit>0){
@@ -59,7 +61,7 @@ class Guard {
    }
    using(var parent=Process.GetProcessById(int.Parse(args[0]))){
     while(!parent.WaitForExit(350)){
-     if(Busy())return 2;
+     busy=Busy();if(busy!=0)return busy;
      if(limit>0&&Interlocked.Increment(ref blocks)>36)return 5;
     }
    }

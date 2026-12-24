@@ -260,6 +260,45 @@ class LTSPublicBundleTests(unittest.TestCase):
             lts.import_old_history(src, dst)
             self.assertEqual(current.read_text(), "[1]")
 
+    def test_lts_pause_reads_one_lap_and_diagnoses_missing_telemetry(self):
+        import shutil
+        node = shutil.which("node")
+        if not node:
+            self.skipTest("Node.js required")
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            (root / "Installed/Locations/AOS_Hungary/1.0").mkdir(parents=True)
+            (root / "Installed/Locations/AOS_Hungary/1.0/AOS_Hungary.mas").touch()
+            ini = root / "UserData/player/DAMPlugin.ini"
+            ini.parent.mkdir(parents=True)
+            ini.write_text('Log dir = "<DATA_PATH>/MyLog/"\nUse track subfolder = 1\n', encoding="utf-8")
+            logs = root / "MyLog/Budapest"
+            logs.mkdir(parents=True)
+            stem = logs / "2026-01-01 - 10-10-10 - Hungary, Budapest - P1"
+            meta = stem.with_suffix(".ldx")
+            meta.write_text('Id="Fastest Time" Value="0:59.821"\nId="Fastest Lap" Value="1"', encoding="utf-8")
+            ld = stem.with_suffix(".ld")
+            ld.write_bytes(b"not binary telemetry")
+            os.utime(ld, (1, 1))
+
+            def preview():
+                worker = "require('./lts_engine_src/pit.cjs').preview('auto').then(d=>console.log(JSON.stringify(d)))"
+                raw = subprocess.check_output([node, "-e", worker], cwd=ROOT, env=dict(os.environ, RF2_ROOT=td), timeout=10)
+                return json.loads(raw)
+            self.assertIn("SVM", preview()["note"])
+            svm = stem.with_suffix(".svm")
+            svm.write_text("//VEH=MCLAREN_RP94_07.VEH\n[GENERAL]\nFuelSetting=20", encoding="ascii")
+            os.utime(svm, (1, 1))
+            os.utime(meta, (1, 1))
+            info = preview()
+            self.assertEqual(info["latest"]["time"], "0:59.821")
+            self.assertEqual(info["latest"]["car"], "MCLAREN_RP94_07")
+            self.assertEqual(info["options"][0][0], "AOS_Hungary")
+            self.assertFalse((root / "history").exists())
+            meta.write_text('Id="Fastest Time" Value="0:00.000"\nId="Fastest Lap" Value="0"', encoding="utf-8")
+            os.utime(meta, (1, 1))
+            self.assertIn("LDX", preview()["note"])
+
     def test_setup_install_validates_car_and_never_overwrites(self):
         import base64, tempfile
         from pathlib import Path

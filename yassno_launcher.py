@@ -95,7 +95,7 @@ def _preload_pil():
 
 threading.Thread(target=_preload_pil, daemon=True).start()
 
-APP_VERSION = "4.0.15"
+APP_VERSION = "4.0.16"
 HERE = os.path.dirname(os.path.abspath(__file__))
 OVERLAY = os.path.join(HERE, "yassno_overlay.py")
 PROFILES = os.path.join(HERE, "profiles")
@@ -12009,13 +12009,15 @@ class LTSPage(ScrollPage):
         self.temp = tk.StringVar(value="0")
         ttk.Label(tools, text="CPU, °C (0 = выкл.)", style="CardDim.TLabel").pack(side="left", padx=(12, 4))
         ttk.Combobox(tools, textvariable=self.temp, values=("0", "75", "80", "85", "90"), state="readonly", width=4).pack(side="left")
-        self.status = ttk.Label(row, text="Подключение к локальному LTS…", style="CardDim.TLabel")
+        self.status = ttk.Label(row, text="Подключение к локальному LTS…", style="CardDim.TLabel", wraplength=980)
         self.status.pack(anchor="w", pady=(10, 4))
         self.progress = ttk.Progressbar(row, mode="determinate")
         self.progress.pack(fill="x", pady=(0, 5))
         ttk.Button(row, text="Сводка из боксов", command=lambda: self.submit("pit", "pit")).pack(anchor="w")
         self.pit_status = ttk.Label(row, text="", wraplength=950, style="CardDim.TLabel")
         self.pit_status.pack(anchor="w")
+        self.log_summary = ttk.Label(row, text="", wraplength=950, style="CardDim.TLabel")
+        self.log_summary.pack(anchor="w")
         path_row = ttk.Frame(row, style="Card.TFrame"); path_row.pack(fill="x", pady=(6, 0))
         ttk.Button(path_row, text="Папка LTS…", command=self.choose_lts_path).pack(side="left", padx=(0, 8))
         self.car_box = ttk.Combobox(path_row, state="readonly", width=23, values=["Авто · машина из LOG"])
@@ -12171,12 +12173,19 @@ class LTSPage(ScrollPage):
                     self.pending = False
                 else:
                     self.pending = bool(result.get("pending"))
-                    self.status.configure(text=result.get("status") or "Готово")
+                    preview = result.get("preview") or {}
+                    self.log_summary.configure(text=preview.get("note", ""))
+                    message = result.get("status") or "Готово"
+                    if preview and ((result.get("data") or self.data or {}).get("report")):
+                        message += " Показан предыдущий расчёт."
+                    self.status.configure(text=message)
                     progress = result.get("progress") or {}
                     self.progress.configure(maximum=max(1, progress.get("target", 1)), value=progress.get("count", 0))
                     if result.get("data"):
                         self.data = result["data"]
                         self.render_data()
+                    if preview.get("options"):
+                        self.render_choices(preview)
                 self.update_buttons()
             self.next_poll = time.monotonic() + (1.2 if self.pending else 15)
         except queue.Empty: pass
@@ -12195,8 +12204,7 @@ class LTSPage(ScrollPage):
         self.install_btn.configure(state="normal" if available else "disabled")
         self.export_btn.configure(state="normal" if available else "disabled")
 
-    def render_data(self):
-        d = self.data or {}
+    def render_choices(self, d):
         if "cars" in d:
             cars = dict(d["cars"])
             if self.car and self.car not in cars:
@@ -12210,6 +12218,10 @@ class LTSPage(ScrollPage):
         if options or not self.track_box.cget("values"):
             self.track_box.configure(values=names)
             self.track_box.current(self.track_ids.index(self.track) if self.track in self.track_ids and options else 0)
+
+    def render_data(self):
+        d = self.data or {}
+        self.render_choices(d)
         sessions = d.get("sessions") or []
         labels = [f"{v.get('name', 'LOG')} · {v.get('t', 0):.3f} с · {v.get('fuel', 0):.1f} л" for v in sessions]
         base = (d.get("report") or {}).get("base")

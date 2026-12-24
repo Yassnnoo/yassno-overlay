@@ -1,7 +1,43 @@
 'use strict'
 const fs=require('node:fs'),path=require('node:path')
 const game=process.env.RF2_ROOT||path.join(process.env['ProgramFiles(x86)']||'C:/Program Files (x86)','Steam/steamapps/common/rFactor 2')
-const log=path.join(game,'LOG')
+const ini=path.join(game,'UserData','player','DAMPlugin.ini')
+let dam=''
+try{dam=fs.readFileSync(ini,'utf8')}catch{}
+const setting=name=>dam.match(new RegExp('^\\s*'+name+'\\s*=\\s*(?:"([^"]*)"|(\\d+))','im'))?.slice(1).find(x=>x!=null)
+const folder=(setting('Log dir')||'LOG').replace(/^<DATA_PATH>/i,()=>game).replace(/^<USER_PATH>/i,()=>path.join(game,'UserData','player'))
+const log=path.resolve(game,folder)
+const depth=Number(setting('Use class subfolder')==='1')+Number(setting('Use track subfolder')==='1')
+function logFiles(){
+ const files=[]
+ function visit(dir,left){
+  for(const entry of fs.readdirSync(dir,{withFileTypes:true})){
+   const file=path.join(dir,entry.name)
+   if(entry.isFile()&&/\.(ldx?|svm)$/i.test(entry.name))files.push(path.relative(log,file))
+   else if(left&&entry.isDirectory()&&!entry.isSymbolicLink())visit(file,left-1)
+  }
+ }
+ if(fs.existsSync(log))visit(log,depth)
+ return files
+}
+function metadata(txt){
+ const get=name=>txt.match(new RegExp('Id="'+name+'"\\s+Value="([^"]*)"','i'))?.[1]
+ const time=get('Fastest Time'),lap=Number(get('Fastest Lap')),parts=time?.match(/^(\d+):(\d+(?:\.\d+)?)$/)
+ const t=parts&&Number(parts[1])*60+Number(parts[2])
+ if(!(lap>0&&t>0&&Number(parts[2])<60))throw Error('В LDX нет времени полного круга. Заверши быстрый круг и вернись в боксы.')
+ return {time,lap,t}
+}
+function recordingIssue(files){
+ if(!fs.existsSync(log)||!files.length){
+  if(!dam&&!fs.existsSync(path.join(game,'Bin64','Plugins','DAMPlugin.dll')))return 'Не найден DAMPlugin. Для LTS нужна запись телеметрии DAMPlugin.'
+  if(setting('Active on startup')==='2')return 'Автозапись DAMPlugin выключена. Включи запись перед выездом.'
+  return 'Пока нет записей DAMPlugin. Вернись в боксы и дождись сохранения LOG.'
+ }
+ if(!files.some(n=>/\.svm$/i.test(n)))return 'Нет сетапов SVM. В DAMPlugin.ini включи Save Setup File = 1 и запиши новый выезд.'
+ if(!files.some(n=>/\.ldx$/i.test(n)))return 'В LOG нет LDX с временем круга. Дождись сохранения выезда.'
+ if(!files.some(n=>/\.ld$/i.test(n)))return 'В LOG нет LD с телеметрией. Проверь запись DAMPlugin.'
+ return 'Нет комплекта LD, LDX и SVM для AOS RP 94. Проверь трассу и машину.'
+}
 function setup(file){
  return parse(fs.readFileSync(file,'latin1'))
 }
@@ -27,9 +63,7 @@ function parse(txt){
  return {car,z,sig,signature:JSON.stringify(Object.entries(sig).sort()),liters:keys.FuelSetting+1}
 }
 function session(stem,length=4235){
- const meta=fs.readFileSync(stem+'.ldx','utf8'),time=meta.match(/Id="Fastest Time" Value="(\d+):([\d.]+)"/),lap=+meta.match(/Id="Fastest Lap" Value="(\d+)"/)?.[1]
- if(!time||!lap||+time[1]<1)return null
- const t=+time[1]*60+ +time[2],sv=setup(stem+'.svm')
+ const {t,lap}=metadata(fs.readFileSync(stem+'.ldx','utf8')),sv=setup(stem+'.svm')
  let b=fs.readFileSync(stem+'.ld'),u=p=>b.readUInt32LE(p),s=p=>b.readInt16LE(p),o={},seen=new Set()
  for(let p=u(8);p;p=u(p+4)){
  if(seen.has(p)||seen.size>2048)throw Error('Повреждён заголовок')
@@ -38,7 +72,7 @@ function session(stem,length=4235){
  o[n]=[u(p+8),u(p+12),...[18,20,22,24,26,28,30].map(k=>s(p+k))]
  }
  const estimated=!o['Lap Distance']
- if(estimated&&!o['Lap Number'])throw Error('Нет границ круга')
+ if(estimated&&!o['Lap Number'])throw Error('В LD нет каналов Lap Distance и Lap Number. Проверь настройки DAMPlugin.')
  const [,count,,,hz]=o['Lap Distance']||o['Lap Number']
  if(count>5e6||hz<=0)throw Error('Неверная частота записи')
  function v(n,j){
@@ -46,16 +80,23 @@ function session(stem,length=4235){
  if(k===7)return b.readFloatLE(pos)
  return b.readIntLE(pos,w)*10**(-e)*m/d+a
  }
+ for(const channel of ['Ground Speed','Fuel Level'])if(!o[channel])throw Error('В LD нет канала '+channel)
  let starts=[],prev=-1
  for(let j=0;j<count;j++){
  let x=v(estimated?'Lap Number':'Lap Distance',j)
  if(estimated?(j>0&&x>prev):(x<100&&prev>length*.86))starts.push(j)
  prev=x
  }
+ // Accept a file boundary only near the timing line with a matching lap time.
+ if(!estimated&&starts.length<2){
+  const first=v('Lap Distance',0),last=v('Lap Distance',count-1)
+  if(first>=0&&first<30&&Math.abs((starts[0]??count)/hz-t)<=.25)starts.unshift(0)
+  if(starts.length===1&&Math.abs(last-length)<30&&Math.abs((count-starts[0])/hz-t)<=.25)starts.push(count)
+ }
  let i=starts[lap-1],end=starts[lap]
  if(i==null||end==null||Math.abs((end-i)/hz-t)>(estimated?.045:.45)){
  let candidates=starts.filter((j,k)=>Math.abs((starts[k+1]-j)/hz-t)<(estimated?.045:.25))
- if(candidates.length!==1)throw Error('Нет однозначной границы круга')
+ if(candidates.length!==1)throw Error('Не найдены обе границы быстрого круга. Запиши круг от линии до линии и ещё несколько секунд после финиша.')
  i=candidates[0];end=starts[starts.indexOf(i)+1]
  }
  let meters=0,dist=0
@@ -100,17 +141,23 @@ function catalog(){
 function scan(choice='auto'){
  const [trackChoice,wanted]=choice.split('~')
  if(wanted&&!grid.has(wanted))throw Error('Нет такой машины AOS RP 94')
- const logs=(fs.existsSync(log)?fs.readdirSync(log,{withFileTypes:true}):[]).filter(e=>e.isFile()&&/\.ld$/i.test(e.name)).map(e=>({file:e.name,mtime:fs.statSync(path.join(log,e.name)).mtimeMs})).sort((a,b)=>b.mtime-a.mtime)
+ const files=logFiles()
+ if(!files.length)throw Error(recordingIssue(files))
+ const logs=files.filter(n=>/\.ld$/i.test(n)).map(file=>({file,mtime:fs.statSync(path.join(log,file)).mtimeMs})).sort((a,b)=>b.mtime-a.mtime)
+ if(!logs.length)throw Error(recordingIssue(files))
  const entries=catalog(),options=Object.entries(entries).map(([id,t])=>[id,t.name])
- const byCar=new Map()
+ const byCar=new Map(),issues=[]
+ if(!Object.keys(entries).length)throw Error('Не найдены трассы AOS. Проверь Installed/Locations и Bin64/ModMgr.exe.')
+
  let id=trackChoice==='auto'?null:Object.keys(entries).find(k=>k===trackChoice||entries[k].name===trackChoice)
  for(const row of logs){
   const key=id||Object.keys(entries).find(k=>row.file.includes(' - '+entries[k].title+' - '))
   if(!key||!row.file.includes(' - '+entries[key].title+' - '))continue
   const stem=path.join(log,row.file.slice(0,-3))
-  if(!fs.existsSync(stem+'.ldx'))continue
+  if(!fs.existsSync(stem+'.ldx')){issues.push('Ожидаю LDX с временем круга');continue}
+  if(!fs.existsSync(stem+'.svm')){issues.push('Нет парного SVM. Проверь Save Setup File = 1 и Append laptime to setup = 0 в DAMPlugin.ini');continue}
   let car
-  try{car=vehicle(fs.readFileSync(stem+'.svm','latin1'))}catch{continue}
+  try{car=vehicle(fs.readFileSync(stem+'.svm','latin1'))}catch(e){issues.push(e.message);continue}
   if(!id){
    if(trackChoice!=='auto'||(wanted&&wanted!==car))continue
    id=key
@@ -121,7 +168,7 @@ function scan(choice='auto'){
  }
  const cars=[...byCar.keys()].map(k=>[k,grid.get(k).name])
  const car=wanted||cars[0]?.[0],carName=grid.get(car)?.name
- if(!id)return {track:'Нет трассы AOS',options,cars,line:[],length:0,sessions:[],setups:[],errors:['Нет подходящей записи AOS RP 94 с LD, LDX и SVM']}
+ if(!id)return {track:'Нет трассы AOS',options,cars,line:[],length:0,sessions:[],setups:[],errors:[issues[0]||recordingIssue(files)]}
  // Keep the original Ferrari history at the pre-multi-car location.
  const scope=car==='FERRARI_RP94_27'?id:id+'_'+car
  const {file:aiw,name:track,folder}=entries[id]
@@ -129,6 +176,7 @@ function scan(choice='auto'){
  const line=require('./track.cjs')(aiw)
  const length=Math.round(line.at(-1).d+line.at(-1).ds)
  let setups=[],sessions=[],errors=[]
+ if(!byCar.size)errors.push(issues[0]||recordingIssue(files))
  for(let garage of garages)if(fs.existsSync(garage))for(let n of fs.readdirSync(garage).filter(n=>/\.svm$/i.test(n))){
  try{let {signature,z,liters,car:owner}=setup(path.join(garage,n));if(owner!==car)continue;setups.push({name:n.slice(0,-4),signature,z,liters})}catch{}
  }
@@ -148,12 +196,12 @@ function scan(choice='auto'){
  fs.writeFileSync(dest+'.tmp',JSON.stringify({key,record:a,file}))
  fs.renameSync(dest+'.tmp',dest)
  }
- if(!a||a.car!==car||!a.z.every(Number.isFinite))continue
+ if(!a||a.car!==car||!a.z.every(Number.isFinite)){errors.push(file+' — неполные настройки в SVM');continue}
  let {signature,...rest}=a
  sessions.push({...rest,stamp:st.mtimeMs,id:require('crypto').createHash('sha256').update(file+signature).digest('hex').slice(0,16),file,name:setups.find(s=>s.signature===signature)?.name||'SVM из LOG'})
  }catch(e){errors.push(file+' — '+(e.code||e.message))}
  }
- if(!sessions.length)errors.unshift('Нет подходящих полных кругов '+(carName||'AOS RP 94')+' на этой трассе')
+ if(!sessions.length&&!errors.length)errors.push('Нет подходящих полных кругов '+(carName||'AOS RP 94')+' на этой трассе')
  return {track,id,options,car,carName,cars,scope,line,length,sessions,errors,setups:setups.map(({signature,...s})=>s)}
 }
-module.exports={parse,catalog,setup,scan,session,log,game}
+module.exports={parse,catalog,setup,scan,session,log,game,logFiles,metadata,recordingIssue}
