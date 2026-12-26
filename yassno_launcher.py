@@ -96,7 +96,7 @@ def _preload_pil():
 
 threading.Thread(target=_preload_pil, daemon=True).start()
 
-APP_VERSION = "4.0.19"
+APP_VERSION = "4.0.20"
 HERE = os.path.dirname(os.path.abspath(__file__))
 OVERLAY = os.path.join(HERE, "yassno_overlay.py")
 PROFILES = os.path.join(HERE, "profiles")
@@ -1594,6 +1594,38 @@ class BackdropText(LauncherBackdrop):
         self._fit()
 
 
+def mirror_arrow(canvas, x, y, size, direction, color):
+    # Draw the glyph as geometry: text arrows depend on the font's coverage and baseline.
+    dx, dy = {"up": (0, -1), "down": (0, 1), "left": (-1, 0), "right": (1, 0)}[direction]
+    a, b = max(2, round(size * .24)), max(1, round(size * .14))
+    canvas.create_polygon(x+dx*b, y+dy*b, x-dx*b+dy*a, y-dy*b+dx*a,
+                          x-dx*b-dy*a, y-dy*b-dx*a, fill=color, outline="", tags="mirror_arrow")
+
+
+def draw_scrollbar_mirror(canvas, bar, x, y, w, h):
+    vertical = str(bar.cget("orient")) == "vertical"
+    length, thickness = (h, w) if vertical else (w, h)
+    style = ttk.Style(bar)
+    key = bar.cget("style") or ("Vertical." if vertical else "Horizontal.") + "TScrollbar"
+    color = style.lookup(key, "background", bar.state()) or UI_FIELD
+    trough = style.lookup(key, "troughcolor") or UI_PANEL
+    arrow = style.lookup(key, "arrowcolor") or UI_DIM
+    canvas.create_rectangle(x, y, x+w, y+h, fill=trough, outline="")
+    cap = min(thickness, length // 2)
+    first, last = bar.get()
+    travel = length - 2*cap
+    start, end = cap + round(travel*first), cap + round(travel*last)
+    for a, b in ((0, cap), (start, end), (length-cap, length)):
+        coords = (x, y+a, x+w-1, y+b-1) if vertical else (x+a, y, x+b-1, y+h-1)
+        canvas.create_rectangle(*coords, fill=color, outline=trough)
+    if vertical:
+        mirror_arrow(canvas, x+w//2, y+cap//2, cap, "up", arrow)
+        mirror_arrow(canvas, x+w//2, y+h-cap//2, cap, "down", arrow)
+    else:
+        mirror_arrow(canvas, x+cap//2, y+h//2, cap, "left", arrow)
+        mirror_arrow(canvas, x+w-cap//2, y+h//2, cap, "right", arrow)
+
+
 def draw_tree_mirror(canvas, tree, x, y, width, height):
     """Draw visible Treeview rows and headings in the scroll animation surface."""
     style = ttk.Style(tree)
@@ -1602,10 +1634,11 @@ def draw_tree_mirror(canvas, tree, x, y, width, height):
     fg = style.lookup(name, "foreground") or UI_FG
     heading_bg = style.lookup(name + ".Heading", "background") or UI_PANEL
     heading_fg = style.lookup(name + ".Heading", "foreground") or UI_FG
-    font = tkfont.Font(font=style.lookup(name, "font") or ("Segoe UI", 10))
-    heading_font = tkfont.Font(font=style.lookup(name + ".Heading", "font") or ("Segoe UI Semibold", 10))
+    font = tkfont.Font(root=tree, font=style.lookup(name, "font") or "TkDefaultFont")
+    heading_font = tkfont.Font(root=tree, font=style.lookup(name + ".Heading", "font") or "TkHeadingFont")
     tag = "mirror_tree"
-    canvas.create_rectangle(x, y, x + width, y + height, fill=bg, outline=UI_BORDER, tags=tag)
+    edge = style.lookup(name, "bordercolor") or UI_BORDER
+    canvas.create_rectangle(x, y, x + width-1, y + height-1, fill=bg, outline=edge, tags=tag)
     cols = list(tree.cget("columns"))
     shown = list(tree.cget("displaycolumns"))
     if shown == ["#all"]:
@@ -1663,6 +1696,8 @@ def draw_tree_mirror(canvas, tree, x, y, width, height):
     if "headings" in show:
         canvas.create_rectangle(x+1,y+1,x+width-1,y+header_h,fill=heading_bg,outline="",tags=tag)
         for col, left, right in offsets:
+            if 1 < right < width-1:
+                canvas.create_line(x+right-1, y+1, x+right-1, y+header_h-1, fill=edge, tags=tag)
             cell(tree.heading(col, "text"),left,right,header_h/2,heading_fg,heading_font,tree.heading(col,"anchor"))
     selected = set(tree.selection())
     for item, (_, top, _, rh) in visible:
@@ -1676,7 +1711,7 @@ def draw_tree_mirror(canvas, tree, x, y, width, height):
         if item in selected:
             row_bg = style.lookup(name,"background",("selected",)) or UI_ACTIVE
             row_fg = style.lookup(name,"foreground",("selected",)) or UI_FG
-        canvas.create_rectangle(x+1,y+top,x+width-1,y+bottom,fill=row_bg,outline="",tags=tag)
+        canvas.create_rectangle(x+1,y+top,x+width-2,y+bottom,fill=row_bg,outline="",tags=tag)
         for col,left,right in offsets:
             value = tree.item(item,"text") if col == "#0" else tree.set(item,col)
             if col == "#0": left += 12*depth.get(item,0)
@@ -1809,6 +1844,8 @@ class HomeViewport(LauncherBackdrop):
                         continue
                     if kind == "text":
                         self._mirror_items[(widget, item)] = copy
+            elif isinstance(widget, ttk.Scrollbar):
+                draw_scrollbar_mirror(mirror, widget, x, y, w, h)
             elif isinstance(widget, ttk.Treeview):
                 draw_tree_mirror(mirror, widget, x, y, w, h)
             elif isinstance(widget, ttk.Progressbar):
@@ -1817,27 +1854,63 @@ class HomeViewport(LauncherBackdrop):
                 mirror.create_rectangle(x, y, x+w, y+h, fill=UI_FIELD, outline="")
                 if value:
                     mirror.create_rectangle(x, y, x+w*value, y+h, fill=UI_ACCENT, outline="")
-            elif isinstance(widget, (tk.Label, tk.Button, ttk.Label, ttk.Button, ttk.Combobox, ttk.Entry, ttk.Spinbox, tk.Entry, tk.Spinbox, ttk.Checkbutton)):
+            elif isinstance(widget, (tk.Label, tk.Button, ttk.Label, ttk.Button, ttk.Menubutton,
+                                     ttk.Entry, ttk.Spinbox, tk.Entry, tk.Spinbox, ttk.Checkbutton)):
                 style = ttk.Style(widget)
+                style_name = (widget.cget("style") or widget.winfo_class()) if isinstance(widget, ttk.Widget) else ""
+
                 def option(name, default):
+                    # An empty ttk option inherits the active theme, including named fonts.
                     try:
-                        return widget.cget(name) or default
+                        value = widget.cget(name)
                     except tk.TclError:
-                        try:
-                            style_name = widget.cget("style") or widget.winfo_class()
-                            return style.lookup(style_name, name) or default
-                        except tk.TclError:
-                            return default
+                        value = None
+                    if not value and style_name:
+                        value = style.lookup(style_name, name, widget.state())
+                    return value or default
+
                 bg, fg = option("background", UI_PANEL), option("foreground", UI_FG)
-                font = option("font", ("Segoe UI", 10))
-                mirror.create_rectangle(x, y, x + w, y + h, fill=bg, outline="")
+                font = option("font", "TkDefaultFont")
                 image = option("image", "")
-                editable = isinstance(widget, (ttk.Entry, ttk.Spinbox, tk.Entry, tk.Spinbox, ttk.Combobox))
+                editable = isinstance(widget, (ttk.Entry, tk.Entry, tk.Spinbox))
                 text = widget.get() if editable else option("text", "")
-                if editable:
-                    bg = UI_FIELD
-                    mirror.create_rectangle(x, y, x + w, y + h, fill=bg, outline=UI_BORDER)
-                anchor = "w" if editable else str(option("anchor", "center"))
+                button = isinstance(widget, (tk.Button, ttk.Button, ttk.Menubutton))
+                spin = isinstance(widget, (ttk.Spinbox, tk.Spinbox))
+                dropdown = isinstance(widget, (ttk.Combobox, ttk.Menubutton))
+                edge = option("bordercolor", UI_BORDER)
+                field = option("fieldbackground", UI_FIELD) if editable else bg
+                mirror.create_rectangle(x, y, x+w-1, y+h-1, fill=field,
+                                        outline=edge if button or editable else "", tags="mirror_control")
+                # Keep the actual arrow gutter and text area at the current Windows DPI.
+                if spin or dropdown:
+                    arrow = option("arrowcolor", fg)
+                    gutter = min(w, max(12, h-6))
+                    if style_name:
+                        for col in range(w-1, max(-1, w-52), -1):
+                            if "arrow" not in widget.identify(col, h//4):
+                                break
+                            gutter = w-col
+                    w -= gutter
+                    mirror.create_rectangle(x+w, y, x+w+gutter-1, y+h-1, fill=bg, outline=edge)
+                    cx = x+w+gutter//2
+                    if spin:
+                        mirror.create_line(x+w, y+h//2, x+w+gutter-1, y+h//2, fill=edge)
+                        mirror_arrow(mirror, cx, y+h//4, gutter, "up", arrow)
+                        mirror_arrow(mirror, cx, y+3*h//4, gutter, "down", arrow)
+                    else:
+                        mirror_arrow(mirror, cx, y+h//2, gutter, "down", arrow)
+                if isinstance(widget, ttk.Checkbutton):
+                    size = min(h-4, widget.winfo_pixels("10.5p"))
+                    left, top = x+2, y+(h-size)//2
+                    mirror.create_rectangle(left, top, left+size, top+size,
+                                            fill=option("indicatorbackground", UI_FIELD), outline=edge)
+                    if widget.instate(("selected",)):
+                        mirror.create_line(left+3, top+size//2, left+size*.43, top+size-3,
+                                           left+size-2, top+3, width=2, fill=option("indicatorforeground", fg))
+                    x += size+4
+                    w -= size+4
+                default_anchor = "w" if isinstance(widget, (ttk.Label, ttk.Checkbutton)) else "center"
+                anchor = "w" if editable else str(option("anchor", default_anchor))
                 padx, pady = 2, 1
                 try:
                     padx += int(widget.cget("padx")); pady += int(widget.cget("pady"))
@@ -1866,8 +1939,6 @@ class HomeViewport(LauncherBackdrop):
                                            width=wrap, justify=option("justify", "left"))
                     except (tk.TclError, ValueError):
                         pass
-                if isinstance(widget, (ttk.Combobox, ttk.Spinbox, tk.Spinbox)):
-                    mirror.create_text(x + w - 9, y + h / 2, text="▾", fill=fg, anchor="e")
             elif isinstance(widget, (ttk.Scale, tk.Scale)):
                 try:
                     lo, hi, val = float(widget.cget("from")), float(widget.cget("to")), float(widget.get())
@@ -2998,7 +3069,9 @@ def section(parent, title):
 
 
 def launcher_card_section(parent, title, radius=20):
-    box = HomeRoundBox(parent, radius=radius, fill=UI_PANEL, border=mix(UI_BORDER, UI_DIM, .12), outer=UI_BG, autow=False, fillh=True)
+    box = HomeRoundBox(parent, radius=radius, fill=UI_PANEL, border=mix(UI_BORDER, UI_DIM, .12), outer=UI_BG, autow=False)
+    # Let the canvas window follow the requested height even after the initial
+    # layout. A fixed height suppresses Configure events when telemetry arrives.
     watch_launcher_backdrop(box)
     tk.Label(box.inner, text=tr(title), bg=UI_PANEL, fg=UI_FG, font=("Segoe UI Semibold", 13),
              anchor="w", padx=12, pady=9).pack(fill="x")
@@ -3010,10 +3083,29 @@ def launcher_card_section(parent, title, radius=20):
     return inner
 
 
+def fit_card_text(widget):
+    """Wrap long card descriptions to the available space on narrow windows."""
+    limit = widget.winfo_pixels(widget.cget("wraplength") or 0)
+    if limit <= 0 or widget.winfo_manager() != "pack":
+        return
+    layout = widget.pack_info()
+    if layout["side"] != "top" or layout["anchor"] != "w":
+        return
+    widget.pack_configure(fill="x")
+
+    def fit(event):
+        width = min(limit, max(40, event.width - 6))
+        if widget.winfo_pixels(widget.cget("wraplength")) != width:
+            widget.configure(wraplength=width)
+
+    widget.bind("<Configure>", fit, add="+")
+
+
 def style_card_tree(widget, inside=False):
     """Match the native controls inside a card to its surface color."""
     inside = inside or getattr(widget, "_modern_card", False)
     if inside and isinstance(widget, ttk.Label):
+        fit_card_text(widget)
         style = widget.cget("style")
         if style in ("", "TLabel", "Dim.TLabel", "Card.TLabel", "CardDim.TLabel"):
             widget.configure(style="CardDim.TLabel" if style in ("Dim.TLabel", "CardDim.TLabel") else "Card.TLabel")
@@ -12574,6 +12666,18 @@ class LTSPage(ScrollPage):
         values.sort(reverse=True)
         return "  ·  ".join(label for _, label in values[:limit])
 
+    def fit_setup_columns(self):
+        # Reserve only the space needed by the first three columns.
+        tree = self.changes
+        style = ttk.Style(tree)
+        name = tree.cget("style")
+        font = tkfont.Font(root=tree, font=style.lookup(name, "font") or "TkDefaultFont")
+        head = tkfont.Font(root=tree, font=style.lookup(name + ".Heading", "font") or "TkHeadingFont")
+        for col in ("name", "base", "new"):
+            width = max(head.measure(tree.heading(col, "text")) + 20,
+                        max((font.measure(tree.set(row, col)) + 18 for row in tree.get_children()), default=0))
+            tree.column(col, width=width, stretch=False)
+
     def explain_change(self, event=None):
         rows = self.changes.selection()
         if not rows: return
@@ -12650,6 +12754,7 @@ class LTSPage(ScrollPage):
             else:
                 why = "Модель рекомендует сохранить настройки"
             self.changes.insert("", "end", values=(*change, why))
+        self.fit_setup_columns()
         if isolated:
             self.tip.configure(text="Выбери настройку в таблице, чтобы увидеть, как проверить её на трассе.")
         impact = self.impact_text(v.get("impact") or {}, 5) or "Без заметных изменений по модели"

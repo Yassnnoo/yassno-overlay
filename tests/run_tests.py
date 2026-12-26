@@ -228,6 +228,71 @@ class LauncherSettingsTests(unittest.TestCase):
             self.assertEqual(json.loads((new/"launcher.json").read_text())["theme"], "dark")
 
 
+class LauncherScrollTests(unittest.TestCase):
+    def test_async_card_keeps_content_and_theme_font(self):
+        import tkinter as tk
+        from tkinter import ttk
+        import yassno_launcher as launcher
+
+        try:
+            root = tk.Tk()
+        except tk.TclError:
+            self.skipTest("нет дисплея")
+        try:
+            root.attributes("-alpha", 0)
+            root.geometry("590x310")
+            launcher.setup_style(root)
+            view = launcher.HomeViewport(root)
+            view.pack(fill="both", expand=True)
+            body = launcher.LauncherBackdrop(view)
+            view.mount(body, 4)
+            card = launcher.launcher_card_section(body, "Проверка прогноза")
+            card.pack(fill="x")
+            line = ttk.Label(card, style="CardDim.TLabel", wraplength=950)
+            line.pack(anchor="w")
+            controls = ttk.Frame(card)
+            controls.pack(fill="x")
+            ttk.Button(controls, text="Проверить").pack(side="left")
+            combo = ttk.Combobox(controls, values=("Профиль",), state="readonly")
+            combo.current(0)
+            combo.pack(side="left")
+            ttk.Spinbox(controls, from_=0, to=10, width=4).pack(side="left")
+            ttk.Checkbutton(controls, text="Запись").pack(side="left")
+            ttk.Scrollbar(controls, orient="vertical").pack(side="right")
+            table = ttk.Treeview(card, style="Card.Treeview", height=1)
+            table.pack(fill="x")
+            launcher.style_card_tree(body)
+            root.update()
+            for count in (8, 2):
+                line.configure(text="Прогноз и фактическое время на трассе. " * count)
+                table.configure(height=count)
+                root.update()
+                frame = card._outer.inner
+                self.assertEqual(frame.winfo_height(), frame.winfo_reqheight())
+                self.assertEqual(line.winfo_height(), line.winfo_reqheight())
+                self.assertLessEqual(line.winfo_reqwidth(), line.winfo_width())
+                self.assertEqual(table.winfo_height(), table.winfo_reqheight())
+
+            view._start_mirror()
+            surface = view._mirror
+            item = next(i for i in surface.find_all() if surface.type(i) == "text"
+                        and surface.itemcget(i, "text") == line.cget("text"))
+            self.assertEqual(surface.itemcget(item, "font"), str(ttk.Style(root).lookup("CardDim.TLabel", "font")))
+            self.assertEqual(surface.itemcget(item, "anchor"), "w")
+            # One dropdown, a pair on the numeric input and another on the scrollbar.
+            arrows = surface.find_withtag("mirror_arrow")
+            self.assertEqual(len(arrows), 5)
+            self.assertTrue(all(surface.type(a) == "polygon" for a in arrows))
+            fields = surface.find_withtag("mirror_control")
+            self.assertEqual(sum(bool(surface.itemcget(i, "outline")) for i in fields), 3)
+            captions = [surface.itemcget(i, "text") for i in surface.find_all() if surface.type(i) == "text"]
+            self.assertIn("Профиль", captions)
+            self.assertIn("Проверить", captions)
+            view._finish_scroll(immediate=True)
+        finally:
+            root.destroy()
+
+
 class LTSPublicBundleTests(unittest.TestCase):
     def test_bundle_contains_only_program_files_and_preserves_local_data(self):
         import tempfile

@@ -1,6 +1,6 @@
 {
- "version": "4.0.19",
- "notes": "LTS сравнивает прогноз с реальным выездом на рекомендованном сетапе. На карте видны выигрыш и потери по восьми участкам трассы.",
+ "version": "4.0.20",
+ "notes": "Исправлено отображение рамок, стрелок и текста при прокрутке. Карточки LTS подстраиваются под высоту отчёта после расчёта.",
  "files": [
   "README.txt",
   "artwork/lmu-car-astonmartin-gte.png",
@@ -121,7 +121,7 @@
   "yassno_wheels.py"
  ],
  "sha256": {
-  "README.txt": "c5c91448c8dfe65b93fc494bf374d4da56e81b9423a2f0f39fb2d4a2ee34d25b",
+  "README.txt": "73eecaa3ff4212555316a47b9a7098e8e88ad07b017f64d3ba95c3db315fbee1",
   "artwork/lmu-car-astonmartin-gte.png": "dce298fa02c48b694aab2e255035d8dce3f53144e02d2be8435b7d841fb05d12",
   "artwork/lmu-car-astonmartin.png": "6f3b315612effbc15a17e8ff850fd901cc062d2d623fa0322b9bddb8cdbf359b",
   "artwork/lmu-car-bmw.png": "796bc79eb472dce0f63d26b0c72bf82cd8cb30ad9bc073775635c3d9b4a74fbc",
@@ -222,12 +222,12 @@
   "yassno_ets2_stats.py": "dd57756bd4764babc8d21088a7a4b9f2205b847578ddbd0b43dfd05a298c4e9f",
   "yassno_ir_schedule.py": "540593264ddbea357bda9461c02da98f06638503b8c5fbaddc05a3a4717deb02",
   "yassno_ir_setups.py": "1eb43edaa4b7dad0eb75d371cb6e44d612ee8a3f040c827889667c4fc52c2e25",
-  "yassno_launcher.py": "c28d1a3ddc16057111bf28993f2c9c51b73c5942bfcd3e0f27d50b43446d09fa",
+  "yassno_launcher.py": "ddfe1ac4074488580cdcca55bdf39fa4f9e4213f25d513d4cd0a02affea5abbf",
   "yassno_lmu_schedule.py": "bf33888da77673701b6706c0e9c85a7822ecd16735e8d4afe25a8696c7b6ab13",
   "yassno_lts.py": "57dafa8799e2994471b9c951819eed8ecbdf0470e0bde72c14d341023c5fd7a2",
   "yassno_move.py": "2d9bf2c2f4680a631017338feb750d5aedc4b204828ce81f2213138a26307db3",
   "yassno_native_map.py": "53204a44ed799c1e643af344d3f38db01922d569f98c1d7fbbdfdc628c8eae0e",
-  "yassno_overlay.py": "159ef096ab2370ac95a0e985ec310103eabaaccfcb35dbe34f7e02648d32174d",
+  "yassno_overlay.py": "117a8c9f66c49ebacf359fa72949ecdab893da95f90fa1702208aebbafcf8057",
   "yassno_readers.py": "b0d8b3cae6ded381bb8105b636a33d1882e790358ebb39243b1bc4594870dc45",
   "yassno_rf2_cars.py": "4e911ca1840cdeeea503a4b758cce46c5aeeca94da20f36df6924f8560f53742",
   "yassno_route.py": "5fd08ca9fe1b9917d863f19098b842d95efba8a331a5fd117abede9b090afce4",
