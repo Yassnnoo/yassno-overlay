@@ -43,16 +43,25 @@ function analyze(choice,id,options={}){
  let {line,sessions,track,length,...rest}=scan(choice)
  const data={...rest,sessions,track,length,points:line.map(p=>[p.x,p.z,p.d]),date:Date.now()}
  if(!sessions.length)return data
+ const ordered=sessions.slice().sort((x,y)=>x.t-y.t)
+ data.usage={available:sessions.length,withSetup:sessions.filter(s=>s.z).length,best:ordered[0].t,bestId:ordered[0].id,latestId:sessions[0].id}
+
  const selected=id?sessions.find(s=>s.id===id):null
  if(id&&!selected)throw Error('Заезд изменился или больше не доступен')
- if(rest.source==='launcher'){
-  const fast=sessions.slice().sort((a,b)=>a.t-b.t)[0]
-  const burn=require('./telemetry.cjs').median(sessions.flatMap(s=>s.laps.map(l=>l.burn)))
-  data.summary={best:fast.t,speed:fast.max,burn,laps:sessions.reduce((count,r)=>count+r.lapCount,0)}
-  const usable=sessions.filter(s=>s.z&&s.laps.length&&s.fuel>0)
-  if(selected&&!usable.includes(selected)||!usable.length){
-   const ref=selected||fast
-   data.errors.unshift(ref.z?'Для расчёта нужен измеренный расход топлива.':'Выбери выезд A и укажи исходный сетап кнопкой «Сетап выезда…».')
+ const raw=sessions.filter(s=>s.source==='launcher')
+ for(const s of sessions){
+  if(!s.z)s.reason='Нужен SVM'
+  else if(!s.laps.length||!(s.fuel>0))s.reason='Нет расхода топлива'
+ }
+
+ if(raw.length||sessions.some(s=>s.reason)){
+  const fast=ordered[0]
+  const burn=require('./telemetry.cjs').median(raw.flatMap(s=>s.laps.map(l=>l.burn)))
+  data.summary={best:fast.t,speed:fast.max,burn,laps:raw.reduce((count,r)=>count+r.lapCount,0)}
+  const usable=sessions.filter(s=>!s.reason)
+  if((selected&&!usable.includes(selected))||!usable.length){
+   const ref=selected||sessions.find(s=>!s.z)||fast
+   data.errors.unshift(ref.z||ref.source!=='launcher'?'Для расчёта нужен полный круг с измеренным расходом топлива.':'Выбери выезд A и укажи исходный сетап кнопкой «Сетап выезда…».')
    return data
   }
   sessions=usable
@@ -62,17 +71,33 @@ function analyze(choice,id,options={}){
  require('./physics.cjs').prepare(rest.car)
  model=require('./model.cjs')
  const {conditions,profile,evaluate,fit,learn}=require('./learn.cjs')
- const pool=sessions.filter(a=>conditions(a,refSession)).sort((a,b)=>a.t-b.t)
- const a=selected||pool[0],source=fs.readFileSync(a.source==='launcher'?require('./telemetry.cjs').basePath(a.id):path.join(log,a.file.slice(0,-3)+'.svm'),'utf8')
+ const a=selected||sessions.filter(x=>conditions(x,refSession)).sort((x,y)=>x.t-y.t)[0]
+ const pool=sessions.filter(x=>conditions(x,a)).sort((x,y)=>x.t-y.t)
+ const source=fs.readFileSync(a.source==='launcher'?require('./telemetry.cjs').basePath(a.id):path.join(log,a.file.slice(0,-3)+'.svm'),'utf8')
  if(require('./scan.cjs').parse(source).car!==rest.car)throw Error('Машина в исходном SVM изменилась')
  model.setReference(a.z)
- const train=pool.filter(s=>s!==a&&s.t<pool[0].t*1.04).slice(0,4)
+ data.usage.baseId=a.id
+ data.usage.setupName=a.name
+ data.usage.referenceTime=a.t
+ data.usage.temperatureMissing=pool.some(s=>s.trackC==null)
+ data.source=a.source||'dam'
+ const train=pool.filter(s=>s!==a&&s.t<=pool[0].t*1.04)
+ const comparable=new Set(pool),calibrating=new Set(train)
+ for(const x of data.sessions){
+  if(x===a)x.reason='Базовый круг'
+  else if(!x.reason){
+   if(!comparable.has(x)){
+    x.reason=Math.abs(x.fuel-a.fuel)>5?'Другое топливо':
+     x.trackC!=null&&a.trackC!=null&&Math.abs(x.trackC-a.trackC)>4?'Другая температура':'Другие шины или смесь'
+   }else x.reason=calibrating.has(x)?'Калибровка':'Темп за пределами 4%'
+  }
+ }
+ Object.assign(data.usage,{comparable:pool.length,calibrated:train.length,pace:pool.filter(s=>s.t<=pool[0].t*1.04).length})
  if(!train.length)train.push(a)
  const cal=fit(line,train),check=profile(line,a,evaluate(line,a,cal))
  const journal=require('./journal.cjs')
- const history=rest.source==='launcher'?sessions:journal.history(rest.scope,sessions)
- const learning=learn(history.filter(s=>conditions(a,s)).sort((x,y)=>x.t-y.t),a,controls,line,cal)
- learning.corrections=journal.corrections(rest.scope,a,history,controls)
+ const learning=learn(pool,a,controls,line,cal)
+ learning.corrections=journal.corrections(rest.scope,a,sessions,controls)
  const {results,...stats}=require('./search.cjs').search({line,cal,a,pool,controls,learning,...options})
  const variants={}
  for(const [mode,r] of Object.entries(results)){
@@ -81,9 +106,9 @@ function analyze(choice,id,options={}){
  if(parsed.car!==rest.car||parsed.liters!==r.liters||r.z.some((v,i)=>Math.abs(v-parsed.z[i])>.0001))throw Error('Ошибка проверки '+mode)
  const changes=r.changes.map(i=>[controls[i][0],label(i,a.z[i]),label(i,r.z[i])])
  if(a.liters!==r.liters)changes.push(['Топливо',a.liters+' л',r.liters+' л'])
- variants[mode]={liters:r.liters,delta:r.delta,expected:r.expected,exit:r.exit,risk:r.risk,adjust:r.adjust,changes,svm}
+ variants[mode]={impact:r.impact,isolated:r.isolated,liters:r.liters,delta:r.delta,expected:r.expected,exit:r.exit,risk:r.risk,adjust:r.adjust,changes,svm}
  }
- const feedback=require('./journal.cjs').review(rest.scope,a,variants,history)
+ const feedback=require('./journal.cjs').review(rest.scope,a,variants,sessions)
  data.report={manual:!!id,base:a.file,train:train.length,validated:!train.includes(a),cal,...check,...stats,variants,feedback,effects:learning.effects,hit:learning.hit,total:learning.total,...variants.Race}
  data.date=Date.now()
  return data

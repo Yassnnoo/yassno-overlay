@@ -9,7 +9,7 @@ function search({line,cal,a,pool,controls,learning,deep=false,notify=()=>{},budg
  const perLap=median(losses)??0
  const liters=a.liters>=50?a.liters:90,qLiters=Math.max(10,Math.ceil(burn*3+1))
  const span=Math.max(1,Math.min(50,Math.floor((liters-1)/burn)-1))
- const driver=Object.fromEntries(['power','trail','corrections'].map(k=>[k,median(pool.slice(0,8).map(x=>x.driver[k]))]))
+ const driver=Object.fromEntries(['power','trail','corrections'].map(k=>[k,median(pool.map(x=>x.driver[k]))]))
  const start=f=>Math.max(1,f-burn)
  const specs=[{fuel:start(liters),wear:perLap},{fuel:start(qLiters),wear:perLap},
  ...[.5,1].map(f=>({fuel:Math.max(1,start(liters)-(span-1)*burn*f),wear:Math.min(95,perLap*(1+(span-1)*f))})),
@@ -100,12 +100,35 @@ function search({line,cal,a,pool,controls,learning,deep=false,notify=()=>{},budg
  for(let m=0;m<n;m++)move(z,knobs[Math.floor(rand()*knobs.length)],rand()<.5?-1:1)
  evaluate(z);progress()
  }
+ const details=new Map()
+ function compare(z,index){
+  const key=index+':'+z.join()
+  if(!details.has(key))details.set(key,run(z,index,true))
+  return details.get(key)
+ }
+ function difference(before,after){
+  const values={speed:after.max-before.max}
+  for(const key of ['entry','corner','brake','exit']){
+   const a=before.capacity[key],b=after.capacity[key]
+   values[key]=a>0&&Number.isFinite(b)?100*(b/a-1):null
+  }
+  return values
+ }
  const results={}
  for(let mode of modes){
  let r=top.get(mode)[0]
  if(mode==="Experimental")r=top.get(mode).find(x=>x.changes.length&&x.scores.Experimental<0&&!Object.values(results).some(y=>y.z.join()===x.z.join()))||r
  if(!r.changes.length)r=initial
- results[mode]={...r,liters:mode==='Qualifying'?qLiters:liters,expected:mode==='Qualifying'?r.delta[1]:(r.delta[0]+4*r.delta[2]+r.delta[3])/6}
+ const spec=mode==='Qualifying'?1:0
+ const standard=compare(a.z,spec),candidate=compare(r.z,spec)
+ const impact=difference(standard,candidate)
+ const isolated=r.changes.map(i=>{
+  const copy=a.z.slice()
+  copy[i]=r.z[i]
+  const trial=compare(copy,spec)
+  return {index:i,up:r.z[i]>a.z[i],delta:trial.t-standard.t,...difference(standard,trial)}
+ })
+ results[mode]={...r,impact,isolated,liters:mode==='Qualifying'?qLiters:liters,expected:mode==='Qualifying'?r.delta[1]:(r.delta[0]+4*r.delta[2]+r.delta[3])/6}
  }
  return {results,count,runs,driver,span,burn,losses,measured:measured.length,specs,deep}
 }

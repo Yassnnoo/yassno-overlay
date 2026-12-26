@@ -312,6 +312,8 @@ def save_cfg(cfg):
         with open(tmp, "w", encoding="utf-8") as f:
             json.dump(cfg, f, ensure_ascii=False, indent=1)
         os.replace(tmp, CFG_PATH)
+        import yassno_settings
+        yassno_settings.mirror(HERE, CFG_PATH)
     except OSError:
         pass
 

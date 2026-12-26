@@ -32,12 +32,12 @@ function fit(line,train){
  return cal
 }
 function conditions(a,b){
- return Math.abs(a.fuel-b.fuel)<=5&&Math.abs((a.trackC??0)-(b.trackC??0))<=4&&
+ return Math.abs(a.fuel-b.fuel)<=5&&(a.trackC==null||b.trackC==null||Math.abs(a.trackC-b.trackC)<=4)&&
  ['[GENERAL]FrontTireCompoundSetting','[GENERAL]RearTireCompoundSetting','[ENGINE]EngineMixtureSetting'].every(k=>a.settings[k]===b.settings[k])
 }
 // Pairs from different outings only. A single observed difference cannot establish an effect.
 function learn(pool,a,controls,line,cal){
- const clean=pool.filter(x=>x!==a&&x.t<=pool[0].t*1.04).slice(0,24)
+ const clean=pool.filter(x=>x!==a&&x.t<=pool[0].t*1.04)
  const rows=clean.map(s=>({...s,res:s.t-evaluate(line,s,cal).t})).sort((a,b)=>a.stamp-b.stamp)
  const weights=controls.map(()=>[]),used=controls.map(()=>new Set())
  let hit=0,total=0

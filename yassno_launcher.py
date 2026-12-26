@@ -35,6 +35,7 @@ import unicodedata
 import yassno_lmu_schedule as lmu_schedule
 import yassno_ir_schedule as ir_schedule
 import yassno_lts as lts
+import yassno_settings as persistent
 from yassno_readers import read_ir_profile, read_ir_setup_session
 import tkinter as tk
 import tkinter.font as tkfont
@@ -95,7 +96,7 @@ def _preload_pil():
 
 threading.Thread(target=_preload_pil, daemon=True).start()
 
-APP_VERSION = "4.0.17"
+APP_VERSION = "4.0.18"
 HERE = os.path.dirname(os.path.abspath(__file__))
 OVERLAY = os.path.join(HERE, "yassno_overlay.py")
 PROFILES = os.path.join(HERE, "profiles")
@@ -244,7 +245,7 @@ MODES = {"stand_mode": [("table", "Таблица"), ("compact", "Компакт
          "tyres_view": [("table", "Подробная"), ("compact", "Компактная: шины рисунком"),
                        ("wear", "Износ: остаток и за круг"), ("zones", "Три зоны: температура и остаток")]}
 MAP_RADII = [200, 300, 500, 800, 1200]
-UPDATE_FILES = ("yassno-start.cmd", "run-launcher.cmd", "run.cmd", "run-launcher-debug.cmd", "diagnose.cmd",
+UPDATE_FILES = ("yassno_settings.py", "yassno-start.cmd", "run-launcher.cmd", "run.cmd", "run-launcher-debug.cmd", "diagnose.cmd",
                 "run-demo-lmu.cmd", "run-demo-rf2.cmd", "yassno_lts.py", "lts_engine_bundle.txt", "yassno_ir_setups.py", "iracing_setup_catalog.txt", "yassno_setup_sources.py", "yassno_setups.py", "yassno_move.py", "yassno_overlay.py", "yassno_launcher.py", "yassno_svgmap.py", "yassno_readers.py", "yassno_driver_tags.py", "yassno_tyre_panel.py", "yassno_native_map.py", "yassno-map-rust.exe", "yassno_ets2.py", "yassno_ets2_save.py", "yassno_ets2_stats.py", "yassno_route.py", "ets2_roads.txt", "ets2_cities.txt", "README.txt")
 BACKUP_DIR = os.path.join(HERE, "backup")
 UPDATE_INTERVAL_MS = 2 * 60 * 1000
@@ -712,6 +713,7 @@ def write_json(path, data):
     with open(tmp, "w", encoding="utf-8") as f:
         json.dump(data, f, ensure_ascii=False, indent=1)
     os.replace(tmp, path)
+    persistent.mirror(HERE, path)
 
 
 def load_settings(game):
@@ -11324,12 +11326,18 @@ class SettingsPage(ttk.Frame):
                                           ("Открыть папку карт трасс", MAP_DIR), ("Открыть папку лаунчера", HERE))):
             ttk.Button(box, text=name, command=lambda p=path: self.open_dir(p)).grid(row=i // 2, column=i % 2, sticky="w", padx=(0, 8), pady=3)
 
-        box = self.settings_card(P["data"], "Перенос настроек")
+        box = self.settings_card(P["data"], "Сохранение настроек")
         box.pack(fill="x", pady=(0, 10))
-        ttk.Button(box, text="Экспорт настроек…", command=self.export_all).grid(row=0, column=0, sticky="w", padx=(0, 8), pady=3)
-        ttk.Button(box, text="Импорт настроек…", command=self.import_all).grid(row=0, column=1, sticky="w", pady=3)
-        ttk.Label(box, text="Один файл: профили LMU и rFactor 2 (раскладка окон, виды, цвета)\nи ваши программы. Удобно для копии или другого ПК.",
-                  style="Dim.TLabel", justify="left").grid(row=1, column=0, columnspan=2, sticky="w", pady=(2, 0))
+        ttk.Label(box, text="Профили, раскладки и настройки лаунчера сохраняются для твоей учётной записи Windows. "
+                  "После переустановки на этом ПК они восстановятся при первом запуске.",
+                  style="Dim.TLabel", wraplength=825, justify="left").pack(anchor="w")
+        ttk.Label(box, text=str(persistent.settings_dir()), style="Dim.TLabel").pack(anchor="w", pady=(3, 6))
+        actions = ttk.Frame(box); actions.pack(anchor="w")
+        ttk.Button(actions, text="Открыть папку настроек", command=lambda: self.open_dir(str(persistent.settings_dir()))).pack(side="left", padx=(0, 8))
+        ttk.Button(actions, text="Экспорт настроек…", command=self.export_all).pack(side="left", padx=(0, 8))
+        ttk.Button(actions, text="Импорт настроек…", command=self.import_all).pack(side="left")
+        if getattr(self.app, "restored_settings", []):
+            ttk.Label(box, text=f"Восстановлено файлов при запуске: {len(self.app.restored_settings)}", style="Dim.TLabel").pack(anchor="w", pady=(6, 0))
 
         box = self.settings_card(P["data"], "Сброс")
         box.pack(fill="x", pady=(0, 10))
@@ -12024,7 +12032,7 @@ class LTSPage(ScrollPage):
         self.base_btn = ttk.Button(sources, text="Сетап выезда…", command=self.choose_source_setup)
         self.base_btn.pack(side="left", padx=8)
         self.plugin_status()
-        ttk.Label(row, text="Лаунчер пишет круги с оверлеем. Для расчёта выбери исходный SVM выезда A. DAMPlugin сохраняет его автоматически.",
+        ttk.Label(row, text="Выбери трассу и машину. Для каждой рекомендации LTS берёт быстрый круг в похожих условиях. Если нет сетапа, выбери выезд А в истории и нажми «Сетап выезда…».",
                   style="CardDim.TLabel", wraplength=950).pack(anchor="w", pady=(5, 0))
         self.pit_status = ttk.Label(row, text="", wraplength=950, style="CardDim.TLabel")
         self.pit_status.pack(anchor="w")
@@ -12036,13 +12044,13 @@ class LTSPage(ScrollPage):
         self.car_box.current(0)
         self.car_box.bind("<<ComboboxSelected>>", self.change_car)
         self.car_box.pack(side="left", padx=(0, 8))
-        self.source_box = ttk.Combobox(path_row, state="readonly", width=17, values=["Авто · источник", "Лаунчер", "DAMPlugin"])
+        self.source_box = ttk.Combobox(path_row, state="readonly", width=17, values=["Все источники", "Лаунчер", "DAMPlugin"])
         self.source_box.current(("auto", "local", "dam").index(self.source))
         self.source_box.bind("<<ComboboxSelected>>", self.change_source)
         self.source_box.pack(side="left", padx=(0, 8))
         self.path_label = ttk.Label(path_row, text=str(self.client.path), style="CardDim.TLabel", width=28)
         self.path_label.pack(side="left", fill="x", expand=True)
-        metrics = launcher_card_section(body, "Профили сетапов")
+        metrics = launcher_card_section(body, "Рекомендации по сетапу")
         metrics.pack(fill="x", pady=(0, 12))
         choice = ttk.Frame(metrics, style="Card.TFrame")
         choice.pack(fill="x")
@@ -12051,14 +12059,30 @@ class LTSPage(ScrollPage):
             button = ttk.Button(choice, text=name, command=lambda m=mode: self.pick_mode(m))
             button.pack(side="left", padx=(0, 6))
             self.mode_buttons[mode] = button
+        strip = ttk.Frame(metrics, style="Card.TFrame")
+        strip.pack(fill="x", pady=(14, 6))
+        self.numbers = []
+        for i, caption in enumerate(("Базовый круг", "Прогноз темпа", "Изменение за круг", "Лучший в истории")):
+            strip.columnconfigure(i, weight=1, uniform="stat")
+            tile = ttk.Frame(strip, style="Card.TFrame")
+            tile.grid(row=0, column=i, sticky="ew")
+            ttk.Label(tile, text=caption, style="CardDim.TLabel").pack(anchor="w")
+            number = ttk.Label(tile, text="—", style="Card.TLabel", font=("Segoe UI Semibold", 18))
+            number.pack(anchor="w")
+            self.numbers.append(number)
         self.title = ttk.Label(metrics, text="Ожидаю данные", font=("Segoe UI Semibold", 17), style="Card.TLabel")
-        self.title.pack(anchor="w", pady=(12, 2))
-        self.info = ttk.Label(metrics, text="", wraplength=1000, style="CardDim.TLabel")
+        self.title.pack(anchor="w", pady=(4, 2))
+        self.info = ttk.Label(metrics, text="", justify="left", wraplength=960, style="CardDim.TLabel")
         self.info.pack(anchor="w", pady=(0, 8))
-        self.changes = ttk.Treeview(metrics, columns=("name", "base", "new"), show="headings", height=7)
-        for col, label, width in (("name", "Настройка", 270), ("base", "База", 160), ("new", "Предложение", 180)):
+        self.changes = ttk.Treeview(metrics, style="Card.Treeview", columns=("name", "base", "new", "why"), show="headings", height=1)
+        for col, label, width in (("name", "Настройка", 160), ("base", "Было", 95), ("new", "Стало", 95), ("why", "Что изменится по модели", 510)):
             self.changes.heading(col, text=label); self.changes.column(col, width=width, anchor="w")
         self.changes.pack(fill="x")
+        self.changes.bind("<<TreeviewSelect>>", self.explain_change)
+        self.tip = ttk.Label(metrics, style="Card.TLabel", wraplength=950, justify="left")
+        self.tip.pack(anchor="w", pady=(8, 0))
+        self.notes = ttk.Label(metrics, style="CardDim.TLabel", wraplength=950, justify="left")
+        self.notes.pack(anchor="w", pady=(6, 0))
         install_row = ttk.Frame(metrics, style="Card.TFrame"); install_row.pack(fill="x", pady=(8, 3))
         self.install_btn = ttk.Button(install_row, text="Сохранить сетап в rFactor 2", style="Accent.TButton", command=self.install)
         self.install_btn.pack(side="left", padx=(0, 8))
@@ -12066,12 +12090,29 @@ class LTSPage(ScrollPage):
         self.export_btn.pack(side="left")
         self.install_note = ttk.Label(metrics, text="", style="CardDim.TLabel", wraplength=950)
         self.install_note.pack(anchor="w")
-        compare = launcher_card_section(body, "Сравнение выездов")
+        compare = launcher_card_section(body, "Все выезды и сравнение")
         compare.pack(fill="x", pady=(0, 12))
+        self.coverage = ttk.Label(compare, style="Card.TLabel", wraplength=980)
+        self.coverage.pack(anchor="w", pady=(0, 6))
+        grid = ttk.Frame(compare, style="Card.TFrame")
+        grid.pack(fill="x")
+        self.outings = ttk.Treeview(grid, style="Card.Treeview", columns=("date","source","lap","time","fuel","setup","usage"), show="headings", height=6, selectmode="browse")
+        for key, name, size in (("date","Выезд",124), ("source","Запись",92), ("lap","Круг",48), ("time","Время",88),
+                                ("fuel","Бензин",67), ("setup","Сетап",145), ("usage","Участие в расчёте",190)):
+            self.outings.column(key, width=size, anchor="w")
+            self.outings.heading(key, text=name)
+        scroller = ttk.Scrollbar(grid, command=self.outings.yview)
+        scroller.pack(side="right", fill="y")
+        self.outings.configure(yscrollcommand=scroller.set)
+        self.outings.pack(side="left", fill="x", expand=True)
+        self.outings.bind("<<TreeviewSelect>>", self.select_outing)
+        self.skipped = ttk.Label(compare, style="CardDim.TLabel", wraplength=950)
+        self.skipped.pack(anchor="w", pady=6)
+        ttk.Label(compare, text="Выбери строку для А и сравни с Б по графику скорости. Чтобы сменить базу, нажми «Рассчитать от А». «Обновить» вернёт автоподбор.", style="CardDim.TLabel", wraplength=960).pack(anchor="w", pady=(0, 6))
         bar = ttk.Frame(compare, style="Card.TFrame"); bar.pack(fill="x")
         self.a_box = ttk.Combobox(bar, state="readonly", width=36); self.a_box.pack(side="left", padx=(0, 8))
         self.b_box = ttk.Combobox(bar, state="readonly", width=36); self.b_box.pack(side="left", padx=(0, 8))
-        self.choose_btn = ttk.Button(bar, text="Рассчитать от выезда", command=lambda: self.scan(True, self.session_id()))
+        self.choose_btn = ttk.Button(bar, text="Рассчитать от А", command=lambda: self.scan(True, self.session_id()))
         self.choose_btn.pack(side="left")
         for box in (self.a_box, self.b_box): box.bind("<<ComboboxSelected>>", lambda e: self.draw_comparison())
         self.comparison = ttk.Label(compare, text="", style="CardDim.TLabel"); self.comparison.pack(anchor="w", pady=5)
@@ -12285,15 +12326,20 @@ class LTSPage(ScrollPage):
         available = bool(((self.data or {}).get("report") or {}).get("variants"))
         if not hasattr(self, "refresh_btn"): return
         for b in (self.refresh_btn, self.night_btn, self.saved_btn, self.choose_btn):
-            b.configure(state="disabled" if self.busy or self.pending or (b in (self.night_btn, self.choose_btn) and not available) else "normal")
+            blocked = self.busy or self.pending
+            if b == self.night_btn:
+                blocked = blocked or not available
+            if b == self.choose_btn:
+                blocked = blocked or not self.selected_outing().get("z")
+            b.configure(state="disabled" if blocked else "normal")
         self.track_box.configure(state="disabled" if self.busy or self.pending else "readonly")
         self.car_box.configure(state="disabled" if self.busy or self.pending else "readonly")
         self.source_box.configure(state="disabled" if self.busy or self.pending else "readonly")
         self.dam_btn.configure(state="disabled" if self.busy or self.pending else "normal")
-        self.base_btn.configure(state="normal" if not self.busy and not self.pending and (self.data or {}).get("source") == "launcher" else "disabled")
+        self.base_btn.configure(state="normal" if not self.busy and not self.pending and self.selected_outing().get("source") == "launcher" else "disabled")
         self.stop_btn.configure(state="normal" if self.pending and not self.busy else "disabled")
-        self.install_btn.configure(state="normal" if available else "disabled")
-        self.export_btn.configure(state="normal" if available else "disabled")
+        self.install_btn.configure(state="normal" if available and not self.pending else "disabled")
+        self.export_btn.configure(state="normal" if available and not self.pending else "disabled")
 
     def render_choices(self, d):
         if "cars" in d:
@@ -12305,19 +12351,61 @@ class LTSPage(ScrollPage):
             self.car_box.current(self.car_ids.index(self.car) if self.car in self.car_ids else 0)
         options = d.get("options") or []
         if options: self.track_ids = ["auto"] + [item[0] for item in options]
-        names = ["Авто · последний выезд"] + [item[1] for item in options]
+        names = ["Авто · трасса по записи"] + [item[1] for item in options]
         if options or not self.track_box.cget("values"):
             self.track_box.configure(values=names)
             self.track_box.current(self.track_ids.index(self.track) if self.track in self.track_ids and options else 0)
+
+    def selected_outing(self):
+        rows = (self.data or {}).get("sessions") or []
+        i = self.a_box.current()
+        return rows[i] if 0 <= i < len(rows) else {}
+
+    def select_outing(self, event=None):
+        selected = self.outings.selection()
+        if selected:
+            self.a_box.current(int(selected[0]))
+            self.draw_comparison()
 
     def render_data(self):
         d = self.data or {}
         self.render_choices(d)
         sessions = d.get("sessions") or []
-        labels = [f"{v.get('name', 'LOG')} · {v.get('t', 0):.3f} с · {v.get('fuel', 0):.1f} л" for v in sessions]
-        base = (d.get("report") or {}).get("base")
-        base_index = next((i for i, v in enumerate(sessions) if v.get("file") == base), 0)
-        for box, idx in ((self.a_box, 0), (self.b_box, base_index)):
+        usage = d.get("usage") or {}
+        inv = d.get("inventory") or {}
+        stamp = (d.get("date"), d.get("scope"), bool(d.get("report")), (d.get("report") or {}).get("base"), len(sessions))
+        if stamp == getattr(self.outings, "rendered", None) and d.get("date"):
+            return
+        self.outings.rendered = stamp
+        self.outings.delete(*self.outings.get_children())
+        self.outings.configure(height=max(1, min(7, len(sessions))))
+        calibration = usage.get("calibrated") or "только база"
+        if not usage.get("baseId"):
+            calibration = "—"
+        self.coverage.configure(text=f"Выездов: {len(sessions)}   ·   С сетапом: {usage.get('withSetup', 0)}   ·   "
+                                     f"Схожие условия: {usage.get('comparable', 0)}   ·   Калибровка: {calibration}   ·   "
+                                     f"Совпадений двух источников: {inv.get('paired', 0)}")
+        skipped = d.get("errors") or []
+        missed = max(0, inv.get("dam", 0) + inv.get("launcher", 0) - inv.get("paired", 0) - len(sessions))
+        explanation = "От каждого выезда берём лучший полный круг. В калибровку попадают круги в пределах 4% от лучшего при схожих условиях."
+        if missed and skipped:
+            explanation += f"\nПропущено записей: {missed}. Пример: {skipped[-1]}"
+        self.skipped.configure(text=explanation)
+        labels = []
+        for i, v in enumerate(sessions):
+            date = time.strftime("%d.%m.%y %H:%M", time.localtime(v["stamp"]/1000)) if v.get("stamp") else "—"
+            origin = "Лаунчер" if v.get("source") == "launcher" else "Обе записи" if v.get("paired") else "DAM"
+            labels.append(f"{date} · {fmt_time(v['t'])} · {origin}")
+            self.outings.insert("", "end", iid=str(i), values=(date, origin, v.get("lap", "—"), fmt_time(v["t"]),
+                                f"{v['fuel']:.1f} л", v.get("name") if v.get("z") else "—", v.get("reason", "Сравнение")))
+        base_index = next((i for i, v in enumerate(sessions) if v.get("id") == usage.get("baseId")), 0)
+        if sessions:
+            self.outings.see(str(base_index))
+            self.outings.tag_configure("base", foreground=UI_ACCENT)
+            if usage.get("baseId"):
+                self.outings.item(str(base_index), tags=("base",))
+        other = min((i for i in range(len(sessions)) if i != base_index), key=lambda i: sessions[i]["t"], default=base_index)
+        for box, idx in ((self.a_box, base_index), (self.b_box, other)):
             box.configure(values=labels)
             if labels: box.current(idx)
             else: box.set("")
@@ -12325,28 +12413,99 @@ class LTSPage(ScrollPage):
         self.draw_map(); self.draw_comparison()
         self.update_buttons()
 
+    @staticmethod
+    def impact_text(effect, limit=3):
+        values = []
+        for key, name, unit in (("entry", "сцепление на входе", "%"), ("corner", "в повороте", "%"),
+                                ("brake", "торможение", "%"), ("exit", "тяга на выходе", "%"), ("speed", "макс. скорость", " км/ч")):
+            x = effect.get(key)
+            if isinstance(x, (int, float)) and abs(x) >= .05:
+                values.append((abs(x), f"{name} {x:+.1f}{unit}"))
+        values.sort(reverse=True)
+        return "  ·  ".join(label for _, label in values[:limit])
+
+    def explain_change(self, event=None):
+        rows = self.changes.selection()
+        if not rows: return
+        i = self.changes.index(rows[0])
+        settings = ((self.data or {}).get("report") or {}).get("variants") or {}
+        trials = (settings.get(self.mode) or {}).get("isolated") or []
+        if i >= len(trials):
+            self.tip.configure(text="Сравни темп при одинаковом количестве топлива на быстром круге.")
+            return
+        trial = trials[i]
+        cues = {"entry": "На входе проверь, держит ли машина траекторию, когда отпускаешь тормоз.",
+                "brake": "Тормози с той же отметки. Сравни скорость перед поворотом и проверь блокировки.",
+                "exit": "На выходе проверь, когда можешь полностью открыть газ без пробуксовки.",
+                "corner": "Сравни минимальную скорость на апексе при той же траектории.",
+                "speed": "Сравни скорость в конце прямой без слипстрима и проверь, упираешься ли в отсечку."}
+        key = max(cues, key=lambda k: abs(trial.get(k) or 0))
+        prompt = cues[key] if abs(trial.get(key) or 0) >= .05 else "Проверь, повторяется ли разница на нескольких чистых кругах."
+        name = self.changes.item(rows[0], "values")[0]
+        self.tip.configure(text=f"{name} · {prompt}")
+
     def pick_mode(self, mode):
         self.mode = mode
         for key, btn in self.mode_buttons.items(): btn.configure(style="Accent.TButton" if key == mode else "TButton")
-        d = self.data or {}; report = d.get("report") or {}; v = (report.get("variants") or {}).get(mode)
+        d = self.data or {}
+        report, usage = d.get("report") or {}, d.get("usage") or {}
+        v = (report.get("variants") or {}).get(mode)
         self.changes.delete(*self.changes.get_children())
         self.feedback.delete(*self.feedback.get_children())
+        self.changes.configure(height=1)
+        self.changes.heading("why", text="Что даёт настройка при равном топливе")
+        self.notes.configure(text="")
+        self.tip.configure(text="")
+        self.install_note.configure(text="")
+        for box in self.numbers: box.configure(text="—")
+        self.numbers[3].configure(text=fmt_time(usage.get("best")))
+        self.title.configure(text=" · ".join(filter(None, (d.get("track"), d.get("carName")))) or "Жду первый полный круг")
         if not v:
-            self.title.configure(text=" · ".join(filter(None, (d.get("track", "Ожидаю данные"), d.get("carName")))))
-            if d.get("summary"):
+            if d.get("summary") and d.get("source") == "launcher":
                 summary = d["summary"]
                 fuel = summary.get("burn")
-                self.info.configure(text=f"Запись лаунчера · {summary['laps']} кр. · лучший {summary['best']:.3f} с · максимум {summary['speed']:.1f} км/ч")
+                self.info.configure(text=f"Кругов лаунчера: {summary['laps']} · максимум {summary['speed']:.1f} км/ч")
                 self.detail.configure(text=f"Расход {fuel:.2f} л/круг" if fuel else "Нет расхода топлива")
-                self.engineering.configure(text="\n".join(d.get("errors", [])[:2]))
-                return
-            self.info.configure(text="Нет рассчитанного профиля")
-            self.engineering.configure(text="\n".join(d.get("errors", [])[:3]))
-            self.detail.configure(text="")
+            else:
+                self.info.configure(text="Выбери выезд с полным кругом и исходным сетапом." if d.get("sessions") else "Запусти оверлей и проедь полный круг. После выхода из игры нажми «Обновить».")
+                self.detail.configure(text="")
+            errors = d.get("errors") or []
+            self.notes.configure(text=errors[0] if errors else "")
+            self.engineering.configure(text="\n".join(errors[:3]))
             return
-        self.title.configure(text=f"{d.get('track')} · {d.get('carName', 'AOS RP 94')} · {self.MODES[mode]} · {v['liters']} л · Δ {v['expected']:+.3f} с")
-        self.info.configure(text=("Лаунчер · ручной SVM · " if d.get("source")=="launcher" else "DAMPlugin · ") + f"{report.get('count', 0):,} вариантов · {report.get('runs', 0):,} прогонов · калибровка {report.get('train', 0)} выездов · ошибка {report.get('err', 0):+.3f} с. Результат требует проверки на трассе.")
-        for change in v.get("changes", []) or [("Оставить базу", "—", "—")]: self.changes.insert("", "end", values=change)
+        base = next((x for x in d["sessions"] if x.get("file") == report.get("base")), {})
+        t, delta = base.get("t"), v["expected"]
+        self.numbers[0].configure(text=fmt_time(t))
+        self.numbers[1].configure(text=fmt_time(t + delta) if t else "—")
+        self.numbers[2].configure(text=f"{delta:+.3f} с", foreground=UI_ACCENT if delta < -.0005 else UI_FG)
+        stamp = time.strftime("%d.%m.%Y %H:%M", time.localtime(base["stamp"]/1000)) if base.get("stamp") else ""
+        lap = f"круг {base['lap']}" if base.get("lap") is not None else "быстрый круг"
+        self.title.configure(text=f"{d.get('track')} · {d.get('carName', 'AOS RP 94')} · {v['liters']} л")
+        source = "Лаунчер" if base.get("source") == "launcher" else "DAMPlugin"
+        self.info.configure(text=f"База · {stamp} · {source} · {lap} · {base.get('fuel', 0):.1f} л · {base.get('name', 'SVM')}\n"
+                                 + ("База выбрана вручную." if report.get("manual") else "Самый быстрый круг в условиях последнего пригодного выезда.")
+                                 + f"  Отклонение модели на базе {report['err']:+.3f} с.")
+        isolated = v.get("isolated") or []
+        changes = v.get("changes") or [("Оставить базу", "—", "—")]
+        self.changes.configure(height=len(changes))
+        for i, change in enumerate(changes):
+            if i < len(isolated):
+                one = isolated[i]
+                why = self.impact_text(one, 2) or "Малое влияние на баланс"
+                why += f"  ·  {one['delta']:+.3f} с"
+            elif change[0] == "Топливо":
+                why = f"Запас примерно на {max(0, int((v['liters']-1)/report['burn']))} кр. с резервом 1 л" if report.get("burn") else "Запас на выезд"
+            else:
+                why = "Модель рекомендует сохранить настройки"
+            self.changes.insert("", "end", values=(*change, why))
+        if isolated:
+            self.tip.configure(text="Выбери настройку в таблице, чтобы увидеть, как проверить её на трассе.")
+        impact = self.impact_text(v.get("impact") or {}, 5) or "Без заметных изменений по модели"
+        phases = "квалификационный круг" if mode == "Qualifying" else "средний темп на отрезке"
+        note = "Для проверки проедь ещё один выезд в тех же условиях." if not usage.get("calibrated") else ""
+        if delta < 0 and abs(delta) < abs(report["err"]):
+            note = "Расчётный выигрыш меньше отклонения модели на базе."
+        self.notes.configure(text=f"Сетап целиком · {impact}\nПрогноз = базовый круг + изменение ({phases}). Проценты отражают запас сцепления или тяги. Эффекты отдельных настроек не суммируются. {note}")
         fuel = report.get("burn") or 0
         self.detail.configure(text=f"Расход {fuel:.2f} л/круг · {report.get('measured', 0)} кругов · {len(d.get('sessions', []))} выездов" + (" · глубокий поиск" if report.get("deep") else ""))
         losses = " / ".join(f"{x:.2f}" if isinstance(x, (int, float)) else "—" for x in report.get("losses", []))
@@ -12356,8 +12515,14 @@ class LTSPage(ScrollPage):
         def pct(k):
             v = driver.get(k)
             return f"{v*100:.0f}%" if isinstance(v, (int, float)) else "—"
-        self.engineering.configure(text=f"Калибровка {verified} · износ FL / FR / RL / RR: {losses} п.п./круг\nГаз в поворотах: {pct('power')} · торможение с поворотом: {pct('trail')} · проверено прогнозов: {len(checks)}\nРасход и темп являются экспериментальными оценками.")
-        for entry in report.get("effects", []):
+        if usage.get("temperatureMissing"):
+            verified += " · у части выездов нет температуры трассы"
+        self.engineering.configure(text=f"Сравнение модели с телеметрией {verified} · износ FL / FR / RL / RR: {losses} п.п./круг\nГаз в поворотах: {pct('power')} · торможение с поворотом: {pct('trail')} · проверено прогнозов: {len(checks)}\nРасход и темп являются экспериментальными оценками.")
+        effects = report.get("effects") or []
+        self.feedback.configure(height=max(1, min(len(effects), 10)))
+        if not effects:
+            self.feedback.insert("", "end", values=("Жду выезды с одной правкой", "—", "Сравниваем похожие условия"))
+        for entry in effects:
             value = entry.get("value")
             self.feedback.insert("", "end", values=(entry.get("name"), entry.get("pairs"), f"{value:+.3f} с" if isinstance(value, (int, float)) and entry.get("pairs", 0)>=2 else "Мало данных"))
 
@@ -12390,9 +12555,11 @@ class LTSPage(ScrollPage):
 
     def draw_comparison(self):
         if not hasattr(self, "graph"): return
+        self.update_buttons()
+        self.comparison.configure(text="")
         c=self.graph; c.delete("all"); sessions=(self.data or {}).get("sessions") or []; a,b=self.a_box.current(),self.b_box.current()
         if not (0<=a<len(sessions) and 0<=b<len(sessions)):return
-        sa,sb=sessions[a],sessions[b]; self.comparison.configure(text=f"{sa['t']:.3f} с / {sb['t']:.3f} с · Δ {sa['t']-sb['t']:+.3f} с · скорость {sa['max']:.0f} / {sb['max']:.0f} км/ч")
+        sa,sb=sessions[a],sessions[b]; self.comparison.configure(text=f"А  {fmt_time(sa['t'])}   /   Б  {fmt_time(sb['t'])} · Δ {sa['t']-sb['t']:+.3f} с · скорость {sa['max']:.0f} / {sb['max']:.0f} км/ч")
         width,height=max(50,c.winfo_width()),max(30,c.winfo_height())
         for speed in (0,100,200,300):
             y=height-20-speed*(height-32)/350;c.create_line(40,y,width-8,y,fill=UI_BORDER);c.create_text(4,y,text=str(speed),anchor="w",fill=UI_DIM)
@@ -15357,6 +15524,7 @@ class App:
         self.root.geometry(f"{ww}x{wh}+{max(0, (sw - ww) // 2)}+{max(0, (sh - wh - 40) // 2)}")
         self.root.minsize(1240, 640)
         self.win_h = wh
+        self.restored_settings = persistent.restore(HERE, GAMES)
         self.cfg = load_launcher()
         self._want_intro = bool(self.cfg.get("intro_anim", True) and "--minimized" not in sys.argv and not self.cfg.get("start_min_now"))
         if self._want_intro:                                # пока собирается интерфейс, окно прозрачное: заставка уже готова поверх, пустого лаунчера не видно

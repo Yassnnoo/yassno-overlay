@@ -26,7 +26,7 @@ DEPLOY = "/mnt/user-data/outputs/deploy"           # то, что кладётс
 OUT = "/mnt/user-data/outputs"
 START_SCRIPTS = ["yassno-start.cmd", "run-launcher.cmd", "run.cmd", "run-launcher-debug.cmd",
                  "diagnose.cmd", "run-demo-lmu.cmd", "run-demo-rf2.cmd"]
-CODE = START_SCRIPTS + ["yassno_lts.py", "lts_engine_bundle.txt", "yassno_ir_setups.py", "iracing_setup_catalog.txt", "yassno_setup_sources.py", "yassno_move.py", "yassno_overlay.py", "yassno_launcher.py", "yassno_svgmap.py", "yassno_readers.py", "yassno_driver_tags.py", "yassno_native_map.py", "yassno-map-rust.exe", "yassno_tyre_panel.py", "yassno_wheels.py", "yassno_setups.py", "yassno_ets2.py", "yassno_ets2_save.py", "yassno_ets2_stats.py", "yassno_rf2_cars.py", "yassno_vcr.py", "yassno_route.py", "yassno_lmu_schedule.py", "yassno_ir_schedule.py", "ets2_roads.txt", "ets2_cities.txt", "README.txt", "version.json"]
+CODE = START_SCRIPTS + ["yassno_settings.py", "yassno_lts.py", "lts_engine_bundle.txt", "yassno_ir_setups.py", "iracing_setup_catalog.txt", "yassno_setup_sources.py", "yassno_move.py", "yassno_overlay.py", "yassno_launcher.py", "yassno_svgmap.py", "yassno_readers.py", "yassno_driver_tags.py", "yassno_native_map.py", "yassno-map-rust.exe", "yassno_tyre_panel.py", "yassno_wheels.py", "yassno_setups.py", "yassno_ets2.py", "yassno_ets2_save.py", "yassno_ets2_stats.py", "yassno_rf2_cars.py", "yassno_vcr.py", "yassno_route.py", "yassno_lmu_schedule.py", "yassno_ir_schedule.py", "ets2_roads.txt", "ets2_cities.txt", "README.txt", "version.json"]
 
 
 def build_lts_bundle():
@@ -96,7 +96,7 @@ def main():
     for need in ("yassno_lts.py", "lts_engine_bundle.txt", "yassno_ir_setups.py", "iracing_setup_catalog.txt", "yassno_setup_sources.py", "yassno_move.py", "yassno_readers.py", "yassno_wheels.py", "yassno_setups.py", "yassno_svgmap.py", "yassno_ets2.py", "yassno_ets2_save.py", "yassno_ets2_stats.py", "yassno_rf2_cars.py", "yassno_vcr.py", "yassno_route.py", "ets2_roads.txt", "ets2_cities.txt", "logos/tile_ets2_on.png", "logos/tile_ets2_off.png", "logos/tile_ac_on.png", "logos/tile_ac_off.png", "logos/peugeot.png", "logos/genesis.png", "logos/ginetta.png", "logos/ligier.png") + tuple("logos/c/%s.png" % n for n in ("ferrari","porsche","bmw","mclaren","astonmartin","chevrolet","lamborghini","ford","lexus","mercedes","toyota","peugeot","cadillac","alpine","genesis","ginetta","ligier","oreca","isottafraschini")):
         if need not in v["files"]:
             v["files"].append(need)
-    v["files"] = sorted(set(v["files"]) | set(START_SCRIPTS))
+    v["files"] = sorted(set(v["files"]) | set(START_SCRIPTS) | {"yassno_settings.py"})
     rp = os.path.join(SRC, "README.txt")
     r = open(rp, encoding="utf-8").read()
     marker = f"=== {old} ==="

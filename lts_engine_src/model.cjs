@@ -99,7 +99,16 @@ if(p.ay>1){minR=Math.min(minR,l.R);minF=Math.min(minF,l.F)}
 if(p.ax<-.15&&p.ay>.7)ex+=(ac-1)*s.ref.dt[i]
 return {lat:l.lat/b.lat,br:(l.br+500)/(b.br+500),ac}})
 let r=run(s.line,s.L,base[0]*s.k,base[1]*s.k,s.drag+a.dd,.318),max=Math.max(...r.V)*3.6
-return {dt:r.t-s.ref.t,t:r.t,max,ex,minF,minR,...(detail?{v:r.V.map(x=>x*3.6)}:{})}}
+// Compare capacities on the same reference points, weighted by time in each phase.
+function meanRatio(key,inside){
+ let sum=0,seconds=0
+ for(let i=0;i<adjust.length;i++){
+  const p=s.pts[i],w=s.ref.dt[i],r=adjust[i][key]
+  if(inside(p)&&Number.isFinite(r)&&w>0){seconds+=w;sum+=r*w}
+ }
+ return seconds>0?sum/seconds:null
+}
+return {dt:r.t-s.ref.t,t:r.t,max,ex,minF,minR,...(detail?{capacity:{entry:meanRatio('lat',p=>p.ax>.15&&p.ay>.7),corner:meanRatio('lat',p=>p.ay>1),brake:meanRatio('br',p=>p.ax>.35),exit:meanRatio('ac',p=>p.ax<-.15&&p.ay>.7)},v:r.V.map(x=>x*3.6)}:{})}}
 
 module.exports={setReference}
 

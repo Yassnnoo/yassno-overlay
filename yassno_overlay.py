@@ -38,7 +38,7 @@ Standings Overlay (v5) — таблица результатов поверх Le
     Ctrl+Shift+Y  — вид шин (подробная / компактная / износ)
 Нужен режим игры «Окно без рамки» (Borderless) или «В окне».
 """
-APP_VERSION = "4.0.17"
+APP_VERSION = "4.0.18"
 import argparse
 import bisect
 import collections
@@ -8469,6 +8469,8 @@ class Overlay:
             with open(tmp, "w", encoding="utf-8") as f:
                 json.dump(self.cfg, f)
             os.replace(tmp, CFG_PATH)
+            import yassno_settings
+            yassno_settings.mirror(HERE, CFG_PATH)
             self.prof_mark()
         except OSError:
             pass

@@ -20,14 +20,14 @@ function request(k,manual=false,id,mode='normal',limit=0){
  const dest=file('night-'+nightKey)
  if(fs.existsSync(dest)){
   const data=JSON.parse(fs.readFileSync(dest,'utf8'))
-  if(data.id===cache.get(k).id&&(data.car||'FERRARI_RP94_27')===cache.get(k).car)
+  if(data.usage&&data.id===cache.get(k).id&&(data.car||'FERRARI_RP94_27')===cache.get(k).car)
    return {data:{...cache.get(k),...data},status:'Сохранённый ночной расчёт',pending:false}
  }
  return {status:'Нет сохранённого ночного расчёта',pending:false}
  }
 
  if(!cache.has(k)){
- try{const d=JSON.parse(fs.readFileSync(file(k),'utf8'));cache.set(k,d.car&&(d.report?.variants||d.summary)?d:null)}catch{cache.set(k,null)}
+ try{const d=JSON.parse(fs.readFileSync(file(k),'utf8'));cache.set(k,d.usage&&d.car&&(d.report?.variants||d.summary)?d:null)}catch{cache.set(k,null)}
  }
  if(!active&&mode!=="stop"&&(manual||dirty||!cache.get(k)?.report&&!cache.get(k)?.summary)&&(manual||Date.now()-lastBlocked>30000))start(k,id,mode==="night",limit)
  return {status,preview:preview?.key===k?preview.data:undefined,pending:!!active||!!preview?.reading,deep:active?.deep,progress:active?.progress,data:cache.get(k)}
@@ -36,7 +36,7 @@ function start(k,id,deep,limit){
  dirty=false;preview=null;status='Проверяю игру и оверлей…'
  const guard=cp.spawn(path.join(__dirname,'guard.exe'),[String(process.pid),String(limit)],opts)
  const job=active={guard,k,deep,stop:()=>end("Расчёт остановлен")}
- const timer=setTimeout(()=>end('Расчёт остановлен по таймеру',true),deep?7200000:120000)
+ const timer=setTimeout(()=>end('Расчёт остановлен по таймеру',true),deep?7200000:300000)
  function end(message,retry=false){
  if(active!==job)return
  clearTimeout(timer);active=null;status=message
@@ -84,7 +84,7 @@ function start(k,id,deep,limit){
   cache.set((k.match(/^(?:TEL|DAM)_/)?.[0]||'')+result.id+'~'+result.car,result)
   if(k==='auto')cache.set(result.id,result)
  }
- if(result.summary)return end(result.report?'Телеметрия лаунчера · расчёт от выбранного SVM':'Телеметрия лаунчера · '+result.errors[0])
+ if(result.summary&&!result.report)return end(result.errors[0])
  const latestError=result.errors?.[0]
  if(!result.sessions?.length)return end(latestError||'Нет полных кругов')
  const skipped=latestError&&latestError.split(' — ')[0]>result.sessions[0].file

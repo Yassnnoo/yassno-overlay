@@ -164,7 +164,7 @@ function scan(choice='auto'){
   const map=recorded.get(entry.id)
   if(!map.has(entry.car))map.set(entry.car,[])
   const list=map.get(entry.car)
-  if(list.length<12)list.push(entry)
+  list.push(entry)
  }
  let newest=0
  for(const row of logs){
@@ -182,7 +182,7 @@ function scan(choice='auto'){
   newest ||= row.mtime
   if(!byCar.has(car))byCar.set(car,[])
   const group=byCar.get(car)
-  if(group.length<32)group.push(row)
+  group.push(row)
  }
  const lastLocal=records.find(r=>!wanted||wanted===r.car)
  if(lastLocal&&trackChoice==='auto'&&lastLocal.stamp>newest){
@@ -204,7 +204,7 @@ function scan(choice='auto'){
  const line=require('./track.cjs')(aiw)
  const length=Math.round(line.at(-1).d+line.at(-1).ds)
  let setups=[],sessions=[],errors=[]
- if(!byCar.size)errors.push(issues[0]||recordingIssue(files))
+ if(!byCar.size&&!ownCars.size)errors.push(issues[0]||recordingIssue(files))
  for(let garage of garages)if(fs.existsSync(garage))for(let n of fs.readdirSync(garage).filter(n=>/\.svm$/i.test(n))){
  try{let {signature,z,liters,car:owner}=setup(path.join(garage,n));if(owner!==car)continue;setups.push({name:n.slice(0,-4),signature,z,liters})}catch{}
  }
@@ -226,25 +226,26 @@ function scan(choice='auto'){
  }
  if(!a||a.car!==car||!a.z.every(Number.isFinite)){errors.push(file+' — неполные настройки в SVM');continue}
  let {signature,...rest}=a
- sessions.push({...rest,stamp:st.mtimeMs,id:require('crypto').createHash('sha256').update(file+signature).digest('hex').slice(0,16),file,name:setups.find(s=>s.signature===signature)?.name||'SVM из LOG'})
+ sessions.push({...rest,source:'dam',stamp:st.mtimeMs,id:require('crypto').createHash('sha256').update(file+signature).digest('hex').slice(0,16),file,name:setups.find(s=>s.signature===signature)?.name||'SVM из LOG'})
  }catch(e){errors.push(file+' — '+(e.code||e.message))}
  }
- // Prefer paired DAM logs when the overlay also recorded the same outing.
- let source='dam'
+ const complete=sessions.length
  const local=ownCars.get(car)||[]
- if(local.length&&(!sessions.length||local[0].stamp>sessions[0].stamp+180000)){
-  const ownSessions=[]
-  for(const entry of local){
-   try{ownSessions.push(own.outing(entry,length,parse))}catch(e){if(!sessions.length)errors.push(e.message)}
-  }
-  if(ownSessions.length&&(!sessions.length||ownSessions[0].stamp>sessions[0].stamp+180000)){
-   sessions=ownSessions
-   source='launcher'
-   scope+='_launcher'
-   errors=[]
-  }
+ const duplicates=new Set()
+ for(const entry of local){
+  try{
+   const lap=own.outing(entry,length,parse)
+   const pair=sessions.find(x=>x.source!=='launcher'&&!duplicates.has(x.id)&&Math.abs(x.stamp-lap.stamp)<=180000&&
+    (Math.abs(x.t-lap.t)<.025||lap.laps.some(r=>Math.abs(r.time-x.t)<.025)))
+   if(pair){duplicates.add(pair.id);pair.paired=true;continue}
+   sessions.push(lap)
+  }catch(e){errors.push(entry.stem+' — '+e.message)}
  }
+ sessions.sort((x,y)=>y.stamp-x.stamp||x.file.localeCompare(y.file))
+ const source=!complete&&local.length?'launcher':sessions.length===complete?'dam':'mixed'
+ const inventory={dam:byCar.get(car)?.length||0,launcher:local.length,paired:duplicates.size}
+ if(source==='launcher'&&sessions.length)scope+='_launcher'
  if(!sessions.length&&!errors.length)errors.push('Нет подходящих полных кругов '+(carName||'AOS RP 94')+' на этой трассе')
- return {source,track,id,options,car,carName,cars,scope,line,length,sessions,errors,setups:setups.map(({signature,...s})=>s)}
+ return {source,inventory,track,id,options,car,carName,cars,scope,line,length,sessions,errors,setups:setups.map(({signature,...s})=>s)}
 }
 module.exports={parse,catalog,setup,scan,session,log,game,logFiles,metadata,recordingIssue}

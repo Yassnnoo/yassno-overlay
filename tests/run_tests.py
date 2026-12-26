@@ -197,6 +197,37 @@ class Radar(unittest.TestCase):
         self.assertLessEqual(red[5](red[1] + 50), 0.0)
 
 
+class LauncherSettingsTests(unittest.TestCase):
+    def test_restore_after_reinstall_and_recover_previous_profile(self):
+        import yassno_settings as backup
+        with tempfile.TemporaryDirectory() as td, patch.dict(os.environ, {"LOCALAPPDATA": td}):
+            old, new = Path(td)/"old", Path(td)/"new"
+            (old/"profiles").mkdir(parents=True)
+            (old/"launcher.json").write_text('{"theme":"dark"}')
+            (old/"yassno_ets2.json").write_text('{"scale":2}')
+            profile = old/"profiles"/"rf2.json"
+            profile.write_text('{"opacity":0,"layouts":{"race":[0,15]}}')
+            backup.restore(old, ["rf2"])
+            (old/"other.json").write_text("{}")
+            backup.mirror(old, old/"other.json")
+            self.assertFalse((backup.settings_dir()/"other.json").exists())
+            profile.write_text('{"opacity":54}')
+            backup.mirror(old, profile)
+            new.mkdir()
+            (new/"launcher.json").write_text('{"theme":"light"}')
+            backup.restore(new, ["rf2"])
+            self.assertEqual(json.loads((new/"launcher.json").read_text())["theme"], "light")
+            self.assertEqual(json.loads((new/"yassno_ets2.json").read_text())["scale"], 2)
+            result = new/"profiles"/"rf2.json"
+            self.assertEqual(json.loads(result.read_text())["opacity"], 54)
+            result.write_text("{")
+            (backup.settings_dir()/"profiles"/"rf2.json").write_text("null")
+            (new/"launcher.json").unlink()
+            backup.restore(new, ["rf2"])
+            self.assertEqual(json.loads(result.read_text()), {"opacity":0,"layouts":{"race":[0,15]}})
+            self.assertEqual(json.loads((new/"launcher.json").read_text())["theme"], "dark")
+
+
 class LTSPublicBundleTests(unittest.TestCase):
     def test_bundle_contains_only_program_files_and_preserves_local_data(self):
         import tempfile
@@ -350,15 +381,41 @@ class LTSPublicBundleTests(unittest.TestCase):
             for lap,pit,partial in [(1,True,False),(2,False,True),(3,False,False)]:
                 with gzip.open(folder/f"lap{lap:03d}.json.gz","wt") as f:
                     json.dump(dict(lap=lap,time=80,cols=c,pit=pit,partial=partial),f)
-            worker = """const tel=require('./lts_engine_src/telemetry.cjs')
+            for filename in ("telemetry.cjs", "physics.cjs"):
+                shutil.copy(Path(ROOT) / "lts_engine_src" / filename, stats)
+            worker = """const tel=require('./telemetry.cjs')
 const entries={AOS_Italy:{title:'Italy, Monza'}}
 const rows=tel.listSessions(entries,null,null)
 const record=tel.outing(rows[0],4800)
 console.log(JSON.stringify([record.car,record.lapCount,record.t,record.max,record.laps[0].burn,record.z||null]))"""
-            raw = subprocess.check_output([node,"-e",worker],cwd=ROOT,env=dict(os.environ,YASSNO_STATS=td), timeout=12)
+            raw = subprocess.check_output([node,"-e",worker],cwd=td,env=dict(os.environ,YASSNO_STATS=td), timeout=12)
             car,count,time,speed,burn,params = json.loads(raw)
             self.assertEqual((car,count,time,speed,params),("MCLAREN_RP94_07",1,80,216,None))
             self.assertAlmostEqual(burn,3.9975)
+
+    def test_launcher_early_fast_lap_and_complete_history(self):
+        import gzip, shutil
+        node = shutil.which("node")
+        if not node:
+            self.skipTest("Node required")
+        with tempfile.TemporaryDirectory() as td:
+            store = Path(td)
+            shutil.copy(Path(ROOT) / "lts_engine_src" / "telemetry.cjs", store)
+            columns = dict(t=[n/10 for n in range(401)], d=[n*5 for n in range(401)],
+                           spd=[180]*401, fuel=[50-n/200 for n in range(401)],
+                           brk=[0]*401, thr=[1]*401, str=[0]*401)
+            for i in range(1, 103):
+                with gzip.open(store / f"lap{i:03d}.json.gz", "wt") as stream:
+                    json.dump(dict(lap=i, time=39.9 if i == 1 else 40, cols=columns), stream)
+            script = """const tel=require('./telemetry.cjs'),fs=require('fs')
+const row={folder:'.',laps:fs.readdirSync('.').filter(p=>p.endsWith('.gz')),stem:'a',id:'a',car:'a'}
+const first=tel.outing(row,2000)
+const second=tel.outing(row,2000)
+row.laps.shift()
+const third=tel.outing(row,2000)
+console.log(JSON.stringify([first.lap,second.lapCount,third.lapCount,third.t]))"""
+            result = subprocess.check_output([node, "-e", script], cwd=td, timeout=15)
+            self.assertEqual(json.loads(result), [1, 102, 101, 40])
 
     def test_setup_install_validates_car_and_never_overwrites(self):
         import base64, tempfile

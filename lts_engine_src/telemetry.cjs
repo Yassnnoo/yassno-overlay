@@ -110,15 +110,42 @@ function basePath(id){
  if(!/^[a-f0-9]{16}$/.test(id))throw Error('Идентификатор записи изменился')
  return path.join(__dirname,'bases',id+'.svm')
 }
-function outing(row,length,parse){
+function fullLaps(row,length){
  const laps=[]
- for(const lap of row.laps.sort().slice(-100)){
-  try{const item=readLap(path.join(row.folder,lap),length);if(item)laps.push(item)}catch{}
+ let best=null
+ for(const lap of row.laps.sort()){
+  try{
+   const item=readLap(path.join(row.folder,lap),length)
+   if(!item)continue
+   if(!best||item.t<best.t)best=item
+   laps.push({t:item.t,lap:item.lap,fuel:item.fuel,burn:item.burn,loss:item.loss})
+  }catch{}
  }
  if(!laps.length)throw Error('Нет полного круга без пит-стопа или длина трассы не совпала')
- laps.sort((a,b)=>a.t-b.t)
- const a=laps[0],id=require('crypto').createHash('sha256').update(row.stem+row.car+row.id).digest('hex').slice(0,16)
+ return {best,laps}
+}
+// Reuse compact summaries on refresh. Read the attached SVM separately every time.
+function outing(row,length,parse){
+ const id=require('crypto').createHash('sha256').update(row.stem+row.car+row.id).digest('hex').slice(0,16)
  const file=row.stem+'.json',base=basePath(id)
+ const versions=row.laps.map(name=>{
+  const st=fs.statSync(path.join(row.folder,name))
+  return [name,st.size,st.mtimeMs]
+ })
+ const key=JSON.stringify([length,versions])
+ const dest=path.join(__dirname,'local-cache',id+'.json')
+ let cache
+ try{cache=JSON.parse(fs.readFileSync(dest,'utf8'))}catch{}
+ if(cache?.key!==key||!cache.best||!Array.isArray(cache.laps)){
+  cache={key,...fullLaps(row,length)}
+  try{
+   fs.mkdirSync(path.dirname(dest),{recursive:true})
+   const tmp=dest+'.'+process.pid+'.tmp'
+   fs.writeFileSync(tmp,JSON.stringify(cache))
+   fs.renameSync(tmp,dest)
+  }catch{} // A read-only folder still permits analysis.
+ }
+ const {best:a,laps}=cache
  const measured=laps.filter(l=>l.burn>0&&l.burn<12&&l.t<a.t*1.08).map(l=>({time:l.t,lap:l.lap,fuel:l.fuel,burn:l.burn,loss:l.loss}))
  const item={...a,id,stamp:row.stamp,file,car:row.car,laps:measured,source:'launcher',lapCount:laps.length,name:'Лаунчер · круг '+a.lap}
  if(fs.existsSync(base)){
