@@ -96,7 +96,7 @@ def _preload_pil():
 
 threading.Thread(target=_preload_pil, daemon=True).start()
 
-APP_VERSION = "4.0.20"
+APP_VERSION = "4.0.21"
 HERE = os.path.dirname(os.path.abspath(__file__))
 OVERLAY = os.path.join(HERE, "yassno_overlay.py")
 PROFILES = os.path.join(HERE, "profiles")
@@ -12074,7 +12074,7 @@ class LTSPage(ScrollPage):
     TITLE = "Инженер LTS"
     SUB = "rFactor 2 · AOS RP 94 · Автовыбор машины по телеметрии. История и расчёты отдельно для каждой машины и трассы."
     MODERN = True
-    MODES = {"Race": "Гонка", "Qualifying": "Квалификация", "Stable": "Стабильный", "Personal": "Под тебя", "Experimental": "Эксперимент"}
+    MODES = {"Pilot": "По отзыву", "Race": "Гонка", "Qualifying": "Квалификация", "Stable": "Стабильный", "Personal": "Под тебя", "Experimental": "Эксперимент"}
 
     def __init__(self, parent, app):
         super().__init__(parent, app)
@@ -12088,6 +12088,7 @@ class LTSPage(ScrollPage):
         self.source = "auto"
         self.track = "auto"
         self.mode = "Race"
+        self.requested_pilot = None
         self.next_poll = 0
         self.after(350, self.poll)
 
@@ -12142,6 +12143,25 @@ class LTSPage(ScrollPage):
         self.source_box.pack(side="left", padx=(0, 8))
         self.path_label = ttk.Label(path_row, text=str(self.client.path), style="CardDim.TLabel", width=28)
         self.path_label.pack(side="left", fill="x", expand=True)
+        driver = launcher_card_section(body, "Обратная связь от пилота")
+        driver.pack(fill="x", pady=(0, 12))
+        row = ttk.Frame(driver, style="Card.TFrame")
+        row.pack(fill="x")
+        self.pilot_session = ttk.Combobox(row, width=31, state="readonly")
+        self.pilot_session.pack(side="left", fill="x", expand=True, padx=(0, 8))
+        self.pilot_session.bind("<<ComboboxSelected>>", self.choose_pilot_outing)
+        self.pilot_issue = ttk.Combobox(row, width=31, state="readonly",
+                                        values=["Без замечаний", *(v[0] for v in lts.ISSUES.values())])
+        self.pilot_issue.pack(side="left", padx=(0, 8))
+        self.pilot_issue.bind("<<ComboboxSelected>>", self.preview_issue)
+        self.pilot_apply = ttk.Button(row, text="Разобрать выезд", style="Accent.TButton", command=self.apply_issue)
+        self.pilot_apply.pack(side="left")
+        self.pilot_signal = ttk.Label(driver, style="CardDim.TLabel", wraplength=950, justify="left")
+        self.pilot_signal.pack(anchor="w", pady=(8, 0))
+        self.pilot_step = ttk.Label(driver, style="Card.TLabel", wraplength=950, justify="left")
+        self.pilot_step.pack(anchor="w", pady=(4, 0))
+        self.pilot_check = ttk.Label(driver, style="CardDim.TLabel", wraplength=950, justify="left")
+        self.pilot_check.pack(anchor="w", pady=(4, 0))
         metrics = launcher_card_section(body, "Рекомендации по сетапу")
         metrics.pack(fill="x", pady=(0, 12))
         choice = ttk.Frame(metrics, style="Card.TFrame")
@@ -12149,7 +12169,8 @@ class LTSPage(ScrollPage):
         self.mode_buttons = {}
         for mode, name in self.MODES.items():
             button = ttk.Button(choice, text=name, command=lambda m=mode: self.pick_mode(m))
-            button.pack(side="left", padx=(0, 6))
+            if mode != "Pilot":
+                button.pack(side="left", padx=(0, 6))
             self.mode_buttons[mode] = button
         strip = ttk.Frame(metrics, style="Card.TFrame")
         strip.pack(fill="x", pady=(14, 6))
@@ -12316,6 +12337,7 @@ class LTSPage(ScrollPage):
         self.path_label.configure(text=directory)
         self.car = ""
         self.car_box.current(0)
+        self.requested_pilot = None
         self.data = None
         self.render_data()
         self.saved = False
@@ -12340,6 +12362,8 @@ class LTSPage(ScrollPage):
         threading.Thread(target=work, daemon=True).start()
 
     def scan(self, manual=False, sid=None):
+        if manual and (not sid or (self.requested_pilot and self.requested_pilot[0] != sid)):
+            self.requested_pilot = None
         self.saved = False
         route = "scan?" + self.selection()
         if manual: route += "&refresh" + ("=" + sid if sid else "")
@@ -12373,6 +12397,7 @@ class LTSPage(ScrollPage):
         i = self.car_box.current()
         if 0 <= i < len(self.car_ids):
             self.car = self.car_ids[i]
+            self.requested_pilot = None
             self.data = None
             self.render_data()
             self.scan(True)
@@ -12383,6 +12408,7 @@ class LTSPage(ScrollPage):
             self.track = self.track_ids[i]
             self.car = ""
             self.car_box.current(0)
+            self.requested_pilot = None
             self.data = None
             self.render_data()
             self.scan(True)
@@ -12446,6 +12472,11 @@ class LTSPage(ScrollPage):
         self.car_box.configure(state="disabled" if self.busy or self.pending else "readonly")
         self.source_box.configure(state="disabled" if self.busy or self.pending else "readonly")
         self.dam_btn.configure(state="disabled" if self.busy or self.pending else "normal")
+        locked = self.busy or self.pending or not (self.data or {}).get("sessions")
+        for control in (self.pilot_session, self.pilot_issue):
+            control.configure(state="disabled" if locked else "readonly")
+        possible = self.pilot_selection() or self.selected_outing().get("issue")
+        self.pilot_apply.configure(state="normal" if not locked and possible else "disabled")
         self.base_btn.configure(state="normal" if not self.busy and not self.pending and self.selected_outing().get("source") == "launcher" else "disabled")
         self.stop_btn.configure(state="normal" if self.pending and not self.busy else "disabled")
         self.install_btn.configure(state="normal" if available and not self.pending else "disabled")
@@ -12465,6 +12496,89 @@ class LTSPage(ScrollPage):
         if options or not self.track_box.cget("values"):
             self.track_box.configure(values=names)
             self.track_box.current(self.track_ids.index(self.track) if self.track in self.track_ids and options else 0)
+
+    def choose_pilot_outing(self, event=None):
+        idx = self.pilot_session.current()
+        if idx >= 0:
+            self.a_box.current(idx)
+            self.sync_pilot(self.pilot_session.cget("values"), idx)
+            self.draw_comparison()
+
+    def pilot_selection(self):
+        return ("", *lts.ISSUES)[max(0, self.pilot_issue.current())]
+
+    def preview_issue(self, event=None):
+        row = self.selected_outing()
+        if not row:
+            self.pilot_apply.configure(state="disabled", text="Разобрать выезд")
+            self.pilot_signal.configure(text="Запиши полный круг. После выезда здесь можно отметить, где теряешь контроль над машиной.")
+            self.pilot_step.configure(text="")
+            self.pilot_check.configure(text="")
+            return
+        data = self.data
+        issue = self.pilot_selection()
+        self.pilot_apply.configure(text="Убрать отзыв" if not issue and row.get("issue") else "Разобрать выезд")
+        self.pilot_apply.configure(state="disabled" if self.busy or self.pending or not (issue or row.get("issue")) else "normal")
+        if not issue:
+            self.pilot_signal.configure(text="Отзыв сохранён. Нажми «Убрать отзыв», чтобы удалить его." if row.get("issue") else
+                                        "Выбери выезд и опиши одну проблему. Инженер предложит одну правку, чтобы её можно было проверить отдельно.")
+            self.pilot_step.configure(text="")
+            self.pilot_check.configure(text="")
+            return
+        report = data.get("report") or {}
+        profile = (report.get("variants") or {}).get("Pilot")
+        current = row.get("id") == (data.get("usage") or {}).get("baseId") and issue == row.get("issue")
+        evidence = lts.pilot_evidence(row, issue, data["length"])
+        self.pilot_signal.configure(text=f"Круг {row.get('lap', '—')}   ·   {fmt_time(row['t'])}   ·   {evidence}")
+        if not row.get("z"):
+            advice = "Выбери исходный SVM кнопкой «Сетап выезда…» для расчёта правки."
+        elif row.get("reason") == "Нет расхода топлива":
+            advice = "Для расчёта запиши круг с измеренным расходом топлива."
+        elif not current:
+            advice = "Нажми «Разобрать выезд». Этот выезд станет базой для расчёта."
+        elif self.pending:
+            advice = "Расчёт в очереди · дождись окончания проверки."
+        else:
+            change = profile["changes"][0] if profile and profile.get("changes") else None
+            advice = lts.pilot_advice(issue, change)
+            if change:
+                advice += " Выбери «По отзыву» ниже, чтобы сохранить этот сетап."
+        self.pilot_step.configure(text=advice)
+        self.pilot_check.configure(text="Как проверить  ·  " + lts.ISSUES[issue][2])
+
+    def apply_issue(self):
+        if self.busy or self.pending:
+            return
+        row = self.selected_outing()
+        if not row:
+            return
+        issue = self.pilot_selection()
+        try:
+            lts.save_driver_issue(self.client.path, self.data["id"], row, issue)
+        except (ValueError, OSError) as exc:
+            self.status.configure(text=str(exc))
+            return
+        if issue:
+            row["issue"] = issue
+        else:
+            row.pop("issue", None)
+        if issue and not row.get("z"):
+            self.preview_issue()
+            self.status.configure(text="Отзыв сохранён. Добавь исходный сетап этого выезда для расчёта.")
+            return
+        self.pilot_step.configure(text="Отзыв сохранён. Жду расчёт…" if issue else "Отзыв удалён. Обновляю профили…")
+        self.requested_pilot = (row["id"], issue)
+        self.scan(True, row["id"] if row.get("z") else None)
+
+    def sync_pilot(self, labels, index):
+        self.pilot_session.configure(values=labels)
+        if labels:
+            self.pilot_session.current(index)
+        else:
+            self.pilot_session.set("")
+        saved = self.selected_outing().get("issue")
+        self.pilot_issue.current(("", *lts.ISSUES).index(saved) if saved in lts.ISSUES else 0)
+        self.preview_issue()
 
     def selected_outing(self):
         rows = (self.data or {}).get("sessions") or []
@@ -12505,7 +12619,8 @@ class LTSPage(ScrollPage):
         for i, v in enumerate(sessions):
             date = time.strftime("%d.%m.%y %H:%M", time.localtime(v["stamp"]/1000)) if v.get("stamp") else "—"
             origin = "Лаунчер" if v.get("source") == "launcher" else "Обе записи" if v.get("paired") else "DAM"
-            labels.append(f"{date} · {fmt_time(v['t'])} · {origin}")
+            badge = " · отзыв" if v.get("issue") else ""
+            labels.append(f"{date} · {fmt_time(v['t'])} · {origin}{badge}")
             self.outings.insert("", "end", iid=str(i), values=(date, origin, v.get("lap", "—"), fmt_time(v["t"]),
                                 f"{v['fuel']:.1f} л", v.get("name") if v.get("z") else "—", v.get("reason", "Сравнение")))
         base_index = next((i for i, v in enumerate(sessions) if v.get("id") == usage.get("baseId")), 0)
@@ -12520,6 +12635,21 @@ class LTSPage(ScrollPage):
             if labels: box.current(idx)
             else: box.set("")
         self.fill_tests(d)
+        profiles = (d.get("report") or {}).get("variants") or {}
+        pilot_btn = self.mode_buttons["Pilot"]
+        if "Pilot" in profiles:
+            if not pilot_btn.winfo_manager():
+                pilot_btn.pack(side="left", before=self.mode_buttons["Race"], padx=(0, 6))
+        elif self.mode == "Pilot":
+            self.mode = "Race"
+        if "Pilot" not in profiles:
+            pilot_btn.pack_forget()
+        if self.requested_pilot and not self.pending:
+            sid, issue = self.requested_pilot
+            if usage.get("baseId") == sid:
+                self.mode = "Pilot" if issue and "Pilot" in profiles else "Race"
+                self.requested_pilot = None
+        self.sync_pilot(labels, base_index)
         self.pick_mode(self.mode)
         self.draw_map(); self.draw_comparison()
         self.update_buttons()
@@ -12699,13 +12829,18 @@ class LTSPage(ScrollPage):
         self.tip.configure(text=f"{name} · {prompt}")
 
     def pick_mode(self, mode):
+        if mode == "Pilot" and "Pilot" not in (((self.data or {}).get("report") or {}).get("variants") or {}):
+            mode = "Race"
         self.mode = mode
         if not self.tests:
             self.wait_for_test()
-        for key, btn in self.mode_buttons.items(): btn.configure(style="Accent.TButton" if key == mode else "TButton")
+        for key, btn in self.mode_buttons.items():
+            btn.configure(style="Accent.TButton" if key == mode else "TButton")
         d = self.data or {}
         report, usage = d.get("report") or {}, d.get("usage") or {}
         v = (report.get("variants") or {}).get(mode)
+        self.install_btn.configure(state="normal" if v and not self.pending else "disabled")
+        self.export_btn.configure(state="normal" if v and not self.pending else "disabled")
         self.changes.delete(*self.changes.get_children())
         self.feedback.delete(*self.feedback.get_children())
         self.changes.configure(height=1)
@@ -12765,6 +12900,8 @@ class LTSPage(ScrollPage):
         forecast = v.get("forecast")
         if forecast and isolated:
             note += f" Проверка на одном круге с {base['fuel']:.1f} л · прогноз {forecast['delta']:+.3f} с."
+        if mode == "Pilot":
+            phases = "один круг при том же топливе"
         self.notes.configure(text=f"Сетап целиком · {impact}\nПрогноз = базовый круг + изменение ({phases}). Проценты отражают запас сцепления или тяги. Эффекты отдельных настроек не суммируются. {note}")
         fuel = report.get("burn") or 0
         self.detail.configure(text=f"Расход {fuel:.2f} л/круг · {report.get('measured', 0)} кругов · {len(d.get('sessions', []))} выездов" + (" · глубокий поиск" if report.get("deep") else ""))
@@ -12816,6 +12953,8 @@ class LTSPage(ScrollPage):
     def draw_comparison(self):
         if not hasattr(self, "graph"): return
         self.update_buttons()
+        if self.a_box.current() != self.pilot_session.current() and self.a_box.current() >= 0:
+            self.sync_pilot(self.pilot_session.cget("values"), self.a_box.current())
         self.comparison.configure(text="")
         c=self.graph; c.delete("all"); sessions=(self.data or {}).get("sessions") or []; a,b=self.a_box.current(),self.b_box.current()
         if not (0<=a<len(sessions) and 0<=b<len(sessions)):return

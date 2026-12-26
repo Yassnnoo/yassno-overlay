@@ -106,11 +106,17 @@ function session(stem,length=4235){
  }
  const tires=['FL','FR','RL','RR'].map(k=>({k,n:0,total:[0,0,0]}))
  const measured=tires.every(({k})=>['Inner','Centre','Outer'].every(side=>o['Tyre Temp '+k+' '+side])&&o['Susp Force '+k])
- const distances=[]
+ const distances=[],inputs=[]
  let bins=Array.from({length:Math.ceil(length/10)+1},()=>[0,0]),max=0,limit=0
  for(let j=i;j<end;j++){
  let speed=v('Ground Speed',j),d=estimated?dist*length/meters:v('Lap Distance',j),x=Math.round(d/10)
  distances.push(d)
+ if((j-i)%Math.max(1,Math.round(hz/10))===0){
+  const read=k=>o[k]?v(k,j):NaN
+  const turn=o['Steering']?Math.abs(read('Steering'))/100:Math.abs(read('Steering Wheel Position'))/225
+  inputs.push({d,time:(j-i)/hz,kmh:speed,turn,gas:read('Throttle Pos')/100,brake:read('Brake Pos')/100,
+   spin:['FL','FR','RL','RR'].map(w=>read('Wheel Rot Speed '+w))})
+ }
  if(measured&&speed>110&&j%Math.max(1,Math.floor(hz/10))===0){
  for(let [i,tire] of tires.entries()){
  let load=v('Susp Force '+tire.k,j)
@@ -125,9 +131,10 @@ function session(stem,length=4235){
  if(o['Engine RPM']&&o['Throttle Pos']&&v('Engine RPM',j)>14850&&v('Throttle Pos',j)>95)limit++
  }
  if(Math.abs(Math.max(...bins.map((v,i)=>v[1]?i*10:0))-length)>50)throw Error('Длина круга не совпадает с AIW')
+ const evidence=require('./pilot.cjs').observe(inputs,length)
  const sectors=require('./telemetry.cjs').splits(length,t,end-i,k=>distances[k],k=>k*t/(end-i))
  let profile=bins.map(([sum,n])=>n?Math.round(sum/n*10)/10:null)
- return {...require('./telemetry.cjs').extract({starts,hz,o,v,i,end,t}),car:sv.car,liters:sv.liters,temps:tires.filter(t=>t.n>=10).map(t=>[t.k,...t.total.map(v=>Math.round(v/t.n))]),estimated,sectors,settings:sv.sig,t,lap,fuel:+v('Fuel Level',i).toFixed(2),max:+max.toFixed(2),limit:limit/hz,profile,signature:sv.signature,z:sv.z}
+ return {...require('./telemetry.cjs').extract({starts,hz,o,v,i,end,t}),car:sv.car,liters:sv.liters,temps:tires.filter(t=>t.n>=10).map(t=>[t.k,...t.total.map(v=>Math.round(v/t.n))]),estimated,sectors,evidence,settings:sv.sig,t,lap,fuel:+v('Fuel Level',i).toFixed(2),max:+max.toFixed(2),limit:limit/hz,profile,signature:sv.signature,z:sv.z}
 }
 
 const locations=require('./locations.cjs')
@@ -216,7 +223,7 @@ function scan(choice='auto'){
  try{
  let st=fs.statSync(stem+'.ld')
  if(st.size>300e6||Date.now()-st.mtimeMs<3000){errors.push(file+' — запись или слишком большой файл');continue}
- let key=['splits1',length,...['.ld','.ldx','.svm'].flatMap(ext=>{const stat=fs.statSync(stem+ext);return [stat.size,stat.mtimeMs]})].join('-')
+ let key=['pilot3',length,...['.ld','.ldx','.svm'].flatMap(ext=>{const stat=fs.statSync(stem+ext);return [stat.size,stat.mtimeMs]})].join('-')
  const dir=path.join(__dirname,'history',scope)
  const dest=path.join(dir,require('crypto').createHash('sha256').update(file).digest('hex')+'.json')
  let cached

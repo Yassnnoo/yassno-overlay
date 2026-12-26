@@ -17,6 +17,7 @@ const controls=[
  ...['FRONT','REAR'].flatMap((ax,i)=>['Camber','Pressure','Packer','SlowBump','FastBump','SlowRebound','FastRebound'].map((key,j)=>[['Развал','Давление','Пакер','Медленное сжатие','Быстрое сжатие','Медленный отбой','Быстрый отбой'][j]+(i?' зад':' перед'),key,0,1,[i?7:11,50,i?45:25,10,10,10,10][j],'',ax]))
 ]
 function label(i,x){
+ if(i===19)return ((20+x)*100/60).toFixed(1)+'%'
  if(i>=20){let j=(i-20)%7;return j===0?((i<27?-3.6:-2)+.2*x).toFixed(1)+' deg':j===1?(100+x)+' kPa':j===2?(x/10).toFixed(1)+' cm':String(x+1)}
  if(i>=7&&i<=11)return model.ratio(i-5,x).toFixed(2)
  if(i===18)return (Math.round(model.finals[x]*100)/100).toFixed(2)
@@ -43,6 +44,7 @@ function analyze(choice,id,options={}){
  let {line,sessions,track,length,...rest}=scan(choice)
  const data={...rest,sessions,track,length,points:line.map(p=>[p.x,p.z,p.d]),date:Date.now()}
  if(!sessions.length)return data
+ require('./pilot.cjs').restore(rest.id,sessions)
  const ordered=sessions.slice().sort((x,y)=>x.t-y.t)
  data.usage={available:sessions.length,withSetup:sessions.filter(s=>s.z).length,best:ordered[0].t,bestId:ordered[0].id,latestId:sessions[0].id}
 

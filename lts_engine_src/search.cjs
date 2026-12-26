@@ -115,20 +115,29 @@ function search({line,cal,a,pool,controls,learning,deep=false,notify=()=>{},budg
   return values
  }
  const results={}
- for(let mode of modes){
- let r=top.get(mode)[0]
+ const pilot=require('./pilot.cjs').propose(a,controls)
+ const profiles=pilot?[...modes,'Pilot']:modes
+ for(let mode of profiles){
+ let r=mode==='Pilot'?{z:pilot.z,changes:[pilot.index],adjust:0,risk:0,exit:0}:top.get(mode)[0]
  if(mode==="Experimental")r=top.get(mode).find(x=>x.changes.length&&x.scores.Experimental<0&&!Object.values(results).some(y=>y.z.join()===x.z.join()))||r
  if(!r.changes.length)r=initial
  const spec=mode==='Qualifying'?1:0
  const standard=compare(a.z,spec),candidate=compare(r.z,spec)
  const impact=difference(standard,candidate)
+ if(mode==='Pilot'){
+  // Keep the other profiles and their learned adjustments independent of this A/B test.
+  if(!Number.isFinite(candidate.t+candidate.minF+candidate.minR)||candidate.minF<standard.minF-150||candidate.minR<standard.minR-150)continue
+  r.delta=specs.map((_,j)=>calc(r.z,j).t-base[j].t)
+  if(!r.delta.every(Number.isFinite))continue
+  r.exit=candidate.ex-standard.ex
+ }
  const isolated=r.changes.map(i=>{
   const copy=a.z.slice()
   copy[i]=r.z[i]
   const trial=compare(copy,spec)
   return {index:i,up:r.z[i]>a.z[i],delta:trial.t-standard.t,...difference(standard,trial)}
  })
- results[mode]={...r,impact,isolated,liters:mode==='Qualifying'?qLiters:liters,expected:mode==='Qualifying'?r.delta[1]:(r.delta[0]+4*r.delta[2]+r.delta[3])/6}
+ results[mode]={...r,impact,isolated,liters:mode==='Pilot'?a.liters:mode==='Qualifying'?qLiters:liters,expected:mode==='Qualifying'?r.delta[1]:(r.delta[0]+4*r.delta[2]+r.delta[3])/6}
  }
  // Predict a single test lap at the actual baseline fuel load, separate from stint pace.
  const trial=model.plan(line,cal.scale,cal,[{fuel:a.fuel,wear:require('./learn.cjs').loss(a)}])
@@ -145,6 +154,7 @@ function search({line,cal,a,pool,controls,learning,deep=false,notify=()=>{},budg
   const next=timedLap(r.z)
   const parts=next.parts&&reference.parts?next.parts.map((t,i)=>t-reference.parts[i]):null
   r.forecast={delta:next.t-reference.t+r.adjust,parts}
+  if(r===results.Pilot){r.expected=r.forecast.delta;r.isolated[0].delta=r.expected}
  }
  return {results,count,runs,driver,span,burn,losses,measured:measured.length,specs,deep}
 }

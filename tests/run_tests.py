@@ -293,6 +293,68 @@ class LauncherScrollTests(unittest.TestCase):
             root.destroy()
 
 
+class LTSPilotTests(unittest.TestCase):
+    def test_driver_issue_belongs_to_one_recording_and_can_be_cleared(self):
+        import yassno_lts as lts
+        car = "FERRARI_RP94_27"
+        row = dict(id="0123456789abcdef", stamp=12345678, car=car)
+        with tempfile.TemporaryDirectory() as td:
+            lts.save_driver_issue(td, "AOS_Italy", row, "pushIn")
+            f = Path(td)/"pilot"/"AOS_Italy"/car/(row["id"]+".json")
+            self.assertEqual(json.loads(f.read_text()), {"issue": "pushIn", "stamp": row["stamp"]})
+            lts.save_driver_issue(td, "AOS_Italy", row, "locks")
+            lts.save_driver_issue(td, "AOS_Italy", {**row, "id": "1234567890abcdef"}, "pushOut")
+            self.assertEqual(json.loads(f.read_text())["issue"], "locks")
+            for track, outing, issue in [("../", row, "locks"), ("AOS_Italy", dict(row, car="../"), "locks"),
+                                         ("AOS_Italy", dict(row, id="../../id"), "locks"), ("AOS_Italy", row, "unknown")]:
+                with self.assertRaises(ValueError):
+                    lts.save_driver_issue(td, track, outing, issue)
+            lts.save_driver_issue(td, "AOS_Italy", row, "")
+            self.assertFalse(f.exists())
+            self.assertEqual(len(list(f.parent.glob("*.json"))), 1)
+
+    def test_issue_signals_and_one_click_limits(self):
+        import shutil
+        node = shutil.which("node")
+        if not node:
+            self.skipTest("Node required")
+        js = """
+const assert=require('node:assert/strict')
+const {observe,propose}=require('./pilot.cjs')
+const lap=Array.from({length:50},(_,i)=>({d:i*100,time:i/10,turn:0,gas:.1,brake:0,kmh:125,spin:[110,110,110,110]}))
+lap[12]={...lap[12],brake:.6,spin:[15,110,110,110]}
+for(let j of [24,25,26])lap[j]={...lap[j],brake:.8,spin:[110,15,110,110]}
+for(let j of [39,40,41])lap[j]={...lap[j],gas:.8,turn:.3,spin:[110,110,150,110]}
+const view=observe(lap,5000)
+assert.ok(view.valid)
+assert.equal(view.bins.reduce((s,b)=>s+b.locks,0),1)
+assert.equal(view.bins[3].locks,1)
+assert.equal(view.bins[6].spin,1)
+assert.equal(view.speed.pushOut,125)
+assert.equal(observe(lap.map(p=>({...p,spin:null})),5000).valid,false)
+const controls=[]
+controls[2]=['','FrontAntiSway',0,10,26]
+controls[12]=['','FW',0,1,59]
+const car={settings:{'[SUSPENSION]FrontAntiSwaySetting':9,'[WING]FWSetting':4},z:Array(20).fill(0),issue:'pushMid'}
+car.z[2]=90
+car.z[12]=4
+const trial=propose(car,controls)
+assert.equal(trial.z[2],80)
+assert.equal(car.z[2],90)
+assert.equal(trial.z[12],4)
+car.evidence={speed:{pushMid:190}}
+assert.equal(propose(car,controls).z[12],5)
+car.z[12]=59
+car.settings['[WING]FWSetting']=59
+assert.equal(propose(car,controls).z[2],80)
+car.z[2]=0
+car.settings['[SUSPENSION]FrontAntiSwaySetting']=0
+assert.equal(propose(car,controls),null)
+assert.equal(propose({...car,issue:'__proto__'},controls),null)
+"""
+        subprocess.run([node, "-e", js], cwd=Path(ROOT) / "lts_engine_src", check=True, timeout=10)
+
+
 class LTSPublicBundleTests(unittest.TestCase):
     def test_bundle_contains_only_program_files_and_preserves_local_data(self):
         import tempfile
@@ -446,7 +508,7 @@ class LTSPublicBundleTests(unittest.TestCase):
             for lap,pit,partial in [(1,True,False),(2,False,True),(3,False,False)]:
                 with gzip.open(folder/f"lap{lap:03d}.json.gz","wt") as f:
                     json.dump(dict(lap=lap,time=80,cols=c,pit=pit,partial=partial),f)
-            for filename in ("telemetry.cjs", "physics.cjs"):
+            for filename in ("telemetry.cjs", "physics.cjs", "pilot.cjs"):
                 shutil.copy(Path(ROOT) / "lts_engine_src" / filename, stats)
             worker = """const tel=require('./telemetry.cjs')
 const entries={AOS_Italy:{title:'Italy, Monza'}}
@@ -466,6 +528,7 @@ console.log(JSON.stringify([record.car,record.lapCount,record.t,record.max,recor
         with tempfile.TemporaryDirectory() as td:
             store = Path(td)
             shutil.copy(Path(ROOT) / "lts_engine_src" / "telemetry.cjs", store)
+            shutil.copy(Path(ROOT) / "lts_engine_src" / "pilot.cjs", store)
             columns = dict(t=[n/10 for n in range(401)], d=[n*5 for n in range(401)],
                            spd=[180]*401, fuel=[50-n/200 for n in range(401)],
                            brk=[0]*401, thr=[1]*401, str=[0]*401)

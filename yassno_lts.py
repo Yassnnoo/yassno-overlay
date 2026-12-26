@@ -20,7 +20,7 @@ BUNDLED_LTS = HERE / 'cache' / 'lts-engine'
 DEFAULT_LTS = BUNDLED_LTS
 LEGACY_HISTORY = Path.home() / 'Documents' / 'Codex' / 'Yassno-LTS' / 'history'
 BUNDLE_FILES = frozenset(('server.cjs', 'queue.cjs', 'scan.cjs', 'engine.cjs', 'model.cjs', 'learn.cjs',
-                          'locations.cjs', 'track.cjs', 'telemetry.cjs', 'search.cjs', 'journal.cjs', 'pit.cjs',
+                          'locations.cjs', 'track.cjs', 'telemetry.cjs', 'search.cjs', 'journal.cjs', 'pilot.cjs', 'pit.cjs',
                           'physics.cjs', 'Guard.cs', 'guard.exe', 'index.html', 'ui.js', 'profiles.js'))
 
 
@@ -310,6 +310,104 @@ def settings_folder(lts_path, game_root, track_id):
     return target
 
 
+# (symptom, what the driver feels, how to check the hypothesis)
+ISSUES = {
+    "pushIn": ("Сносит перед на входе", "Вход",
+               "Тормози с той же отметки. Уменьшился ли доворот руля к апексу при той же скорости?"),
+    "pushMid": ("Сносит перед в середине", "Апекс",
+                "Сравни скорость на апексе. Удерживается ли внутренняя линия без дополнительного поворота руля?"),
+    "looseIn": ("Зад срывается на входе", "Вход",
+                "Повтори сброс газа и отпускание тормоза. Приходится ли ловить зад до апекса?"),
+    "looseOut": ("Зад срывается на газу", "Выход",
+                 "Открой газ с той же точки. Сравни, сколько раз нужно отпустить газ или ловить машину рулём."),
+    "pushOut": ("На газу выносит наружу", "Выход",
+                "При одинаковой точке открытия газа сравни ширину выхода и скорость в конце поребрика."),
+    "locks": ("Блокируются колёса", "Торможение",
+              "При том же топливе тормози с привычной отметки. Сравни блокировки и скорость в точке поворота."),
+    "straight": ("Не хватает скорости на прямой", "Прямая",
+                 "Сравни скорость перед торможением без слипстрима. Если машина в отсечке, сначала проверь передачи."),
+}
+
+
+def save_driver_issue(engine, track, session, issue):
+    """Keep feedback for this vehicle and recording across engine updates."""
+    car, sid = session.get("car", ""), session.get("id", "")
+    if not (TRACK.fullmatch(track or "") and re.fullmatch(r"[A-Z]+_RP94_\d{2}", car)
+            and re.fullmatch("[a-f0-9]{16}", sid) and issue in ("", *ISSUES)):
+        raise ValueError("Выбери выезд, машину и проблему из списка")
+    target = Path(engine, "pilot", track, car, sid + ".json")
+    if not issue:
+        target.unlink(missing_ok=True)
+        return
+    target.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=target.parent) as stage:
+        tmp = Path(stage, "driver.json")
+        tmp.write_text(json.dumps({"issue": issue, "stamp": session["stamp"]}, allow_nan=False), encoding="utf-8")
+        os.replace(tmp, target)
+
+
+def pilot_evidence(row, issue, length):
+    """Summarise measured signals. Driver balance remains a subjective observation."""
+    evidence = row.get("evidence") or {}
+    bins = evidence.get("bins") or []
+    if issue == "straight":
+        return f"Максимум {row['max']:.1f} км/ч · на ограничителе {row.get('limit', 0):.1f} с. Проверь передачу и выход на прямую."
+    if len(bins) != 8:
+        return "Для разбора этого круга обнови телеметрию."
+    key, label = {
+        "pushIn": ("pushIn", "торможение с поворотом руля"),
+        "looseIn": ("pushIn", "торможение с поворотом руля"),
+        "pushMid": ("pushMid", "поворот на частичном газу"),
+        "pushOut": ("pushOut", "газ больше 60% при повороте руля"),
+        "looseOut": ("looseOut", "резкие сбросы газа в поворотах"),
+        "locks": ("locks", "признаки блокировки при торможении"),
+    }[issue]
+    if issue == "locks" and not evidence.get("valid"):
+        return "Нет надёжных данных о скорости колёс. По педали тормоза блокировку определить нельзя. Проверь по DAMPlugin."
+    if issue == "looseOut" and evidence.get("valid") and any(b["spin"] for b in bins):
+        key, label = "spin", "признаки пробуксовки задних колёс на газу"
+    values = [b[key] for b in bins]
+    if not sum(values):
+        return f"Нет сигнала «{label}». Проверь, проявлялась ли проблема на лучшем круге."
+    i = values.index(max(values))
+    location = f"Участок {i+1} ({round(length*i/8)}–{round(length*(i+1)/8)} м)"
+    signal = f"{label} · эпизодов за круг {sum(values)}" if key in ("locks", "spin", "looseOut") else label
+    speed = (evidence.get("speed") or {}).get(issue)
+    if speed:
+        signal += f" · типичная скорость в этой фазе {speed:.0f} км/ч"
+    return f"{location} · {signal}. Здесь сигнал встречался чаще всего. Баланс оценивает пилот."
+
+
+def pilot_advice(issue, change):
+    if not change:
+        return "Подходящего шага нет в пределах сетапа и ограничений модели. Повтори выезд на базе."
+    name, before, after = change
+    if name == "Заднее крыло" and issue == "straight":
+        why = "Меньше сопротивление на прямой. На входе в быстрые повороты зад может стать подвижнее."
+    elif name == "Переднее крыло" and issue == "straight":
+        why = "Меньше сопротивление на прямой. Проверь, не уходит ли перед наружу в быстрых поворотах."
+    elif name == "Переднее крыло":
+        why = "Больше прижима спереди в быстрых поворотах. Проверь устойчивость задней оси и скорость на прямой."
+    elif name == "Заднее крыло":
+        why = "Больше прижима сзади в быстрых поворотах. На прямой можно потерять скорость."
+    elif issue == "locks":
+        why = "Чуть ниже усилие при полном нажатии, меньше риск блокировки. Тормозной путь может вырасти."
+    elif issue == "pushIn" and name == "Coast":
+        why = "Меньше блокировка дифференциала на сбросе. Машина охотнее повернёт, зад может стать подвижнее."
+    elif issue == "looseIn" and name == "Coast":
+        why = "Больше блокировка дифференциала на сбросе. Зад может стать спокойнее, но вход шире."
+    elif issue == "pushOut" and name == "Power":
+        why = "Меньше блокировка дифференциала на газу. Легче держать дугу, но внутреннее колесо может буксовать."
+    elif issue in ("looseIn", "looseOut"):
+        why = "Более мягкий задний стабилизатор помогает сохранить зацеп сзади. Машина может хуже доворачивать."
+    else:
+        why = "Более мягкий передний стабилизатор поможет загрузить внутреннюю шину. Реакция на смену направления может замедлиться."
+    name = {"Coast": "Блокировка на сбросе", "Power": "Блокировка на газу",
+            "Стабилизатор зад": "Задний стабилизатор",
+            "Стабилизатор перед": "Передний стабилизатор"}.get(name, name)
+    return f"Попробуй: {name.lower()}   {before} → {after}.   {why}"
+
+
 def attach_setup(engine, session, filename):
     sid = session.get("id", "")
     if session.get("source") != "launcher" or not re.fullmatch(r"[a-f0-9]{16}", sid):
@@ -332,7 +430,7 @@ def attach_setup(engine, session, filename):
 
 
 def setup_bytes(data, profile):
-    if profile not in PROFILES:
+    if profile not in (*PROFILES, 'Pilot'):
         raise ValueError('Неизвестный профиль')
     report = data['report']
     raw = base64.b64decode(report['variants'][profile]['svm'], validate=True)

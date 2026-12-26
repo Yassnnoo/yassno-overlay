@@ -27,7 +27,7 @@ function request(k,manual=false,id,mode='normal',limit=0){
  }
 
  if(!cache.has(k)){
- try{const d=JSON.parse(fs.readFileSync(file(k),'utf8'));cache.set(k,d.usage&&d.car&&(d.report?.feedback?.tests||(!d.report&&d.summary))?d:null)}catch{cache.set(k,null)}
+ try{const d=JSON.parse(fs.readFileSync(file(k),'utf8'));cache.set(k,d.usage&&d.sessions?.[0]?.evidence&&d.car&&(d.report?.feedback?.tests||(!d.report&&d.summary))?d:null)}catch{cache.set(k,null)}
  }
  if(!active&&mode!=="stop"&&(manual||dirty||!cache.get(k)?.report&&!cache.get(k)?.summary)&&(manual||Date.now()-lastBlocked>30000))start(k,id,mode==="night",limit)
  return {status,preview:preview?.key===k?preview.data:undefined,pending:!!active||!!preview?.reading,deep:active?.deep,progress:active?.progress,data:cache.get(k)}

@@ -124,7 +124,15 @@ function readLap(filename,length){
  if(profile.filter(Number.isFinite).length<bins.length*.5||!(max>50))return null
  const fuel=c.fuel[0],burn=fuel-c.fuel[last],loss=Array(4).fill(null)
  const sectors=splits(length,t,n,j=>c.d[j],j=>(c.t[j]-c.t[0])*t/(c.t[last]-c.t[0]))
- return {t,lap:lap.lap,max,profile,sectors,fuel,burn,limit,loss,wear:loss,temps:[],estimated:false,trackC:null,weather:null,
+ const inputs=[]
+ let lastTime=-Infinity
+ for(let j=0;j<n;j++){
+  if(c.t[j]-lastTime<.099)continue
+  lastTime=c.t[j]
+  inputs.push({time:lastTime,d:c.d[j],kmh:c.spd[j],turn:Math.abs(c.str[j]),gas:c.thr[j],brake:c.brk[j]})
+ }
+ const evidence=require('./pilot.cjs').observe(inputs,length)
+ return {t,lap:lap.lap,max,profile,sectors,evidence,fuel,burn,limit,loss,wear:loss,temps:[],estimated:false,trackC:null,weather:null,
   driver:{corrections:turns?corrections:null,trail:braking&&turns?overlap/braking:null,power:turns?onPower/turns:null},
   wheels:Array.from({length:4},()=>({low:null,pressure:null,travel:null,rate:null}))}
 }
@@ -154,7 +162,7 @@ function outing(row,length,parse){
   const st=fs.statSync(path.join(row.folder,name))
   return [name,st.size,st.mtimeMs]
  })
- const key=JSON.stringify(['splits1',length,versions])
+ const key=JSON.stringify(['pilot3',length,versions])
  const dest=path.join(__dirname,'local-cache',id+'.json')
  let cache
  try{cache=JSON.parse(fs.readFileSync(dest,'utf8'))}catch{}
