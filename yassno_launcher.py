@@ -95,7 +95,7 @@ def _preload_pil():
 
 threading.Thread(target=_preload_pil, daemon=True).start()
 
-APP_VERSION = "4.0.16"
+APP_VERSION = "4.0.17"
 HERE = os.path.dirname(os.path.abspath(__file__))
 OVERLAY = os.path.join(HERE, "yassno_overlay.py")
 PROFILES = os.path.join(HERE, "profiles")
@@ -2135,7 +2135,7 @@ EN.update({
     "Тег сохранён.": "Tag saved.", "Тег удалён.": "Tag removed.",
     "Выбери пилота из списка.": "Choose a driver from the list.",
     "Введи тег до 12 символов.": "Enter a tag up to 12 characters.",
-    "В режиме «Только фон» у закреплённых панелей текст и значки остаются чёткими. При перемещении меняется непрозрачность всей панели.":
+    "В режиме «Только фон» при 0% исчезают фон и рамка закреплённой панели. Текст и значки остаются видимыми. В режиме «Вся панель» 0% скрывает всё окно.":
         "Background only keeps text and icons fully opaque when panels are locked. While moving panels, opacity applies to the entire panel.",
     "Раскладки окон": "Window layouts", "Одна для всех": "One for everything",
     "По сессии: практика, квалификация, гонка": "By session: practice / qualifying / race", "По классу машины": "By car class",
@@ -2757,7 +2757,7 @@ TIPS = {
     "Записывать статистику сессий": "Сохраняет итоги сессий в раздел «Статистика» лаунчера.",
     "Тема оверлеев": "Светлая или тёмная палитра для всех панелей сразу. Цвета потом можно подправить вручную.",
     "Стиль окон": "Форма углов и цветная метка у заголовков панелей.",
-    "Режим прозрачности": "В режиме «Только фон» у закреплённых панелей текст и значки остаются чёткими. При перемещении меняется непрозрачность всей панели.",
+    "Режим прозрачности": "В режиме «Только фон» при 0% исчезают фон и рамка закреплённой панели. Текст и значки остаются видимыми. В режиме «Вся панель» 0% скрывает всё окно.",
     "Раскладки окон": "Запоминать положение и размеры окон отдельно для практики, квалификации, гонки или класса машины.",
     "Размер радара": "Масштаб окна радара.",
     "Дальность, м": "На каком расстоянии от тебя радар начинает показывать машины.",
@@ -3763,7 +3763,7 @@ class Ets2Page(ttk.Frame):
         row = tk.Frame(f, bg=UI_BG)
         row.pack(fill="x", pady=(4, 0))
         tk.Label(row, text=tr("Непрозрачность окон"), bg=UI_BG, fg=UI_FG, font=("Segoe UI", 10)).pack(side="left")
-        ttk.Scale(row, from_=0.3, to=1.0, variable=self.alpha_var, length=122, command=lambda v: self.after_idle(self.save_quiet)).pack(side="left", padx=(10, 0))
+        ttk.Scale(row, from_=0.0, to=1.0, variable=self.alpha_var, length=122, command=lambda v: self.after_idle(self.save_quiet)).pack(side="left", padx=(10, 0))
         row = tk.Frame(f, bg=UI_BG)
         row.pack(fill="x", pady=(6, 0))
         tk.Label(row, text=tr("Стиль окон"), bg=UI_BG, fg=UI_FG, font=("Segoe UI", 10)).pack(side="left")
@@ -5181,7 +5181,7 @@ class ProfilePanel(ttk.Frame):
     def sync_op_all(self, _=None):
         """Общий ползунок непрозрачности: выставляет её у всех панелей; потом любую можно поправить отдельно."""
         try:
-            val = round(max(0.2, min(1.0, float(self.v["op_all"].get()))), 2)
+            val = round(max(0.0, min(1.0, float(self.v["op_all"].get()))), 2)
         except (tk.TclError, ValueError):
             return
         for k in OP_DEFAULT:
@@ -5374,7 +5374,7 @@ class ProfilePanel(ttk.Frame):
             f = self.card(title, L)
             if elem:
                 self.tg(f, None, "Показывать эту панель", self.v[elem])
-                self.slider(f, None, "Непрозрачность", self.v["op_" + key], 0.2, 1.0, pct)
+                self.slider(f, None, "Непрозрачность", self.v["op_" + key], 0.0, 1.0, pct)
                 if ("hg_" + key) in self.v:
                     self.tg(f, None, "Скрывать, когда машина в гараже", self.v["hg_" + key])
                 if self.game == "iracing" and "ht_" + elem in self.v:
@@ -5412,7 +5412,7 @@ class ProfilePanel(ttk.Frame):
             self.mcombo(f, "Тема оверлеев", "theme_mode")
             self.mcombo(f, "Стиль окон", "win_style", width=34)
             self.mcombo(f, "Отрисовка панелей", "panel_renderer", width=27)
-            self.slider(f, None, "Непрозрачность всех панелей", self.v["op_all"], 0.2, 1.0, pct, cmd=self.sync_op_all)
+            self.slider(f, None, "Непрозрачность всех панелей", self.v["op_all"], 0.0, 1.0, pct, cmd=self.sync_op_all)
             self.mcombo(f, "Режим прозрачности", "opacity_mode")
             self.mcombo(f, "Раскладки окон", "layout_mode", width=34)
             self.lay_info = ttk.Label(f, text="", style="Dim.TLabel", justify="left", wraplength=290)
@@ -5774,7 +5774,7 @@ class ProfilePanel(ttk.Frame):
         for k in SCALE_DEFAULT:
             st[k] = round(lim(st[k], 0.5, 3.0), 2)
         for k in OP_DEFAULT:
-            st["op_" + k] = round(lim(st["op_" + k], 0.2, 1.0), 2)
+            st["op_" + k] = round(lim(st["op_" + k], 0.0, 1.0), 2)
         st["fuel_reserve"] = self.num("fuel_reserve", 0.0)
         st["ve_reserve"] = self.num("ve_reserve", 0.0)
         st["fuel_pit_laps"] = self.num("fuel_pit_laps", 1.0)
@@ -6370,7 +6370,7 @@ class ProfilePanel(ttk.Frame):
         self.f_big = mk(max(14, fs * 1.9), True)
 
     def compute_theme(self, key="standings"):
-        op = max(0.2, min(1.0, self.num("op_" + key, 0.94))) if key in OP_DEFAULT else 0.94
+        op = max(0.0, min(1.0, self.num("op_" + key, 0.94))) if key in OP_DEFAULT else 0.94
         background = self.mode_val("opacity_mode") == "background"
         whole = not background and key not in ("radar", "lights", "limiter", "alerts", "bestlap")
         if background and key not in ("radar", "lights", "limiter", "alerts", "bestlap"):
@@ -6987,7 +6987,7 @@ class ProfilePanel(ttk.Frame):
         ttk.Label(f, text=tr(name), style="Head.TLabel").grid(row=r, column=0, columnspan=3, sticky="w", pady=(0, 4))
         self.tg(f, None, "Показывать это окно", self.v[e])
         if ("op_" + e) in self.v:
-            self.slider(f, None, "Непрозрачность", self.v["op_" + e], 0.2, 1.0, lambda x: f"{x * 100:.0f}%")
+            self.slider(f, None, "Непрозрачность", self.v["op_" + e], 0.0, 1.0, lambda x: f"{x * 100:.0f}%")
         sk = self.SCALE_KEY.get(e, "scale_" + e)
         if sk in self.v:
             self.slider(f, None, "Размер", self.v[sk], 0.5, 3.0, lambda x: f"{x:.2f}×")
@@ -7186,9 +7186,9 @@ class ProfilePanel(ttk.Frame):
         pts = [x + r, y, x + w - r, y, x + w, y, x + w, y + r, x + w, y + h - r, x + w, y + h,
                x + w - r, y + h, x + r, y + h, x, y + h, x, y + h - r, x, y + r, x, y]
         if r:
-            self.canvas.create_polygon(pts, smooth=True, fill=t, outline=self.th["accent"] if st == "accent" else self.th["border"])
+            self.canvas.create_polygon(pts, smooth=True, fill=t, outline=self.th["accent"] if st == "accent" and self.th["border"] != UI_BG else self.th["border"])
         else:
-            self.canvas.create_rectangle(x, y, x + w, y + h, fill=t, outline=self.th["accent"] if st == "accent" else self.th["border"])
+            self.canvas.create_rectangle(x, y, x + w, y + h, fill=t, outline=self.th["accent"] if st == "accent" and self.th["border"] != UI_BG else self.th["border"])
 
     @staticmethod
     def rr(c, x1, y1, x2, y2, r, fill, outline=""):
@@ -7433,9 +7433,9 @@ class ProfilePanel(ttk.Frame):
         cx, cy, r = x + w / 2, y + h / 2, min(w, h) / 2 - 3
         c.create_oval(cx - r, cy - r, cx + r, cy + r, outline="#7c8696", width=2)
         for f in (0.33, 0.66):
-            c.create_oval(cx - r * f, cy - r * f, cx + r * f, cy + r * f, outline="#3b4350", dash=(2, 4))
-        c.create_line(cx - r, cy, cx + r, cy, fill="#3b4350", dash=(2, 4))
-        c.create_line(cx, cy - r, cx, cy + r, fill="#3b4350", dash=(2, 4))
+            c.create_oval(cx - r * f, cy - r * f, cx + r * f, cy + r * f, outline="#252c36", dash=(1, 8))
+        c.create_line(cx - r, cy, cx + r, cy, fill="#252c36", dash=(1, 9))
+        c.create_line(cx, cy - r, cx, cy + r, fill="#252c36", dash=(1, 9))
         c.create_rectangle(cx - 4, cy - 9, cx + 4, cy + 9, fill="#ffffff", outline=th["accent"])
         c.create_rectangle(cx - 22, cy - 26, cx - 14, cy - 8, fill="#ff3b30", outline="#0d1117")
         c.create_rectangle(cx + 16, cy + 30, cx + 24, cy + 48, fill="#2ee26d", outline="#0d1117")
@@ -7586,7 +7586,7 @@ class ProfilePanel(ttk.Frame):
         c.create_polygon(wx + 8, wy - 9, wx + 1, wy - 1, wx + 4, wy - 1, wx - 6, wy + 9, wx - 2, wy + 1, wx - 4, wy + 1, fill="#6cb8ff", outline="")
 
     def pv_plate_col(self):
-        op = max(0.2, min(1.0, self.num("op_trackmap", 0.6)))
+        op = max(0.0, min(1.0, self.num("op_trackmap", 0.6)))
         return mix(UI_BG, "#0b0e13", op)
 
     def d_map(self, x, y, w, h):
@@ -11985,6 +11985,7 @@ class LTSPage(ScrollPage):
         self.car_ids = [""]
         self.car = ""
         self.track_ids = ["auto"]
+        self.source = "auto"
         self.track = "auto"
         self.mode = "Race"
         self.next_poll = 0
@@ -12013,17 +12014,32 @@ class LTSPage(ScrollPage):
         self.status.pack(anchor="w", pady=(10, 4))
         self.progress = ttk.Progressbar(row, mode="determinate")
         self.progress.pack(fill="x", pady=(0, 5))
-        ttk.Button(row, text="Сводка из боксов", command=lambda: self.submit("pit", "pit")).pack(anchor="w")
+        sources = ttk.Frame(row, style="Card.TFrame")
+        sources.pack(fill="x")
+        ttk.Button(sources, text="Сводка из боксов", command=lambda: self.submit("pit", "pit")).pack(side="left")
+        self.dam_btn = ttk.Button(sources, text="DAMPlugin", command=self.setup_dam)
+        self.dam_btn.pack(side="left", padx=8)
+        self.tel_var = tk.BooleanVar(value=self.app.cfg.get("telemetry", True))
+        ttk.Checkbutton(sources, text="Запись лаунчера", variable=self.tel_var, command=self.toggle_recording).pack(side="left", padx=4)
+        self.base_btn = ttk.Button(sources, text="Сетап выезда…", command=self.choose_source_setup)
+        self.base_btn.pack(side="left", padx=8)
+        self.plugin_status()
+        ttk.Label(row, text="Лаунчер пишет круги с оверлеем. Для расчёта выбери исходный SVM выезда A. DAMPlugin сохраняет его автоматически.",
+                  style="CardDim.TLabel", wraplength=950).pack(anchor="w", pady=(5, 0))
         self.pit_status = ttk.Label(row, text="", wraplength=950, style="CardDim.TLabel")
         self.pit_status.pack(anchor="w")
         self.log_summary = ttk.Label(row, text="", wraplength=950, style="CardDim.TLabel")
         self.log_summary.pack(anchor="w")
         path_row = ttk.Frame(row, style="Card.TFrame"); path_row.pack(fill="x", pady=(6, 0))
         ttk.Button(path_row, text="Папка LTS…", command=self.choose_lts_path).pack(side="left", padx=(0, 8))
-        self.car_box = ttk.Combobox(path_row, state="readonly", width=23, values=["Авто · машина из LOG"])
+        self.car_box = ttk.Combobox(path_row, state="readonly", width=23, values=["Авто · машина из записи"])
         self.car_box.current(0)
         self.car_box.bind("<<ComboboxSelected>>", self.change_car)
         self.car_box.pack(side="left", padx=(0, 8))
+        self.source_box = ttk.Combobox(path_row, state="readonly", width=17, values=["Авто · источник", "Лаунчер", "DAMPlugin"])
+        self.source_box.current(("auto", "local", "dam").index(self.source))
+        self.source_box.bind("<<ComboboxSelected>>", self.change_source)
+        self.source_box.pack(side="left", padx=(0, 8))
         self.path_label = ttk.Label(path_row, text=str(self.client.path), style="CardDim.TLabel", width=28)
         self.path_label.pack(side="left", fill="x", expand=True)
         metrics = launcher_card_section(body, "Профили сетапов")
@@ -12074,6 +12090,63 @@ class LTSPage(ScrollPage):
         self.feedback.pack(fill="x")
         self.render_data()
         self.next_poll = 0
+
+    def toggle_recording(self):
+        value = bool(self.tel_var.get())
+        self.app.cfg["telemetry"] = value
+        prefs = getattr(self.app, "settings_page", None)
+        if prefs and "telemetry" in getattr(prefs, "v", {}):
+            prefs.v["telemetry"].set(value)
+        self.app.save_cfg()
+        self.status.configure(text="Запись включена. Запусти оверлей и проедь полный круг." if value else "Запись новых кругов выключена.")
+
+    def plugin_status(self):
+        try:
+            state = lts.dam_status(self.root_dir())
+        except Exception:
+            state = "Проверить DAMPlugin"
+        self.dam_btn.configure(text=state)
+
+    def setup_dam(self):
+        if self.busy or self.pending: return
+        try:
+            root = self.root_dir()
+            rf2_require_closed()
+            action = lts.dam_status(root)
+            if action == "DAMPlugin установлен":
+                mb_info("DAMPlugin", f"Плагин установлен в {root}.\nДля записи лаунчера включи «Запись лаунчера» и запусти оверлей.")
+                return
+            if not mb_yesno("DAMPlugin", f"{action} для rFactor 2?\n\n{root}\n\nЕсли DLL отсутствует, лаунчер скачает DAMPlugin 0.931 с форума Studio 397. Будут включены автозапись и сохранение SVM без времени в имени. Изменяемые настройки сохранятся в .bak."):
+                return
+        except Exception as exc:
+            self.status.configure(text=str(exc))
+            return
+        self.busy = True
+        self.update_buttons()
+        self.status.configure(text="Проверяю и устанавливаю DAMPlugin…")
+        def install():
+            try:
+                result = lts.install_dam(root, rf2_require_closed)
+                self.client.close()
+                self.responses.put(("dam", result, None))
+            except Exception as exc:
+                self.responses.put(("dam", None, str(exc)))
+        threading.Thread(target=install, daemon=True).start()
+
+    def choose_source_setup(self):
+        sessions = (self.data or {}).get("sessions", [])
+        idx = self.a_box.current()
+        if not 0 <= idx < len(sessions): return
+        session = sessions[idx]
+        try:
+            name = filedialog.askopenfilename(parent=self, title="Сетап, с которым ты проехал этот выезд",
+                                              initialdir=str(Path(self.root_dir()) / "UserData/player/Settings"),
+                                              filetypes=[("rFactor 2", "*.svm")])
+            if not name: return
+            lts.attach_setup(self.client.path, session, name)
+            self.scan(True, session["id"])
+        except Exception as exc:
+            self.status.configure(text=str(exc))
 
     def choose_lts_path(self):
         directory = filedialog.askdirectory(parent=self, title="Папка автономного Yassno LTS", initialdir=str(self.client.path))
@@ -12133,8 +12206,17 @@ class LTSPage(ScrollPage):
         index = self.a_box.current()
         return sessions[index].get("id") if 0 <= index < len(sessions) else None
 
+    def change_source(self, event=None):
+        self.source = ("auto", "local", "dam")[self.source_box.current()]
+        self.data = None
+        self.car = ""
+        self.car_box.current(0)
+        self.render_data()
+        self.scan(True)
+
     def selection(self):
-        return self.track + ("~" + self.car if self.car else "")
+        prefix = {"auto": "", "local": "TEL_", "dam": "DAM_"}[self.source]
+        return prefix + self.track + ("~" + self.car if self.car else "")
 
     def change_car(self, event=None):
         i = self.car_box.current()
@@ -12165,7 +12247,11 @@ class LTSPage(ScrollPage):
                 return
             self.busy = False
             if hasattr(self, "status") and self.status.winfo_exists():
-                if kind == "pit":
+                if kind == "dam":
+                    self.status.configure(text=error or result)
+                    self.plugin_status()
+                    self.saved = bool(error)
+                elif kind == "pit":
                     self.pit_status.configure(text=error or result.get("error") or f"{result.get('file', '')} · {result.get('time', '—')} · {result.get('liters', '—')} л · крылья {result.get('front', '—')} / {result.get('rear', '—')}")
                 elif error:
                     self.status.configure(text=error)
@@ -12189,6 +12275,8 @@ class LTSPage(ScrollPage):
                 self.update_buttons()
             self.next_poll = time.monotonic() + (1.2 if self.pending else 15)
         except queue.Empty: pass
+        if self.winfo_viewable() and hasattr(self, "tel_var") and self.tel_var.get() != self.app.cfg.get("telemetry", True):
+            self.tel_var.set(self.app.cfg.get("telemetry", True))
         if self.winfo_viewable() and hasattr(self, "status") and not self.busy and not self.saved and time.monotonic() >= self.next_poll:
             self.scan()
         self.after(350, self.poll)
@@ -12200,6 +12288,9 @@ class LTSPage(ScrollPage):
             b.configure(state="disabled" if self.busy or self.pending or (b in (self.night_btn, self.choose_btn) and not available) else "normal")
         self.track_box.configure(state="disabled" if self.busy or self.pending else "readonly")
         self.car_box.configure(state="disabled" if self.busy or self.pending else "readonly")
+        self.source_box.configure(state="disabled" if self.busy or self.pending else "readonly")
+        self.dam_btn.configure(state="disabled" if self.busy or self.pending else "normal")
+        self.base_btn.configure(state="normal" if not self.busy and not self.pending and (self.data or {}).get("source") == "launcher" else "disabled")
         self.stop_btn.configure(state="normal" if self.pending and not self.busy else "disabled")
         self.install_btn.configure(state="normal" if available else "disabled")
         self.export_btn.configure(state="normal" if available else "disabled")
@@ -12210,11 +12301,11 @@ class LTSPage(ScrollPage):
             if self.car and self.car not in cars:
                 cars[self.car] = d.get("carName") or self.car
             self.car_ids = ["", *cars]
-            self.car_box.configure(values=["Авто · машина из LOG", *cars.values()])
+            self.car_box.configure(values=["Авто · машина из записи", *cars.values()])
             self.car_box.current(self.car_ids.index(self.car) if self.car in self.car_ids else 0)
         options = d.get("options") or []
         if options: self.track_ids = ["auto"] + [item[0] for item in options]
-        names = ["Авто · последний LOG"] + [item[1] for item in options]
+        names = ["Авто · последний выезд"] + [item[1] for item in options]
         if options or not self.track_box.cget("values"):
             self.track_box.configure(values=names)
             self.track_box.current(self.track_ids.index(self.track) if self.track in self.track_ids and options else 0)
@@ -12242,12 +12333,19 @@ class LTSPage(ScrollPage):
         self.feedback.delete(*self.feedback.get_children())
         if not v:
             self.title.configure(text=" · ".join(filter(None, (d.get("track", "Ожидаю данные"), d.get("carName")))))
+            if d.get("summary"):
+                summary = d["summary"]
+                fuel = summary.get("burn")
+                self.info.configure(text=f"Запись лаунчера · {summary['laps']} кр. · лучший {summary['best']:.3f} с · максимум {summary['speed']:.1f} км/ч")
+                self.detail.configure(text=f"Расход {fuel:.2f} л/круг" if fuel else "Нет расхода топлива")
+                self.engineering.configure(text="\n".join(d.get("errors", [])[:2]))
+                return
             self.info.configure(text="Нет рассчитанного профиля")
             self.engineering.configure(text="\n".join(d.get("errors", [])[:3]))
             self.detail.configure(text="")
             return
         self.title.configure(text=f"{d.get('track')} · {d.get('carName', 'AOS RP 94')} · {self.MODES[mode]} · {v['liters']} л · Δ {v['expected']:+.3f} с")
-        self.info.configure(text=f"{report.get('count', 0):,} вариантов · {report.get('runs', 0):,} прогонов · калибровка {report.get('train', 0)} выездов · ошибка {report.get('err', 0):+.3f} с. Результат требует проверки на трассе.")
+        self.info.configure(text=("Лаунчер · ручной SVM · " if d.get("source")=="launcher" else "DAMPlugin · ") + f"{report.get('count', 0):,} вариантов · {report.get('runs', 0):,} прогонов · калибровка {report.get('train', 0)} выездов · ошибка {report.get('err', 0):+.3f} с. Результат требует проверки на трассе.")
         for change in v.get("changes", []) or [("Оставить базу", "—", "—")]: self.changes.insert("", "end", values=change)
         fuel = report.get("burn") or 0
         self.detail.configure(text=f"Расход {fuel:.2f} л/круг · {report.get('measured', 0)} кругов · {len(d.get('sessions', []))} выездов" + (" · глубокий поиск" if report.get("deep") else ""))

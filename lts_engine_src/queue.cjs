@@ -12,7 +12,7 @@ const pauses={
 }
 const opts={windowsHide:true,cwd:__dirname,stdio:['ignore','pipe','pipe']}
 function request(k,manual=false,id,mode='normal',limit=0){
- if(!/^(auto|Jerez|Suzuka|AOS_[A-Za-z0-9_]+)(~[A-Z]+_RP94_\d{2})?$/.test(k))throw Error('track')
+ if(!/^(?:TEL_|DAM_)?(auto|Jerez|Suzuka|AOS_[A-Za-z0-9_]+)(~[A-Z]+_RP94_\d{2})?$/.test(k))throw Error('track')
  if(mode==='stop'&&active){active.stop();lastBlocked=Date.now();dirty=false}
  if(mode==='saved'){
  const nightKey=cache.get(k)?.scope
@@ -27,9 +27,9 @@ function request(k,manual=false,id,mode='normal',limit=0){
  }
 
  if(!cache.has(k)){
- try{const d=JSON.parse(fs.readFileSync(file(k),'utf8'));cache.set(k,d.car&&d.report?.variants?d:null)}catch{cache.set(k,null)}
+ try{const d=JSON.parse(fs.readFileSync(file(k),'utf8'));cache.set(k,d.car&&(d.report?.variants||d.summary)?d:null)}catch{cache.set(k,null)}
  }
- if(!active&&mode!=="stop"&&(manual||dirty||!cache.get(k)?.report)&&(manual||Date.now()-lastBlocked>30000))start(k,id,mode==="night",limit)
+ if(!active&&mode!=="stop"&&(manual||dirty||!cache.get(k)?.report&&!cache.get(k)?.summary)&&(manual||Date.now()-lastBlocked>30000))start(k,id,mode==="night",limit)
  return {status,preview:preview?.key===k?preview.data:undefined,pending:!!active||!!preview?.reading,deep:active?.deep,progress:active?.progress,data:cache.get(k)}
 }
 function start(k,id,deep,limit){
@@ -81,9 +81,10 @@ function start(k,id,deep,limit){
 
  cache.set(k,result)
  if(result.id&&result.car&&!id&&!deep){
-  cache.set(result.id+'~'+result.car,result)
+  cache.set((k.match(/^(?:TEL|DAM)_/)?.[0]||'')+result.id+'~'+result.car,result)
   if(k==='auto')cache.set(result.id,result)
  }
+ if(result.summary)return end(result.report?'Телеметрия лаунчера · расчёт от выбранного SVM':'Телеметрия лаунчера · '+result.errors[0])
  const latestError=result.errors?.[0]
  if(!result.sessions?.length)return end(latestError||'Нет полных кругов')
  const skipped=latestError&&latestError.split(' — ')[0]>result.sessions[0].file
@@ -96,4 +97,11 @@ try{fs.watch(log,{persistent:false},(_,n)=>{
  if(!n||!/\.(ldx?|svm)$/i.test(n))return
  clearTimeout(wait);wait=setTimeout(()=>{dirty=true},6000).unref()
 }).on('error',()=>{dirty=true})}catch{}
+if(process.env.YASSNO_STATS)try{
+ fs.watch(path.join(process.env.YASSNO_STATS,'tel'),{persistent:false,recursive:true},(_,n)=>{
+  if(n&&/^rf2_.*\.json\.gz$/i.test(n)){
+   clearTimeout(wait);wait=setTimeout(()=>{dirty=true},6000).unref()
+  }
+ }).on('error',()=>{dirty=true})
+}catch{}
 module.exports={request,running:()=>!!active}

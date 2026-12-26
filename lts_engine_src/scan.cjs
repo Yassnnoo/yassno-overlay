@@ -29,7 +29,7 @@ function metadata(txt){
 }
 function recordingIssue(files){
  if(!fs.existsSync(log)||!files.length){
-  if(!dam&&!fs.existsSync(path.join(game,'Bin64','Plugins','DAMPlugin.dll')))return 'Не найден DAMPlugin. Для LTS нужна запись телеметрии DAMPlugin.'
+  if(!dam&&!fs.existsSync(path.join(game,'Bin64','Plugins','DAMPlugin.dll')))return 'Включи «Запись лаунчера» и проедь полный круг с оверлеем. Для автозаписи сетапа нажми «Установить DAMPlugin». '
   if(setting('Active on startup')==='2')return 'Автозапись DAMPlugin выключена. Включи запись перед выездом.'
   return 'Пока нет записей DAMPlugin. Вернись в боксы и дождись сохранения LOG.'
  }
@@ -139,17 +139,34 @@ function catalog(){
  return entries
 }
 function scan(choice='auto'){
- const [trackChoice,wanted]=choice.split('~')
+ const sourceMode=choice.match(/^(TEL|DAM)_/)?.[1]
+ const [trackChoice,wanted]=choice.replace(/^(TEL|DAM)_/,'').split('~')
  if(wanted&&!grid.has(wanted))throw Error('Нет такой машины AOS RP 94')
- const files=logFiles()
- if(!files.length)throw Error(recordingIssue(files))
- const logs=files.filter(n=>/\.ld$/i.test(n)).map(file=>({file,mtime:fs.statSync(path.join(log,file)).mtimeMs})).sort((a,b)=>b.mtime-a.mtime)
- if(!logs.length)throw Error(recordingIssue(files))
+ let files=[]
+ if(sourceMode!=='TEL'){
+  try{files=logFiles()}catch(e){if(sourceMode==='DAM')throw e}
+ }
+
+ const logs=files.filter(n=>/\.ld$/i.test(n)).flatMap(file=>{
+  try{return [{file,mtime:fs.statSync(path.join(log,file)).mtimeMs}]}catch{return []}
+ }).sort((a,b)=>b.mtime-a.mtime)
+
  const entries=catalog(),options=Object.entries(entries).map(([id,t])=>[id,t.name])
  const byCar=new Map(),issues=[]
  if(!Object.keys(entries).length)throw Error('Не найдены трассы AOS. Проверь Installed/Locations и Bin64/ModMgr.exe.')
 
  let id=trackChoice==='auto'?null:Object.keys(entries).find(k=>k===trackChoice||entries[k].name===trackChoice)
+ const own=require('./telemetry.cjs')
+ const records=sourceMode==='DAM'?[]:own.listSessions(entries,id,null)
+ const recorded=new Map()
+ for(const entry of records){
+  if(!recorded.has(entry.id))recorded.set(entry.id,new Map())
+  const map=recorded.get(entry.id)
+  if(!map.has(entry.car))map.set(entry.car,[])
+  const list=map.get(entry.car)
+  if(list.length<12)list.push(entry)
+ }
+ let newest=0
  for(const row of logs){
   const key=id||Object.keys(entries).find(k=>row.file.includes(' - '+entries[k].title+' - '))
   if(!key||!row.file.includes(' - '+entries[key].title+' - '))continue
@@ -162,15 +179,26 @@ function scan(choice='auto'){
    if(trackChoice!=='auto'||(wanted&&wanted!==car))continue
    id=key
   }
+  newest ||= row.mtime
   if(!byCar.has(car))byCar.set(car,[])
   const group=byCar.get(car)
   if(group.length<32)group.push(row)
  }
- const cars=[...byCar.keys()].map(k=>[k,grid.get(k).name])
+ const lastLocal=records.find(r=>!wanted||wanted===r.car)
+ if(lastLocal&&trackChoice==='auto'&&lastLocal.stamp>newest){
+  const next=lastLocal.id
+  if(next!==id)byCar.clear()
+  id=next
+ }
+ const ownCars=recorded.get(id)||new Map()
+ for(const code of ownCars.keys())if(!byCar.has(code))byCar.set(code,[])
+ const recent=code=>Math.max(ownCars.get(code)?.[0]?.stamp||0,byCar.get(code)?.[0]?.mtime||0)
+ const cars=[...byCar.keys()].sort((a,b)=>recent(b)-recent(a)).map(k=>[k,grid.get(k).name])
  const car=wanted||cars[0]?.[0],carName=grid.get(car)?.name
+ if(!id&&sourceMode==='TEL')issues.push('Нет записей лаунчера AOS RP 94. Включи запись, запусти оверлей и заверши полный круг.')
  if(!id)return {track:'Нет трассы AOS',options,cars,line:[],length:0,sessions:[],setups:[],errors:[issues[0]||recordingIssue(files)]}
  // Keep the original Ferrari history at the pre-multi-car location.
- const scope=car==='FERRARI_RP94_27'?id:id+'_'+car
+ let scope=car==='FERRARI_RP94_27'?id:id+'_'+car
  const {file:aiw,name:track,folder}=entries[id]
  const garages=[folder].map(n=>path.join(game,'UserData/player/Settings',n))
  const line=require('./track.cjs')(aiw)
@@ -201,7 +229,22 @@ function scan(choice='auto'){
  sessions.push({...rest,stamp:st.mtimeMs,id:require('crypto').createHash('sha256').update(file+signature).digest('hex').slice(0,16),file,name:setups.find(s=>s.signature===signature)?.name||'SVM из LOG'})
  }catch(e){errors.push(file+' — '+(e.code||e.message))}
  }
+ // Prefer paired DAM logs when the overlay also recorded the same outing.
+ let source='dam'
+ const local=ownCars.get(car)||[]
+ if(local.length&&(!sessions.length||local[0].stamp>sessions[0].stamp+180000)){
+  const ownSessions=[]
+  for(const entry of local){
+   try{ownSessions.push(own.outing(entry,length,parse))}catch(e){if(!sessions.length)errors.push(e.message)}
+  }
+  if(ownSessions.length&&(!sessions.length||ownSessions[0].stamp>sessions[0].stamp+180000)){
+   sessions=ownSessions
+   source='launcher'
+   scope+='_launcher'
+   errors=[]
+  }
+ }
  if(!sessions.length&&!errors.length)errors.push('Нет подходящих полных кругов '+(carName||'AOS RP 94')+' на этой трассе')
- return {track,id,options,car,carName,cars,scope,line,length,sessions,errors,setups:setups.map(({signature,...s})=>s)}
+ return {source,track,id,options,car,carName,cars,scope,line,length,sessions,errors,setups:setups.map(({signature,...s})=>s)}
 }
 module.exports={parse,catalog,setup,scan,session,log,game,logFiles,metadata,recordingIssue}

@@ -38,7 +38,7 @@ Standings Overlay (v5) — таблица результатов поверх Le
     Ctrl+Shift+Y  — вид шин (подробная / компактная / износ)
 Нужен режим игры «Окно без рамки» (Borderless) или «В окне».
 """
-APP_VERSION = "4.0.16"
+APP_VERSION = "4.0.17"
 import argparse
 import bisect
 import collections
@@ -1735,6 +1735,11 @@ class BgCanvas(tk.Canvas):
     def _mirror(self, kind, a, kw):
         """Подложку рисуем в нижнем окне с настоящей полупрозрачностью, а в этом окне она становится «прозрачным» цветом KEY.
         Фигуры только запоминаем: окно-подложка перерисовывается лишь когда они реально изменились (иначе лишние перерисовки и лаги)."""
+        if self.back is not None and getattr(self, "_back_alpha", None) == 0:
+            if kw.get("outline") == BORDER:
+                kw = dict(kw, outline="")
+            if kw.get("fill") == BORDER:
+                return dict(kw, fill=KEY)
         if self.back is not None and self._surface(kw.get("fill")):
             kw2 = dict(kw)
             kw2["outline"] = ""
@@ -1917,6 +1922,7 @@ class BgCanvas(tk.Canvas):
         self.back = self._back_cv
         if fresh:
             self._rec_applied = None
+        changed_zero = (alpha == 0) != (getattr(self, "_back_alpha", None) == 0)
         if alpha != getattr(self, "_back_alpha", None):
             try:
                 self.back_top.attributes("-alpha", alpha)
@@ -1924,8 +1930,8 @@ class BgCanvas(tk.Canvas):
             except tk.TclError:
                 pass
         self.back_sync()
-        self.back_vis(True)
-        return fresh
+        self.back_vis(alpha > 0)
+        return fresh or changed_zero
 
     def back_off(self):
         if self.back is not None:
@@ -1942,7 +1948,7 @@ class BgCanvas(tk.Canvas):
         if bt is None:
             return
         try:
-            if show and self.back_want and self.back is not None and self.winfo_toplevel().state() != "withdrawn":
+            if show and self.back_want and self.back is not None and getattr(self, "_back_alpha", None) != 0 and self.winfo_toplevel().state() != "withdrawn":
                 bt.deiconify()
                 self.back_restack()
             else:
@@ -2388,7 +2394,8 @@ class RelativeWindow:
     def opf(self):
         """Множитель прозрачности для окон со своей логикой прозрачности (радар, огни, лимитер)."""
         try:
-            return max(0.1, min(1.0, float(self.main.cfg.get("op_" + self.ON, 1.0))))
+            value = max(0.0, min(1.0, float(self.main.cfg.get("op_" + self.ON, 1.0))))
+            return value if self.main.locked or value else 0.45
         except (TypeError, ValueError):
             return 1.0
 
@@ -3934,7 +3941,7 @@ class RadarWindow(RelativeWindow):
         rr = self.diam / 2 * S
         rng = self.range_m()
         k = (rr - 6 * S) / rng
-        ring, faint = "#7c8696", "#3b4350"
+        ring, faint = "#7c8696", "#252c36"
         bg = self._radar_layers
         if bg is None or bg[0] != (W, locked):
             base = Image.new("RGBA", (N, N), (0, 0, 0, 0))
@@ -3944,14 +3951,14 @@ class RadarWindow(RelativeWindow):
             d.ellipse((cx - rr + 3 * S, cy - rr + 3 * S, cx + rr - 3 * S, cy + rr - 3 * S), outline=ring, width=2 * S)
             for f in (1 / 3, 2 / 3):                                    # пунктирные круги
                 r = (rr - 3 * S) * f
-                step = 7 * S / r * 180 / math.pi
+                step = 10 * S / r * 180 / math.pi
                 a0 = 0.0
                 while a0 < 360:
-                    d.arc((cx - r, cy - r, cx + r, cy + r), a0, a0 + step * 2 / 7, fill=faint, width=S)
+                    d.arc((cx - r, cy - r, cx + r, cy + r), a0, a0 + step / 10, fill=faint, width=S)
                     a0 += step
-            for t in range(int(6 * S), int(2 * rr - 6 * S), 8 * S):         # пунктирный крест
-                d.line((cx - rr + t, cy, cx - rr + t + 2 * S, cy), fill=faint, width=S)
-                d.line((cx, cy - rr + t, cx, cy - rr + t + 2 * S), fill=faint, width=S)
+            for t in range(int(6 * S), int(2 * rr - 6 * S), 10 * S):         # пунктирный крест
+                d.line((cx - rr + t, cy, cx - rr + t + S, cy), fill=faint, width=S)
+                d.line((cx, cy - rr + t, cx, cy - rr + t + S), fill=faint, width=S)
             box0 = (cx - rr + 3 * S, cy - rr + 3 * S, cx + rr - 3 * S, cy + rr - 3 * S)
             arcs = {}
             for nm, (a1, a2) in (("L", (142, 218)), ("R", (-38, 38))):      # красные дуги сбоку тоже готовим заранее (толстая дуга считается долго)
@@ -4018,16 +4025,16 @@ class RadarWindow(RelativeWindow):
         rr = self.diam / 2
         rng = self.range_m()
         k = (rr - 6) / rng
-        ring, faint = "#7c8696", "#3b4350"
+        ring, faint = "#7c8696", "#252c36"
         if not self.main.locked:                             # подложка, чтобы окно можно было схватить мышью
             c.create_oval(cx - rr, cy - rr, cx + rr, cy + rr, fill="#10151d", outline="")
             c.create_text(cx, cy - rr * 0.55, text="тяните мышью", fill=DIM, font=self.main.small)
         c.create_oval(cx - rr + 3, cy - rr + 3, cx + rr - 3, cy + rr - 3, outline=ring, width=2)
         for f in (1 / 3, 2 / 3):
             r = (rr - 3) * f
-            c.create_oval(cx - r, cy - r, cx + r, cy + r, outline=faint, dash=(2, 5))
-        c.create_line(cx - rr + 6, cy, cx + rr - 6, cy, fill=faint, dash=(2, 6))
-        c.create_line(cx, cy - rr + 6, cx, cy + rr - 6, fill=faint, dash=(2, 6))
+            c.create_oval(cx - r, cy - r, cx + r, cy + r, outline=faint, dash=(1, 9))
+        c.create_line(cx - rr + 6, cy, cx + rr - 6, cy, fill=faint, dash=(1, 9))
+        c.create_line(cx, cy - rr + 6, cx, cy + rr - 6, fill=faint, dash=(1, 9))
         if me is None:
             c.create_text(cx, cy + rr * 0.45, text="радар", fill=DIM, font=self.main.small)
         # машины рядом сбоку — красные дуги слева/справа
@@ -5277,7 +5284,7 @@ class SimpleWindow(RelativeWindow):
             op = m.op(self.ON, m.cfg["alpha"])
             mode = m.cfg.get("opacity_mode", "background" if m.cfg.get("op_bg_only", True) else "window")
             bg_only = self.rounded and mode == "background"
-            background = (BG, HDR_BG, ROW_A, ROW_B, ME_BG)
+            background = (BG, HDR_BG, ROW_A, ROW_B, ME_BG, BORDER)
             native.submit_panel(self.NATIVE_PANEL, (self.top.winfo_rootx(), self.top.winfo_rooty()), (self.width, self.height),
                                 255 if bg_only else round(op * 255), commands, background,
                                 round(min(1.0, op / .94) * 255) if bg_only else 255)
@@ -7382,16 +7389,14 @@ class Overlay:
             self.cfg["font"] = max(8, min(28, self.cfg["font"] + int(delta)))
             self.rebuild()
         else:
-            self.cfg["alpha"] = round(max(0.3, min(1.0, self.cfg["alpha"] + delta)), 2)
+            self.cfg["alpha"] = round(max(0.0, min(1.0, self.cfg["alpha"] + delta)), 2)
             self.set_alpha(self.cfg["alpha"])
         self.save()
 
     def op(self, key, value):
-        """Прозрачность окна: 0 — скрыто, иначе своя настройка op_<окно> или общая."""
-        if not value:
-            return 0.0
+        """Непрозрачность фона или окна, в зависимости от выбранного режима."""
         try:
-            return max(0.1, min(1.0, float(self.cfg.get("op_" + key, value))))
+            return max(0.0, min(1.0, float(self.cfg.get("op_" + key, value))))
         except (TypeError, ValueError):
             return value
 
@@ -7418,13 +7423,15 @@ class Overlay:
             canvas.back_vis(False)
             return
         canvas.back_want = True
+        if not self.locked and op == 0:
+            op = 0.45  # Keep a grab surface while moving an invisible panel.
         mode = self.cfg.get("opacity_mode")
         if mode not in ("background", "window"):
             mode = "background" if self.cfg.get("op_bg_only", True) else "window"
         background = mode == "background" and self.rounded and self.locked
         coverage = min(1.0, op / 0.94)
         if background and coverage < 0.985:
-            changed = canvas.back_on(max(0.1, coverage))
+            changed = canvas.back_on(coverage)
         else:
             changed = canvas.back is not None
             if changed:
@@ -7444,7 +7451,7 @@ class Overlay:
         return True
 
     def set_alpha(self, value=None):
-        base = value or self.cfg["alpha"]
+        base = self.cfg["alpha"] if value is None else value
         self.apply_op(self.root, self.canvas, self.hid("standings") or not self.cfg.get("standings", True),
                       self.op("standings", base), lambda: setattr(self, "_sig", None))
         for w in self.subs:

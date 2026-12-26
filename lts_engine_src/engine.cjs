@@ -45,20 +45,32 @@ function analyze(choice,id,options={}){
  if(!sessions.length)return data
  const selected=id?sessions.find(s=>s.id===id):null
  if(id&&!selected)throw Error('Заезд изменился или больше не доступен')
+ if(rest.source==='launcher'){
+  const fast=sessions.slice().sort((a,b)=>a.t-b.t)[0]
+  const burn=require('./telemetry.cjs').median(sessions.flatMap(s=>s.laps.map(l=>l.burn)))
+  data.summary={best:fast.t,speed:fast.max,burn,laps:sessions.reduce((count,r)=>count+r.lapCount,0)}
+  const usable=sessions.filter(s=>s.z&&s.laps.length&&s.fuel>0)
+  if(selected&&!usable.includes(selected)||!usable.length){
+   const ref=selected||fast
+   data.errors.unshift(ref.z?'Для расчёта нужен измеренный расход топлива.':'Выбери выезд A и укажи исходный сетап кнопкой «Сетап выезда…».')
+   return data
+  }
+  sessions=usable
+ }
  const refSession=selected||sessions[0]
 
  require('./physics.cjs').prepare(rest.car)
  model=require('./model.cjs')
  const {conditions,profile,evaluate,fit,learn}=require('./learn.cjs')
  const pool=sessions.filter(a=>conditions(a,refSession)).sort((a,b)=>a.t-b.t)
- const a=selected||pool[0],source=fs.readFileSync(path.join(log,a.file.slice(0,-3)+'.svm'),'utf8')
+ const a=selected||pool[0],source=fs.readFileSync(a.source==='launcher'?require('./telemetry.cjs').basePath(a.id):path.join(log,a.file.slice(0,-3)+'.svm'),'utf8')
  if(require('./scan.cjs').parse(source).car!==rest.car)throw Error('Машина в исходном SVM изменилась')
  model.setReference(a.z)
  const train=pool.filter(s=>s!==a&&s.t<pool[0].t*1.04).slice(0,4)
  if(!train.length)train.push(a)
  const cal=fit(line,train),check=profile(line,a,evaluate(line,a,cal))
  const journal=require('./journal.cjs')
- const history=journal.history(rest.scope,sessions)
+ const history=rest.source==='launcher'?sessions:journal.history(rest.scope,sessions)
  const learning=learn(history.filter(s=>conditions(a,s)).sort((x,y)=>x.t-y.t),a,controls,line,cal)
  learning.corrections=journal.corrections(rest.scope,a,history,controls)
  const {results,...stats}=require('./search.cjs').search({line,cal,a,pool,controls,learning,...options})

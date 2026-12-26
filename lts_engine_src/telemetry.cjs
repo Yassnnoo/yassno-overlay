@@ -43,3 +43,91 @@ function extract({starts,hz,o,v,i,end,t}){
  wheels:corner.map(c=>({low:percentile(c.height,.02),pressure:median(c.pressure),travel:percentile(c.travel,.98),rate:percentile(c.rate.map(Math.abs),.9)}))}
 }
 module.exports={extract,avg,median}
+
+// stats/tel is written by the overlay. Only the guarded worker decompresses laps.
+const fs=require('node:fs'),path=require('node:path'),zlib=require('node:zlib')
+const stats=process.env.YASSNO_STATS
+function identify(meta){
+ if(meta?.game!=='rf2')return
+ const number=String(meta.car||'').match(/#\s*(\d{1,2})\b/)?.[1]
+ if(!number)return
+ const suffix='_RP94_'+number.padStart(2,'0')
+ const {grid}=require('./physics.cjs')
+ const text=(meta.cls+' '+meta.model+' '+meta.car).toUpperCase()
+ return [...grid.keys()].find(id=>id.endsWith(suffix)&&text.includes(id.split('_')[0]))
+}
+function listSessions(entries,track,car){
+ if(!stats||!fs.existsSync(path.join(stats,'tel')))return []
+ const found=[]
+ for(const dir of fs.readdirSync(path.join(stats,'tel'),{withFileTypes:true})){
+  if(!dir.isDirectory()||dir.isSymbolicLink()||!/^rf2_\d{8}-\d{6}_/i.test(dir.name))continue
+  try{
+   const json=path.join(stats,dir.name+'.json')
+   if(fs.statSync(json).size>4e6)continue
+   const meta=JSON.parse(fs.readFileSync(json,'utf8')),key=identify(meta)
+   if(!key||car&&car!==key)continue
+   const id=Object.keys(entries).find(k=>entries[k].title.trim().toLowerCase()===meta.track?.trim().toLowerCase())
+   if(!id||track&&track!==id)continue
+   const folder=path.join(stats,'tel',dir.name)
+   const laps=fs.readdirSync(folder).filter(n=>/^lap\d+\.json\.gz$/i.test(n))
+   if(laps.length)found.push({id,car:key,folder,stem:dir.name,stamp:fs.statSync(folder).mtimeMs,laps})
+  }catch{}
+ }
+ return found.sort((a,b)=>b.stamp-a.stamp)
+}
+function readLap(filename,length){
+ if(fs.statSync(filename).size>2000000)throw Error('Слишком большая запись круга')
+ const lap=JSON.parse(zlib.gunzipSync(fs.readFileSync(filename),{maxOutputLength:8000000}).toString('utf8'))
+ const c=lap.cols,n=c?.t?.length,t=lap.time
+ if(lap.pit||lap.partial||!Number.isFinite(t)||t<20||t>600||!Number.isInteger(n)||n<100||n>25000)return null
+ if(!['t','spd','d','fuel','brk','thr','str'].every(k=>Array.isArray(c[k])&&c[k].length===n&&c[k].every(Number.isFinite)))return null
+ const last=n-1
+ if(Math.abs(c.t[last]-c.t[0]-t)>Math.max(1,t*.02)||Math.abs(c.d[last]-length)>Math.max(70,.02*length)||Math.abs(c.d[0])>length*.03)return null
+ const bins=Array.from({length:Math.ceil(length/10)+1},()=>[0,0])
+ let max=0,braking=0,overlap=0,turns=0,onPower=0,corrections=0,limit=0
+ for(let j=0;j<n;j++){
+  const speed=c.spd[j],k=Math.round(c.d[j]/10)
+  if(speed<0||speed>500||j&&c.d[j]<c.d[j-1]-100)return null
+  if(bins[k]){bins[k][0]+=speed;bins[k][1]++}
+  max=Math.max(max,speed)
+  if(speed<55)continue
+  const steer=Math.abs(c.str[j])
+  if(c.brk[j]>.1){braking++;if(steer>.15)overlap++}
+  if(steer>.2){
+   turns++;if(c.thr[j]>.6)onPower++
+   if(j>1&&c.thr[j-2]-c.thr[j]>.25&&c.brk[j]<.05)corrections++
+  }
+  if(j&&c.rpm?.[j]>14850&&c.thr[j]>.95)limit+=Math.max(0,c.t[j]-c.t[j-1])
+ }
+ const profile=bins.map(([sum,count])=>count?Math.round(sum/count*10)/10:null)
+ if(profile.filter(Number.isFinite).length<bins.length*.5||!(max>50))return null
+ const fuel=c.fuel[0],burn=fuel-c.fuel[last],loss=Array(4).fill(null)
+ return {t,lap:lap.lap,max,profile,fuel,burn,limit,loss,wear:loss,temps:[],estimated:false,trackC:null,weather:null,
+  driver:{corrections:turns?corrections:null,trail:braking&&turns?overlap/braking:null,power:turns?onPower/turns:null},
+  wheels:Array.from({length:4},()=>({low:null,pressure:null,travel:null,rate:null}))}
+}
+function basePath(id){
+ if(!/^[a-f0-9]{16}$/.test(id))throw Error('Идентификатор записи изменился')
+ return path.join(__dirname,'bases',id+'.svm')
+}
+function outing(row,length,parse){
+ const laps=[]
+ for(const lap of row.laps.sort().slice(-100)){
+  try{const item=readLap(path.join(row.folder,lap),length);if(item)laps.push(item)}catch{}
+ }
+ if(!laps.length)throw Error('Нет полного круга без пит-стопа или длина трассы не совпала')
+ laps.sort((a,b)=>a.t-b.t)
+ const a=laps[0],id=require('crypto').createHash('sha256').update(row.stem+row.car+row.id).digest('hex').slice(0,16)
+ const file=row.stem+'.json',base=basePath(id)
+ const measured=laps.filter(l=>l.burn>0&&l.burn<12&&l.t<a.t*1.08).map(l=>({time:l.t,lap:l.lap,fuel:l.fuel,burn:l.burn,loss:l.loss}))
+ const item={...a,id,stamp:row.stamp,file,car:row.car,laps:measured,source:'launcher',lapCount:laps.length,name:'Лаунчер · круг '+a.lap}
+ if(fs.existsSync(base)){
+  const sv=parse(fs.readFileSync(base,'latin1'))
+  if(sv.car!==row.car||!sv.z.every(Number.isFinite))throw Error('Базовый SVM не соответствует выезду')
+  Object.assign(item,{settings:sv.sig,z:sv.z,liters:sv.liters,name:item.name+' · SVM'})
+ }
+ return item
+}
+module.exports.listSessions=listSessions
+module.exports.outing=outing
+module.exports.basePath=basePath

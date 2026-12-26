@@ -38,10 +38,16 @@ const titles={Belgium:'Belgium, Spa-Francorchamps',Brazil:'Brazil, Interlagos',C
  Italy:'Italy, Monza',Japan:'Japan, Suzuka',Jerez:'Europe, Jerez',Monaco:'Monaco, Monte-Carlo',
  Silverstone:'Great Britain, Silverstone',Spain:'Spain, Barcelona'}
 module.exports.preview=async choice=>{
- const [track,wanted]=choice.split('~')
+ const [track,wanted]=choice.replace(/^(TEL|DAM)_/,'').split('~')
  const known=Object.keys(locations.list()).map(id=>[id,titles[id.slice(4)]||id.slice(4)])
  const options=known.map(([id,title])=>[id,title.split(', ').pop()])
- const names=logFiles(),files=new Set(names.map(n=>n.toLowerCase()))
+ const recorded=choice.startsWith('DAM_')?[]:require('./telemetry.cjs').listSessions(Object.fromEntries(known.map(([id,title])=>[id,{title}])),track==='auto'?null:track,null)
+ const recent=recorded.find(a=>!wanted||a.car===wanted)
+ let names=[]
+ if(!choice.startsWith('TEL_')){
+  try{names=logFiles()}catch(e){if(!recent)throw e}
+ }
+ const files=new Set(names.map(n=>n.toLowerCase()))
  const rows=names.filter(n=>/\.ldx?$/i.test(n)).sort((a,b)=>path.basename(b).localeCompare(path.basename(a)))
  const entries=new Set(rows.map(n=>n.replace(/\.ldx?$/i,'')))
  const cars=new Map()
@@ -69,6 +75,11 @@ module.exports.preview=async choice=>{
    latest={id:selected,track:pair[1].split(', ').pop(),car,carName,time}
   }catch(e){issue||=e.code==='ENOENT'?'Ожидаю LDX с временем круга':e.message}
  }
+ if(recent&&(!latest||choice.startsWith('TEL_'))){
+  const group=recorded.filter(r=>r.id===recent.id)
+  return {options,cars:[...new Map(group.map(x=>[x.car,grid.get(x.car).name]))],note:'Запись лаунчера · '+known.find(r=>r[0]===recent.id)[1]+' · '+grid.get(recent.car).name+' · '+recent.laps.length+' записей. Анализ после остановки игры и оверлея.'}
+ }
+ if(choice.startsWith('TEL_'))return {options,cars:[],note:'Включи «Запись лаунчера», запусти оверлей и проедь полный круг.'}
  const note=latest?(issue?'Последний выезд: '+issue+'  Из прошлых записей · ':'Последний сохранённый выезд · ')+latest.track+' · '+latest.carName+' · лучший круг '+latest.time:
   issue||(!options.length?'Нет установленных трасс AOS в Installed/Locations':recordingIssue(names))
  return {options,cars:[...cars],note,latest}

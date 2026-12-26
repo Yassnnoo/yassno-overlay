@@ -172,7 +172,10 @@ class NativeMap:
             fill = cfg.get("fill")
             is_background = fill in background if isinstance(background, tuple) else fill == background
             packed = _color(fill, alpha if is_background else 255)
-            result.extend(struct.pack("<BIIfH", kind, packed, _color(cfg.get("outline")),
+            edge = cfg.get("outline")
+            if isinstance(background, tuple) and alpha == 0 and edge in background:
+                edge = None
+            result.extend(struct.pack("<BIIfH", kind, packed, _color(edge),
                                       cfg.get("width", 1), len(coords)))
             result.extend(struct.pack(f"<{len(coords)}f", *coords))
         return bytes(result)

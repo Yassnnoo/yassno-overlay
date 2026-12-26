@@ -1,6 +1,6 @@
 {
- "version": "4.0.16",
- "notes": "LTS показывает трассы, машины и время сохранённого круга даже при активной игре или оверлее. Добавлены точная причина паузы, диагностика записей DAMPlugin и поддержка одного полного круга на границе записи. Для подбора сетапов закрой игру и останови оверлей.",
+ "version": "4.0.17",
+ "notes": "LTS читает круги лаунчера без DAMPlugin. Для расчёта сетапов выбери исходный SVM выезда. DAMPlugin можно установить из LTS. Непрозрачность панелей регулируется до 0%, при нулевом фоне скрывается рамка. Приглушена сетка радара.",
  "files": [
   "README.txt",
   "artwork/lmu-car-astonmartin-gte.png",
@@ -120,7 +120,7 @@
   "yassno_wheels.py"
  ],
  "sha256": {
-  "README.txt": "f7a8735670b9628fb9334dc2dd9525bacc33f439511e53f6094aa1da1c68e84f",
+  "README.txt": "9c3a71540a787e6bb1a99ecb51623f256e459713070ab3dcf9575b61f2bcb02a",
   "artwork/lmu-car-astonmartin-gte.png": "dce298fa02c48b694aab2e255035d8dce3f53144e02d2be8435b7d841fb05d12",
   "artwork/lmu-car-astonmartin.png": "6f3b315612effbc15a17e8ff850fd901cc062d2d623fa0322b9bddb8cdbf359b",
   "artwork/lmu-car-bmw.png": "796bc79eb472dce0f63d26b0c72bf82cd8cb30ad9bc073775635c3d9b4a74fbc",
@@ -205,7 +205,7 @@
   "logos/tile_rf2_off.png": "c17b659e36269338bad1b005d9c67014567c7968dd1105db41b51de07493d112",
   "logos/tile_rf2_on.png": "46b792995db1af0f8336ebb33027ec98dbe8dd2ead1e5139885f377fcd7d5e0f",
   "logos/toyota.png": "279ad94f0bb8cc961e0c34d91f2478ee6bb1116dc9c4c4681477652ceca61ad2",
-  "lts_engine_bundle.txt": "18f25e75dbdb47b267138cff59bf11d103c8493b4136fd6ef1d5c3afbc40f579",
+  "lts_engine_bundle.txt": "4d03cccec14fa4379d9193283d699507dd91da166ab30bee074da27c681bc424",
   "plugins/rf2-shared-memory-license.txt": "589ed823e9a84c56feb95ac58e7cf384626b9cbf4fda2a907bc36e103de1bad2",
   "plugins/rf2-shared-memory-readme.txt": "46f19e6ba0f876aed114e50e4ece3fb3ee874fd5927d87ecb132916e8143a97d",
   "run-demo-lmu.cmd": "24f34216ebb7abda496b20013529502230c5339ab79f6b15f9eabe3511c31887",
@@ -221,12 +221,12 @@
   "yassno_ets2_stats.py": "dd57756bd4764babc8d21088a7a4b9f2205b847578ddbd0b43dfd05a298c4e9f",
   "yassno_ir_schedule.py": "540593264ddbea357bda9461c02da98f06638503b8c5fbaddc05a3a4717deb02",
   "yassno_ir_setups.py": "1eb43edaa4b7dad0eb75d371cb6e44d612ee8a3f040c827889667c4fc52c2e25",
-  "yassno_launcher.py": "9c68e5841db3b94d5ed8055a96ff7ea47c43eb806ef4826f8834ccc2210c6868",
+  "yassno_launcher.py": "2b44c78f295bae938af12779378ec13652f5e38b75e1ef888cc220230a869129",
   "yassno_lmu_schedule.py": "bf33888da77673701b6706c0e9c85a7822ecd16735e8d4afe25a8696c7b6ab13",
-  "yassno_lts.py": "cfefaeb843382ea7d278d822f1051d4a381346b206290551a4aaa1b733e6a208",
+  "yassno_lts.py": "57dafa8799e2994471b9c951819eed8ecbdf0470e0bde72c14d341023c5fd7a2",
   "yassno_move.py": "2d9bf2c2f4680a631017338feb750d5aedc4b204828ce81f2213138a26307db3",
-  "yassno_native_map.py": "2bd33582f0a7a90cfeae7958d1a3f5e618c6c95c281ac858abb88f3e4eb93b21",
-  "yassno_overlay.py": "b8ed70be9a34e3aa30bb881fe873ccc9288642c29f70a22ea4762d0249736057",
+  "yassno_native_map.py": "53204a44ed799c1e643af344d3f38db01922d569f98c1d7fbbdfdc628c8eae0e",
+  "yassno_overlay.py": "7c90ef8737b9eee8446c667335a54a15b212b19020649700fe33dd24b6e35e77",
   "yassno_readers.py": "b0d8b3cae6ded381bb8105b636a33d1882e790358ebb39243b1bc4594870dc45",
   "yassno_rf2_cars.py": "4e911ca1840cdeeea503a4b758cce46c5aeeca94da20f36df6924f8560f53742",
   "yassno_route.py": "5fd08ca9fe1b9917d863f19098b842d95efba8a331a5fd117abede9b090afce4",

@@ -24,6 +24,125 @@ BUNDLE_FILES = frozenset(('server.cjs', 'queue.cjs', 'scan.cjs', 'engine.cjs', '
                           'physics.cjs', 'Guard.cs', 'guard.exe', 'index.html', 'ui.js', 'profiles.js'))
 
 
+DAM_URL = "https://forum.studio-397.com/index.php?attachments/rf2_damplugin_v0_931_manualinstall-zip.51620/"
+DAM_ZIP = "72ee45348087a319e218b6f5b4d4ffa5c90b1c87d7ec8b89b674247cba917c53"
+DAM_DLL = "e78f12b1489ece6bcc8980c6074ca9b748c7c8f5199a2547075ba2774efbdcd0"
+DAM_NAME = "DAMPlugin.dll"
+
+
+def dam_files(root):
+    root = Path(root)
+    player = root / "UserData" / "player"
+    return root / "Bin64" / "Plugins" / DAM_NAME, player / "CustomPluginVariables.JSON", player / "DAMPlugin.ini"
+
+
+def dam_status(root):
+    dll, config, ini = dam_files(root)
+    if not dll.is_file():
+        return "Установить DAMPlugin"
+    if config.exists():
+        try:
+            values = json.loads(config.read_text(encoding="utf-8-sig"))
+            enabled = next((v for k, v in values.items() if k.lower() == DAM_NAME.lower()), {})
+            if not any(k.strip() == "Enabled" and v == 1 for k, v in enabled.items()):
+                return "Включить DAMPlugin"
+        except (OSError, ValueError, AttributeError):
+            return "Проверить DAMPlugin"
+    if ini.is_file():
+        raw = ini.read_bytes()
+        if re.search(rb'(?im)^\s*(?:Save Setup File\s*=\s*0|Append laptime to setup\s*=\s*1|Active on startup\s*=\s*2)\b', raw):
+            return "Настроить DAMPlugin"
+    return "DAMPlugin установлен"
+
+
+def dam_archive(content):
+    if hashlib.sha256(content).hexdigest() != DAM_ZIP:
+        raise ValueError("Контрольная сумма архива DAMPlugin 0.931 не совпала")
+    with zipfile.ZipFile(io.BytesIO(content)) as archive:
+        files = {}
+        for entry in archive.infolist():
+            name = entry.filename
+            if name == 'Bin64/Plugins/DAMPlugin.dll' or re.fullmatch(r'PluginData/DAMPlugin/Sounds/(?:Beeps|Female|Male)/[A-Za-z]+\.wav', name):
+                if entry.file_size > 1024 * 1024 or name in files:
+                    raise ValueError("Некорректный архив DAMPlugin")
+                files[name] = archive.read(entry)
+    if hashlib.sha256(files.get('Bin64/Plugins/DAMPlugin.dll', b'')).hexdigest() != DAM_DLL:
+        raise ValueError("Контрольная сумма DAMPlugin.dll не совпала")
+    return files
+
+
+def install_dam(root, require_closed, archive_path=None):
+    """Called from LTS on explicit install. Keep the player's files and existing plugin version."""
+    root = Path(root).resolve()
+    dll, config, ini = dam_files(root)
+    if not (root / "Bin64/rFactor2.exe").is_file() or not config.parent.is_dir():
+        raise ValueError("Проверь папку rFactor 2")
+    require_closed()
+    payload = {}
+    if not dll.exists():
+        if archive_path:
+            content = Path(archive_path).read_bytes()
+        else:
+            with urllib.request.urlopen(DAM_URL, timeout=40) as response:
+                content = response.read(4 * 1024 * 1024)
+        payload = dam_archive(content)
+    require_closed()
+    text = config.read_text(encoding="utf-8-sig") if config.exists() else "{}"
+    try:
+        values = json.loads(text)
+        name = next((k for k in values if k.lower() == DAM_NAME.lower()), DAM_NAME)
+        plugin = values.setdefault(name, {})
+        key = next((k for k in plugin if k.strip() == "Enabled"), " Enabled")
+        plugin[key] = 1
+    except (ValueError, AttributeError, TypeError) as err:
+        raise ValueError("Проверь CustomPluginVariables.JSON в папке игрока") from err
+    updates = {}
+    if values != json.loads(text):
+        updates[config] = (json.dumps(values, ensure_ascii=False, indent=2) + '\n').encode('utf-8')
+    if ini.exists():
+        before = ini.read_bytes()
+        after = before
+        for key, value in ((b'Save Setup File', b'1'), (b'Append laptime to setup', b'0'), (b'Active on startup', b'1')):
+            after = re.sub(rb'(?im)^(\s*'+key+rb'\s*=\s*)\d+', lambda m:m[1]+value, after)
+        if before != after:
+            updates[ini] = after
+    for name, body in payload.items():
+        dest = root / name
+        if not dest.exists():
+            updates[dest] = body
+    backups = {}
+    with tempfile.TemporaryDirectory(dir=root) as td:
+        staged = []
+        for i, (dst, body) in enumerate(updates.items()):
+            if root not in dst.resolve().parents:
+                raise ValueError("Путь DAMPlugin выходит за папку игры")
+            dst.parent.mkdir(parents=True, exist_ok=True)
+            tmp = Path(td, str(i))
+            tmp.write_bytes(body)
+            if dst.exists():
+                backup = dst.with_name(dst.name + '.lts-' + os.path.basename(td) + '.bak')
+                shutil.copyfile(dst, backup)
+                backups[dst] = backup
+            staged.append((dst, tmp))
+        require_closed()
+        changed = []
+        try:
+            for dst, tmp in staged:
+                if dst in backups:
+                    os.replace(tmp, dst)
+                else:
+                    tmp.rename(dst)
+                changed.append(dst)
+        except OSError:
+            for dst in reversed(changed):
+                if dst in backups:
+                    shutil.copyfile(backups[dst], dst)
+                else:
+                    dst.unlink(missing_ok=True)
+            raise
+    return 'DAMPlugin включён. Запусти rFactor 2, проедь полный круг и вернись в боксы.'
+
+
 def prepare_bundle(path=BUNDLED_LTS, bundle=HERE / 'lts_engine_bundle.txt'):
     raw = base64.b64decode(bundle.read_text(encoding='ascii').strip(), validate=True)
     digest = hashlib.sha256(raw).hexdigest()
@@ -134,7 +253,7 @@ class LTSClient:
             raise RuntimeError('Не найден guard.exe — расчёт недоступен')
         if not self.node or not Path(self.node).is_file():
             self.node = ensure_node(self.notify)
-        env = dict(os.environ, RF2_ROOT=str(root))
+        env = dict(os.environ, RF2_ROOT=str(root), YASSNO_STATS=str(HERE / "stats"))
         self.process = subprocess.Popen([self.node, 'server.cjs'], cwd=self.path, env=env,
                                         stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                                         stderr=subprocess.DEVNULL, text=True, encoding='utf-8',
@@ -189,6 +308,27 @@ def settings_folder(lts_path, game_root, track_id):
     if target.resolve().parent != root.resolve():
         raise ValueError('Некорректная папка сетапов')
     return target
+
+
+def attach_setup(engine, session, filename):
+    sid = session.get("id", "")
+    if session.get("source") != "launcher" or not re.fullmatch(r"[a-f0-9]{16}", sid):
+        raise ValueError("Выбери запись лаунчера в списке A")
+    src = Path(filename)
+    if src.suffix.lower() != '.svm' or src.stat().st_size > 256 * 1024:
+        raise ValueError("Выбери файл SVM")
+    raw = src.read_bytes()
+    car = session["car"].encode("ascii")
+    if b'[GENERAL]' not in raw.upper() or b'FuelSetting=' not in raw:
+        raise ValueError('Неполная запись SVM')
+    if not re.search(rb'^\s*//VEH\s*=\s*(?:.*[\\/])?'+re.escape(car)+rb'\.VEH\s*$', raw, re.I | re.M):
+        raise ValueError("Сетап от другой машины или номера")
+    dest = Path(engine, "bases", sid + ".svm")
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=dest.parent) as stage:
+        f = Path(stage, "setup.svm")
+        f.write_bytes(raw)
+        os.replace(f, dest)
 
 
 def setup_bytes(data, profile):

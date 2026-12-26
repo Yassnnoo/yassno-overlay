@@ -299,6 +299,67 @@ class LTSPublicBundleTests(unittest.TestCase):
             os.utime(meta, (1, 1))
             self.assertIn("LDX", preview()["note"])
 
+    def test_zero_background_hides_border_only(self):
+        import yassno_overlay as overlay
+        from types import SimpleNamespace
+        cfg = {"op_standings": 0.0, "op_relative": .64}
+        main = SimpleNamespace(cfg=cfg)
+        self.assertEqual(overlay.Overlay.op(main, "standings", .94), 0.0)
+        self.assertEqual(overlay.Overlay.op(main, "relative", 0), .64)
+        canvas = SimpleNamespace(back=True, _back_alpha=0, _surface=lambda v: v == overlay.HDR_BG, _rec_add=lambda item: None)
+        box = overlay.BgCanvas._mirror(canvas, "create_rectangle", (1, 2, 30, 50),
+                                       {"fill": overlay.HDR_BG, "outline": overlay.BORDER})
+        self.assertEqual(box, {"fill": overlay.KEY, "outline": ""})
+        self.assertEqual(overlay.BgCanvas._mirror(canvas, "create_oval", (), {"fill":"#fc0000"})["fill"], "#fc0000")
+
+    def test_dam_preserves_existing_dll_and_other_settings(self):
+        import yassno_lts as lts
+        with tempfile.TemporaryDirectory() as root:
+            dll, cfg, ini = lts.dam_files(root)
+            cfg.parent.mkdir(parents=True)
+            dll.parent.mkdir(parents=True)
+            (Path(root)/"Bin64/rFactor2.exe").touch()
+            dll.write_bytes(b"existing")
+            cfg.write_text(json.dumps({"Other.dll":{" Enabled":1}, "DAMPlugin.dll":{" Enabled":0}}))
+            ini.write_bytes(b' Save Setup File = 0\r\n Other = 0\r\n')
+            with patch.object(lts.urllib.request, "urlopen") as download:
+                lts.install_dam(root, lambda: None)
+                download.assert_not_called()
+            self.assertEqual(dll.read_bytes(),b"existing")
+            self.assertEqual(json.loads(cfg.read_text())["Other.dll"][" Enabled"],1)
+            self.assertEqual(json.loads(cfg.read_text())["DAMPlugin.dll"][" Enabled"],1)
+            self.assertEqual(ini.read_bytes(),b' Save Setup File = 1\r\n Other = 0\r\n')
+            self.assertEqual(len(list(cfg.parent.glob("*.bak"))),2)
+            with self.assertRaises(ValueError):
+                lts.dam_archive(b'broken')
+
+    def test_lts_reads_launcher_lap_without_dam(self):
+        import gzip, shutil
+        node = shutil.which("node")
+        if not node:
+            self.skipTest("Node required")
+        with tempfile.TemporaryDirectory() as td:
+            name = "rf2_20261222-190000_Italy__Monza_TEST"
+            stats = Path(td)
+            folder = stats/"tel"/name
+            folder.mkdir(parents=True)
+            (stats/(name+".json")).write_text(json.dumps({"game":"rf2","track":"Italy, Monza","car":"#07 Driver","cls":"McLaren"}))
+            n = 1600
+            c = {k:[0]*n for k in ("thr","brk","str")}
+            c.update(t=[k/20 for k in range(n)],d=[k*3 for k in range(n)],spd=[216]*n,fuel=[80-k/400 for k in range(n)])
+            for lap,pit,partial in [(1,True,False),(2,False,True),(3,False,False)]:
+                with gzip.open(folder/f"lap{lap:03d}.json.gz","wt") as f:
+                    json.dump(dict(lap=lap,time=80,cols=c,pit=pit,partial=partial),f)
+            worker = """const tel=require('./lts_engine_src/telemetry.cjs')
+const entries={AOS_Italy:{title:'Italy, Monza'}}
+const rows=tel.listSessions(entries,null,null)
+const record=tel.outing(rows[0],4800)
+console.log(JSON.stringify([record.car,record.lapCount,record.t,record.max,record.laps[0].burn,record.z||null]))"""
+            raw = subprocess.check_output([node,"-e",worker],cwd=ROOT,env=dict(os.environ,YASSNO_STATS=td), timeout=12)
+            car,count,time,speed,burn,params = json.loads(raw)
+            self.assertEqual((car,count,time,speed,params),("MCLAREN_RP94_07",1,80,216,None))
+            self.assertAlmostEqual(burn,3.9975)
+
     def test_setup_install_validates_car_and_never_overwrites(self):
         import base64, tempfile
         from pathlib import Path
