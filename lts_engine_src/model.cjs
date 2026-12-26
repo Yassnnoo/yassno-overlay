@@ -108,7 +108,7 @@ function meanRatio(key,inside){
  }
  return seconds>0?sum/seconds:null
 }
-return {dt:r.t-s.ref.t,t:r.t,max,ex,minF,minR,...(detail?{capacity:{entry:meanRatio('lat',p=>p.ax>.15&&p.ay>.7),corner:meanRatio('lat',p=>p.ay>1),brake:meanRatio('br',p=>p.ax>.35),exit:meanRatio('ac',p=>p.ax<-.15&&p.ay>.7)},v:r.V.map(x=>x*3.6)}:{})}}
+return {dt:r.t-s.ref.t,t:r.t,max,ex,minF,minR,...(detail?{times:r.dt,capacity:{entry:meanRatio('lat',p=>p.ax>.15&&p.ay>.7),corner:meanRatio('lat',p=>p.ay>1),brake:meanRatio('br',p=>p.ax>.35),exit:meanRatio('ac',p=>p.ax<-.15&&p.ay>.7)},v:r.V.map(x=>x*3.6)}:{})}}
 
 module.exports={setReference}
 

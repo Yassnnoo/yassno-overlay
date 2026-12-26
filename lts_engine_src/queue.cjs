@@ -20,14 +20,14 @@ function request(k,manual=false,id,mode='normal',limit=0){
  const dest=file('night-'+nightKey)
  if(fs.existsSync(dest)){
   const data=JSON.parse(fs.readFileSync(dest,'utf8'))
-  if(data.usage&&data.id===cache.get(k).id&&(data.car||'FERRARI_RP94_27')===cache.get(k).car)
+  if(data.report?.feedback?.tests&&data.usage&&data.id===cache.get(k).id&&(data.car||'FERRARI_RP94_27')===cache.get(k).car)
    return {data:{...cache.get(k),...data},status:'Сохранённый ночной расчёт',pending:false}
  }
  return {status:'Нет сохранённого ночного расчёта',pending:false}
  }
 
  if(!cache.has(k)){
- try{const d=JSON.parse(fs.readFileSync(file(k),'utf8'));cache.set(k,d.usage&&d.car&&(d.report?.variants||d.summary)?d:null)}catch{cache.set(k,null)}
+ try{const d=JSON.parse(fs.readFileSync(file(k),'utf8'));cache.set(k,d.usage&&d.car&&(d.report?.feedback?.tests||(!d.report&&d.summary))?d:null)}catch{cache.set(k,null)}
  }
  if(!active&&mode!=="stop"&&(manual||dirty||!cache.get(k)?.report&&!cache.get(k)?.summary)&&(manual||Date.now()-lastBlocked>30000))start(k,id,mode==="night",limit)
  return {status,preview:preview?.key===k?preview.data:undefined,pending:!!active||!!preview?.reading,deep:active?.deep,progress:active?.progress,data:cache.get(k)}

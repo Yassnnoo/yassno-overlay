@@ -106,7 +106,7 @@ function analyze(choice,id,options={}){
  if(parsed.car!==rest.car||parsed.liters!==r.liters||r.z.some((v,i)=>Math.abs(v-parsed.z[i])>.0001))throw Error('Ошибка проверки '+mode)
  const changes=r.changes.map(i=>[controls[i][0],label(i,a.z[i]),label(i,r.z[i])])
  if(a.liters!==r.liters)changes.push(['Топливо',a.liters+' л',r.liters+' л'])
- variants[mode]={impact:r.impact,isolated:r.isolated,liters:r.liters,delta:r.delta,expected:r.expected,exit:r.exit,risk:r.risk,adjust:r.adjust,changes,svm}
+ variants[mode]={forecast:r.forecast,impact:r.impact,isolated:r.isolated,liters:r.liters,delta:r.delta,expected:r.expected,exit:r.exit,risk:r.risk,adjust:r.adjust,changes,svm}
  }
  const feedback=require('./journal.cjs').review(rest.scope,a,variants,sessions)
  data.report={manual:!!id,base:a.file,train:train.length,validated:!train.includes(a),cal,...check,...stats,variants,feedback,effects:learning.effects,hit:learning.hit,total:learning.total,...variants.Race}

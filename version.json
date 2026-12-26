@@ -1,6 +1,6 @@
 {
- "version": "4.0.18",
- "notes": "Инженер LTS показывает базовый круг, эффект настроек и историю выездов. Настройки лаунчера и раскладки восстанавливаются после переустановки.",
+ "version": "4.0.19",
+ "notes": "LTS сравнивает прогноз с реальным выездом на рекомендованном сетапе. На карте видны выигрыш и потери по восьми участкам трассы.",
  "files": [
   "README.txt",
   "artwork/lmu-car-astonmartin-gte.png",
@@ -121,7 +121,7 @@
   "yassno_wheels.py"
  ],
  "sha256": {
-  "README.txt": "f5f0e6f0d3aaf25fe6b8e13925b797836317f8375e109ebfa784bdf68ece0b79",
+  "README.txt": "c5c91448c8dfe65b93fc494bf374d4da56e81b9423a2f0f39fb2d4a2ee34d25b",
   "artwork/lmu-car-astonmartin-gte.png": "dce298fa02c48b694aab2e255035d8dce3f53144e02d2be8435b7d841fb05d12",
   "artwork/lmu-car-astonmartin.png": "6f3b315612effbc15a17e8ff850fd901cc062d2d623fa0322b9bddb8cdbf359b",
   "artwork/lmu-car-bmw.png": "796bc79eb472dce0f63d26b0c72bf82cd8cb30ad9bc073775635c3d9b4a74fbc",
@@ -206,7 +206,7 @@
   "logos/tile_rf2_off.png": "c17b659e36269338bad1b005d9c67014567c7968dd1105db41b51de07493d112",
   "logos/tile_rf2_on.png": "46b792995db1af0f8336ebb33027ec98dbe8dd2ead1e5139885f377fcd7d5e0f",
   "logos/toyota.png": "279ad94f0bb8cc961e0c34d91f2478ee6bb1116dc9c4c4681477652ceca61ad2",
-  "lts_engine_bundle.txt": "40e054a1a20d8d31936609179e798ca21d4cf6e6a1ed86eec76dde56cd18beef",
+  "lts_engine_bundle.txt": "2a2a9d608fa2eb95990e1dc1c1973f55a6a5ede84c6729d8866b982de4e86351",
   "plugins/rf2-shared-memory-license.txt": "589ed823e9a84c56feb95ac58e7cf384626b9cbf4fda2a907bc36e103de1bad2",
   "plugins/rf2-shared-memory-readme.txt": "46f19e6ba0f876aed114e50e4ece3fb3ee874fd5927d87ecb132916e8143a97d",
   "run-demo-lmu.cmd": "24f34216ebb7abda496b20013529502230c5339ab79f6b15f9eabe3511c31887",
@@ -222,12 +222,12 @@
   "yassno_ets2_stats.py": "dd57756bd4764babc8d21088a7a4b9f2205b847578ddbd0b43dfd05a298c4e9f",
   "yassno_ir_schedule.py": "540593264ddbea357bda9461c02da98f06638503b8c5fbaddc05a3a4717deb02",
   "yassno_ir_setups.py": "1eb43edaa4b7dad0eb75d371cb6e44d612ee8a3f040c827889667c4fc52c2e25",
-  "yassno_launcher.py": "e8abad725a1e24482ac831425eee320e2dca7493958f0df0a8411f96d62a34a3",
+  "yassno_launcher.py": "c28d1a3ddc16057111bf28993f2c9c51b73c5942bfcd3e0f27d50b43446d09fa",
   "yassno_lmu_schedule.py": "bf33888da77673701b6706c0e9c85a7822ecd16735e8d4afe25a8696c7b6ab13",
   "yassno_lts.py": "57dafa8799e2994471b9c951819eed8ecbdf0470e0bde72c14d341023c5fd7a2",
   "yassno_move.py": "2d9bf2c2f4680a631017338feb750d5aedc4b204828ce81f2213138a26307db3",
   "yassno_native_map.py": "53204a44ed799c1e643af344d3f38db01922d569f98c1d7fbbdfdc628c8eae0e",
-  "yassno_overlay.py": "159ef096ab2370ac95a0e985ec310103eabaaccfcb35dbe34f7e02648d32174d",
+  "yassno_overlay.py": "662e2943e6c0a862990b72d37259142419978522e7289fe93b3ae54230171d19",
   "yassno_readers.py": "b0d8b3cae6ded381bb8105b636a33d1882e790358ebb39243b1bc4594870dc45",
   "yassno_rf2_cars.py": "4e911ca1840cdeeea503a4b758cce46c5aeeca94da20f36df6924f8560f53742",
   "yassno_route.py": "5fd08ca9fe1b9917d863f19098b842d95efba8a331a5fd117abede9b090afce4",

@@ -96,7 +96,7 @@ def _preload_pil():
 
 threading.Thread(target=_preload_pil, daemon=True).start()
 
-APP_VERSION = "4.0.18"
+APP_VERSION = "4.0.19"
 HERE = os.path.dirname(os.path.abspath(__file__))
 OVERLAY = os.path.join(HERE, "yassno_overlay.py")
 PROFILES = os.path.join(HERE, "profiles")
@@ -12090,6 +12090,24 @@ class LTSPage(ScrollPage):
         self.export_btn.pack(side="left")
         self.install_note = ttk.Label(metrics, text="", style="CardDim.TLabel", wraplength=950)
         self.install_note.pack(anchor="w")
+        validation = launcher_card_section(body, "Проверка прогноза на трассе")
+        validation.pack(fill="x", pady=(0, 12))
+        self.test_box = ttk.Combobox(validation, state="readonly")
+        self.test_box.bind("<<ComboboxSelected>>", self.show_test)
+        self.test_summary = ttk.Label(validation, style="Card.TLabel", justify="left", wraplength=950)
+        self.test_summary.pack(anchor="w", pady=(4, 4))
+        self.test_detail = ttk.Label(validation, style="CardDim.TLabel", justify="left", wraplength=960)
+        self.test_detail.pack(anchor="w", pady=(0, 4))
+        self.sections = ttk.Treeview(validation, style="Card.Treeview", columns=("part", "before", "after", "forecast", "result", "error"),
+                                     show="headings", height=8, selectmode="browse")
+        for key, title, size in (("part", "Участок", 160), ("before", "База", 95), ("after", "Тест", 95),
+                                 ("forecast", "Прогноз Δ", 100), ("result", "Факт Δ", 100), ("error", "Факт − прогноз", 115)):
+            self.sections.heading(key, text=title)
+            self.sections.column(key, width=size, anchor="w" if key == "part" else "center")
+        self.sections.bind("<<TreeviewSelect>>", lambda _: self.draw_test_map())
+        self.test_map = tk.Canvas(validation, height=210, bg=UI_BG, highlightthickness=0)
+        self.test_map.bind("<Configure>", lambda _: self.draw_test_map())
+        self.test_link = ttk.Button(validation, text="Сравнить графики скорости ниже", command=self.compare_test)
         compare = launcher_card_section(body, "Все выезды и сравнение")
         compare.pack(fill="x", pady=(0, 12))
         self.coverage = ttk.Label(compare, style="Card.TLabel", wraplength=980)
@@ -12409,9 +12427,141 @@ class LTSPage(ScrollPage):
             box.configure(values=labels)
             if labels: box.current(idx)
             else: box.set("")
+        self.fill_tests(d)
         self.pick_mode(self.mode)
         self.draw_map(); self.draw_comparison()
         self.update_buttons()
+
+    def fill_tests(self, data):
+        feedback = ((data.get("report") or {}).get("feedback") or {})
+        self.by_id = {v["id"]: v for v in data.get("sessions", [])}
+        self.tests = [r for r in feedback.get("tests", []) if r.get("base") in self.by_id and r.get("test") in self.by_id]
+        labels = []
+        for r in self.tests:
+            session = self.by_id[r["test"]]
+            date = time.strftime("%d.%m.%Y %H:%M", time.localtime(session["stamp"]/1000))
+            profiles = " / ".join(self.MODES.get(k, k) for k in r["modes"])
+            status = "другие условия" if r.get("reason") else f"{r['actual']:+.3f} с"
+            labels.append(f"{date}   ·   {profiles}   ·   круг {session.get('lap', '—')}   ·   {status}")
+        self.test_box.configure(values=labels)
+        self.test_box.pack_forget()
+        if labels:
+            self.test_box.current(next((i for i, r in enumerate(self.tests) if not r.get("reason")), 0))
+            self.test_box.pack(before=self.test_summary, fill="x", pady=(0, 8))
+        else:
+            self.test_box.set("")
+        self.show_test()
+
+    def wait_for_test(self):
+        data = self.data or {}
+        report = data.get("report") or {}
+        variant = (report.get("variants") or {}).get(self.mode) or {}
+        base = self.by_id.get((data.get("usage") or {}).get("baseId"))
+        forecast = variant.get("forecast")
+        if not base or not forecast:
+            title = "Сначала нужен расчёт сетапа"
+            text = "Выбери выезд с полным кругом и исходным SVM, затем нажми «Рассчитать от А»."
+        elif not variant.get("isolated"):
+            title = "В этом профиле нет изменений для проверки"
+            text = "Выбери профиль, который меняет настройки машины."
+        else:
+            title = f"{self.MODES[self.mode]}   ·   База {fmt_time(base['t'])}   ·   Ожидаю {fmt_time(base['t']+forecast['delta'])} на одном круге"
+            text = (f"Загрузи предложенный сетап без правок. На быстром круге нужно около {base['fuel']:.1f} л (±3 л). "
+                    "После выхода из игры нажми «Обновить». Если писал лаунчер, привяжи фактический SVM через «Сетап выезда…».")
+        self.test_summary.configure(text=title)
+        self.test_detail.configure(text=text)
+
+    def show_test(self, event=None):
+        self.sections.delete(*self.sections.get_children())
+        for widget in (self.sections, self.test_link, self.test_map):
+            widget.pack_forget()
+        self.test_rows = []
+        self.test_link.configure(text="Сравнить графики скорости ниже")
+        idx = self.test_box.current()
+        if not 0 <= idx < len(self.tests):
+            self.wait_for_test()
+            return
+        result = self.tests[idx]
+        base, test = self.by_id[result["base"]], self.by_id[result["test"]]
+        def conditions(s):
+            temp = s.get("trackC")
+            weather = f"{temp:.1f} °C" if temp is not None else "температура неизвестна"
+            return f"{s['fuel']:.1f} л · {weather}"
+        info = f"База {fmt_time(base['t'])} ({conditions(base)})    →    Тест {fmt_time(test['t'])} ({conditions(test)})"
+        if result.get("reason"):
+            self.test_summary.configure(text="Сетап совпал, но " + result["reason"])
+            self.test_detail.configure(text=info + "\nЭтот заезд исключён из проверки прогноза.")
+            self.test_link.pack(anchor="w", pady=(5, 0))
+            return
+        predicted, actual = result["predicted"], result["actual"]
+        outcome = "быстрее" if actual < -.0005 else "медленнее" if actual > .0005 else "одинаковое время"
+        self.test_summary.configure(text=f"Прогноз {predicted:+.3f} с     ·     Факт {actual:+.3f} с ({outcome})     ·     Отклонение {actual-predicted:+.3f} с")
+        rows = self.test_rows = result.get("sections") or []
+        if rows:
+            length = self.data["length"]
+            self.sections.tag_configure("gain", foreground=UI_GREEN)
+            self.sections.tag_configure("loss", foreground="#fa896d")
+            for i, row in enumerate(rows):
+                start, end = round(length*i/len(rows)), round(length*(i+1)/len(rows))
+                pred, fact = row.get("predicted"), row["actual"]
+                self.sections.insert("", "end", iid=str(i), tags=("gain" if fact < -.0005 else "loss" if fact > .0005 else "",),
+                                     values=(f"{i+1}   ·   {start}–{end} м", f"{row['before']:.3f}", f"{row['after']:.3f}",
+                                             f"{pred:+.3f}" if pred is not None else "—", f"{fact:+.3f}",
+                                             f"{fact-pred:+.3f}" if pred is not None else "—"))
+            self.test_map.pack(fill="x", pady=(4, 8))
+            self.sections.pack(fill="x")
+            self.draw_test_map()
+            highlights = []
+            for fn, label, sign in ((min, "Выигрыш", -1), (max, "Потеря", 1)):
+                i = fn(range(len(rows)), key=lambda j: rows[j]["actual"])
+                value = rows[i]["actual"]
+                if value*sign > .0005:
+                    highlights.append(f"{label} на участке {i+1}  {value:+.3f} с")
+            info += "\n" + "    ·    ".join(highlights)
+            if result.get("approx"): info += "    ·    Дистанция по скорости"
+        else:
+            info += "\nНет полной записи дистанции для разбивки круга."
+        if abs(result.get("adjust", 0)) >= .0005 and rows:
+            info += f"\nОбщий прогноз включает поправку по истории {result['adjust']:+.3f} с. Она учитывается только в итоге круга."
+        info += "\nСравниваем лучшие круги двух выездов. Минус — быстрее. На результат влияют трафик, шины и пилотирование."
+        info += f"\nМаксимальная скорость {base['max']:.1f} → {test['max']:.1f} км/ч ({test['max']-base['max']:+.1f} км/ч)."
+        self.test_detail.configure(text=info)
+        self.test_link.pack(anchor="w", pady=(5, 0))
+
+    def compare_test(self):
+        chosen = self.tests[self.test_box.current()]
+        rows = (self.data or {}).get("sessions") or []
+        indexes = {s["id"]: i for i, s in enumerate(rows)}
+        self.a_box.current(indexes[chosen["test"]])
+        self.b_box.current(indexes[chosen["base"]])
+        self.draw_comparison()
+        self.test_link.configure(text="На графике ниже  ·  А — тест, Б — база")
+
+    def draw_test_map(self):
+        canvas = self.test_map
+        canvas.delete("all")
+        pts = (self.data or {}).get("points") or []
+        rows = getattr(self, "test_rows", [])
+        if not rows or len(pts) < 2: return
+        w, h = canvas.winfo_width(), canvas.winfo_height()
+        if w < 100: return
+        xs, ys, _ = zip(*pts)
+        k = min((w-52)/max(1,max(xs)-min(xs)), (h-44)/max(1,max(ys)-min(ys)))
+        mx, my = (max(xs)+min(xs))/2, (max(ys)+min(ys))/2
+        xy = [(w/2+(x-mx)*k, h/2+(y-my)*k) for x,y,_ in pts]
+        selected = self.sections.selection()
+        for i, row in enumerate(rows):
+            active = not selected or str(i) == selected[0]
+            color = UI_GREEN if row["actual"] < -.0005 else "#fa896d" if row["actual"] > .0005 else UI_DIM
+            indices = [j for j, p in enumerate(pts) if int(p[2]*len(rows)/self.data["length"]) == i]
+            if not indices: continue
+            points = [xy[j] for j in indices] + [xy[(indices[-1]+1)%len(xy)]]
+            canvas.create_line(*points, fill=color if active else UI_BORDER, width=5 if active else 3, joinstyle="round")
+            x, y = points[len(points)//2]
+            canvas.create_oval(x-10,y-10,x+10,y+10,fill=UI_BG,outline=color if active else UI_BORDER)
+            canvas.create_text(x,y,text=str(i+1),fill=UI_FG if active else UI_DIM)
+        canvas.create_text(10,12,text="Быстрее",fill=UI_GREEN,anchor="w")
+        canvas.create_text(10,34,text="Медленнее",fill="#fa896d",anchor="w")
 
     @staticmethod
     def impact_text(effect, limit=3):
@@ -12446,6 +12596,8 @@ class LTSPage(ScrollPage):
 
     def pick_mode(self, mode):
         self.mode = mode
+        if not self.tests:
+            self.wait_for_test()
         for key, btn in self.mode_buttons.items(): btn.configure(style="Accent.TButton" if key == mode else "TButton")
         d = self.data or {}
         report, usage = d.get("report") or {}, d.get("usage") or {}
@@ -12505,6 +12657,9 @@ class LTSPage(ScrollPage):
         note = "Для проверки проедь ещё один выезд в тех же условиях." if not usage.get("calibrated") else ""
         if delta < 0 and abs(delta) < abs(report["err"]):
             note = "Расчётный выигрыш меньше отклонения модели на базе."
+        forecast = v.get("forecast")
+        if forecast and isolated:
+            note += f" Проверка на одном круге с {base['fuel']:.1f} л · прогноз {forecast['delta']:+.3f} с."
         self.notes.configure(text=f"Сетап целиком · {impact}\nПрогноз = базовый круг + изменение ({phases}). Проценты отражают запас сцепления или тяги. Эффекты отдельных настроек не суммируются. {note}")
         fuel = report.get("burn") or 0
         self.detail.configure(text=f"Расход {fuel:.2f} л/круг · {report.get('measured', 0)} кругов · {len(d.get('sessions', []))} выездов" + (" · глубокий поиск" if report.get("deep") else ""))

@@ -417,6 +417,55 @@ console.log(JSON.stringify([first.lap,second.lapCount,third.lapCount,third.t]))"
             result = subprocess.check_output([node, "-e", script], cwd=td, timeout=15)
             self.assertEqual(json.loads(result), [1, 102, 101, 40])
 
+    def test_lts_verification_uses_only_later_matching_outings_and_measured_sections(self):
+        import shutil
+        node = shutil.which("node")
+        if not node:
+            self.skipTest("Node required")
+        worker = """
+const assert=require('node:assert/strict')
+const {splits}=require('./telemetry.cjs')
+const journal=require('./journal.cjs')
+const parts=(times)=>{
+ const ends=[0]
+ for(const value of times)ends.push(ends.at(-1)+value)
+ return splits(4000,ends.at(-1),800,j=>j*5,j=>{
+  const sector=Math.floor(j/100)
+  return ends[sector]+(j%100)/100*times[sector]
+ })
+}
+const original=parts(Array(8).fill(10))
+const modified=parts([9.8,10.1,10,10,10,10,10,10])
+assert.equal(original.length,8)
+assert.equal(splits(4000,80,40,i=>i*100,i=>i*2),null)
+const a={id:'a',car:'A',z:[1],settings:{wing:1},stamp:100,fuel:20,trackC:33,t:80,liters:25,sectors:original}
+const b={...a,id:'b',stamp:300,t:79.9,settings:{wing:2},z:[2],sectors:modified}
+const forecast={mode:'Race',base:'a',date:200,baseTime:80,signature:JSON.stringify([['wing',2]]),
+                delta:-.15,fuel:20,trackC:33,liters:25,parts:[-.15,0,0,0,0,0,0,0]}
+const matches=(extra={},list=[forecast])=>journal.comparisons(list,[a,{...b,...extra}]).map(journal.verification)
+const [r]=matches()
+assert.equal(r.reason,'')
+assert.equal(r.predicted,-.15)
+assert.ok(Math.abs(r.actual+.1)<1e-8)
+assert.ok(Math.abs(r.sections[0].actual+.2)<1e-8)
+assert.ok(Math.abs(r.sections[1].actual-.1)<1e-8)
+assert.ok(Math.abs(r.sections.reduce((t,v)=>t+v.actual,0)-r.actual)<1e-8)
+for(const patch of [{car:'B'},{stamp:199},{settings:{wing:3}},{settings:null},{liters:40}]){
+ assert.equal(matches(patch).length,0)
+}
+assert.equal(matches({},[{...forecast,original:'changed'}]).length,0)
+assert.equal(matches({sectors:null})[0].sections,undefined)
+assert.equal(matches({trackC:null})[0].missingTemp,true)
+for(const patch of [{fuel:23.1},{trackC:37}]){
+ const [x]=matches(patch)
+ assert.ok(x.reason&&!x.sections)
+}
+const latest=matches({},[forecast,{...forecast,date:250,delta:-.3},{...forecast,date:301,delta:-1}])
+assert.equal(latest.length,1)
+assert.equal(latest[0].predicted,-.3)
+"""
+        subprocess.run([node, "-e", worker], cwd=Path(ROOT) / "lts_engine_src", check=True, timeout=10)
+
     def test_setup_install_validates_car_and_never_overwrites(self):
         import base64, tempfile
         from pathlib import Path

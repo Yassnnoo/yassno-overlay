@@ -130,6 +130,22 @@ function search({line,cal,a,pool,controls,learning,deep=false,notify=()=>{},budg
  })
  results[mode]={...r,impact,isolated,liters:mode==='Qualifying'?qLiters:liters,expected:mode==='Qualifying'?r.delta[1]:(r.delta[0]+4*r.delta[2]+r.delta[3])/6}
  }
+ // Predict a single test lap at the actual baseline fuel load, separate from stint pace.
+ const trial=model.plan(line,cal.scale,cal,[{fuel:a.fuel,wear:require('./learn.cjs').loss(a)}])
+ function timedLap(z){
+  const sim=trial(z,0,true)
+  const length=Math.round(line.at(-1).d+line.at(-1).ds)
+  let clock=0
+  const stamps=sim.times.map(dt=>{const start=clock;clock+=dt;return start})
+  const parts=require('./telemetry.cjs').splits(length,sim.t,line.length,i=>line[i].d,i=>stamps[i])
+  return {t:sim.t,parts}
+ }
+ const reference=timedLap(a.z)
+ for(const r of Object.values(results)){
+  const next=timedLap(r.z)
+  const parts=next.parts&&reference.parts?next.parts.map((t,i)=>t-reference.parts[i]):null
+  r.forecast={delta:next.t-reference.t+r.adjust,parts}
+ }
  return {results,count,runs,driver,span,burn,losses,measured:measured.length,specs,deep}
 }
 module.exports={search,modes}

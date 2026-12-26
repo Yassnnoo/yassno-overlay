@@ -75,6 +75,27 @@ function listSessions(entries,track,car){
  }
  return found.sort((a,b)=>b.stamp-a.stamp)
 }
+// The same eight distance gates for recorded laps and the physics model.
+function splits(length,time,count,distance,elapsed){
+ if(!(length>0&&time>0&&count>1))return null
+ const parts=[]
+ let prevD=0,prevT=0,start=0
+ for(let j=0;j<=count;j++){
+  const d=j===count?length:distance(j),t=j===count?time:elapsed(j)
+  if(!Number.isFinite(d+t)||t<prevT||d<prevD-5||d-prevD>100||t-prevT>.75)return null
+  if(d<=prevD)continue
+  const gate=length*(parts.length+1)/8
+  if(d>=gate&&parts.length<7){
+   const crossing=prevT+(gate-prevD)*(t-prevT)/(d-prevD)
+   parts.push(crossing-start)
+   start=crossing
+  }
+  prevD=d;prevT=t
+ }
+ if(parts.length!==7||start>=time)return null
+ return [...parts,time-start]
+}
+module.exports.splits=splits
 function readLap(filename,length){
  if(fs.statSync(filename).size>2000000)throw Error('Слишком большая запись круга')
  const lap=JSON.parse(zlib.gunzipSync(fs.readFileSync(filename),{maxOutputLength:8000000}).toString('utf8'))
@@ -102,7 +123,8 @@ function readLap(filename,length){
  const profile=bins.map(([sum,count])=>count?Math.round(sum/count*10)/10:null)
  if(profile.filter(Number.isFinite).length<bins.length*.5||!(max>50))return null
  const fuel=c.fuel[0],burn=fuel-c.fuel[last],loss=Array(4).fill(null)
- return {t,lap:lap.lap,max,profile,fuel,burn,limit,loss,wear:loss,temps:[],estimated:false,trackC:null,weather:null,
+ const sectors=splits(length,t,n,j=>c.d[j],j=>(c.t[j]-c.t[0])*t/(c.t[last]-c.t[0]))
+ return {t,lap:lap.lap,max,profile,sectors,fuel,burn,limit,loss,wear:loss,temps:[],estimated:false,trackC:null,weather:null,
   driver:{corrections:turns?corrections:null,trail:braking&&turns?overlap/braking:null,power:turns?onPower/turns:null},
   wheels:Array.from({length:4},()=>({low:null,pressure:null,travel:null,rate:null}))}
 }
@@ -132,7 +154,7 @@ function outing(row,length,parse){
   const st=fs.statSync(path.join(row.folder,name))
   return [name,st.size,st.mtimeMs]
  })
- const key=JSON.stringify([length,versions])
+ const key=JSON.stringify(['splits1',length,versions])
  const dest=path.join(__dirname,'local-cache',id+'.json')
  let cache
  try{cache=JSON.parse(fs.readFileSync(dest,'utf8'))}catch{}
