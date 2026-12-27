@@ -38,7 +38,7 @@ Standings Overlay (v5) — таблица результатов поверх Le
     Ctrl+Shift+Y  — вид шин (подробная / компактная / износ)
 Нужен режим игры «Окно без рамки» (Borderless) или «В окне».
 """
-APP_VERSION = "4.0.25"
+APP_VERSION = "4.0.26"
 import argparse
 import bisect
 import collections
@@ -1421,7 +1421,7 @@ COLS = [("pos", "ПОЗ", 3.6, "e"), ("delta", "", 2.8, "w"), ("logo", "", 2.8, 
         ("ahead", "ВПЕРЕДИ", 7.5, "e"), ("lead", "ЛИДЕР", 7.5, "e"),
         ("best", "ЛУЧШИЙ", 8.6, "e"), ("last", "ПОСЛЕД.", 8.6, "e"),
         ("fuel", "ТОПЛ.", 5.6, "e"), ("ve", "ЭНЕРГИЯ", 14.0, "w"), ("status", "СТАТУС", 7.8, "e")]
-TOGGLE_COLS = [("logo", "Логотип марки"), ("tyre", "Шины"), ("ahead", "Отставание от передней"),
+TOGGLE_COLS = [("logo", "Логотип марки"), ("num", "Номера пилотов"), ("tyre", "Шины"), ("ahead", "Отставание от передней"),
                ("lead", "Отставание от лидера"), ("best", "Лучший круг"), ("last", "Последний круг"),
                ("fuel", "Топливо"), ("ve", "Энергия"), ("delta", "Позиции ▲▼"), ("status", "Статус"), ("irat", "iRating и лицензия")]
 
@@ -9103,9 +9103,11 @@ class Overlay:
             pos_color = "#10141a" if has_incident else ACCENT if i == 0 else FG
             seg = [("bar", 5, class_color(car["cls"]), None),
                    ("yellow_pos" if has_incident else "t", fb.measure(f"{i + 1}") + 8, pos_color, (f"{i + 1}", fb)),
-                   ("t", fnt.measure("#" + (car["number"] or "-")) + 10, DIM, ("#" + (car["number"] or "-"), fnt)),
                    ("t", fb.measure(car["driver"].upper()[:14]) + 12, FG, (car["driver"].upper()[:14], fb if car["player"] else fnt)),
                    ("t", fnt.measure(ahead_txt) + 4, ACCENT if car["player"] else DIM, (ahead_txt, fnt))]
+            if "num" in self.x_of:
+                number = "#" + (car["number"] or "-")
+                seg.insert(2, ("t", fnt.measure(number) + 10, DIM, (number, fnt)))
             tag, mark = tags.get(car["key"], ("", None))
             if tag:
                 font = self.tagf if mark else self.chipf

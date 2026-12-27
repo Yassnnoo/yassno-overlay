@@ -97,7 +97,7 @@ def _preload_pil():
 
 threading.Thread(target=_preload_pil, daemon=True).start()
 
-APP_VERSION = "4.0.25"
+APP_VERSION = "4.0.26"
 HERE = os.path.dirname(os.path.abspath(__file__))
 OVERLAY = os.path.join(HERE, "yassno_overlay.py")
 PROFILES = os.path.join(HERE, "profiles")
@@ -601,7 +601,8 @@ HOTKEY_DEFAULTS = {"lock": "Ctrl+Shift+L", "reset": "Ctrl+Shift+R", "quit": "Ctr
 HK_MODS = ["Ctrl+Shift", "Ctrl+Alt", "Alt+Shift", "Ctrl", "Alt"]
 HK_KEYS = [chr(c) for c in range(65, 91)] + [str(i) for i in range(10)] + [f"F{i}" for i in range(1, 13)]
 # колонки таблицы: ключ, название, ширина в предпросмотре
-STAND_COLS = [("delta", "Позиции ▲▼ (изменение места)", 14), ("logo", "Логотип марки", 18), ("tyre", "Шины", 22),
+STAND_COLS = [("delta", "Позиции ▲▼ (изменение места)", 14), ("logo", "Логотип марки", 18),
+              ("num", "Номера пилотов", 20), ("tyre", "Шины", 22),
               ("ahead", "Отставание от передней", 50), ("lead", "Отставание от лидера", 50), ("best", "Лучший круг", 64),
               ("last", "Последний круг", 64), ("fuel", "Топливо", 36), ("ve", "Энергия", 76), ("status", "Статус", 44),
               ("irat", "iRating и лицензия (iRacing)", 124)]
@@ -2289,7 +2290,8 @@ EN.update({
     "Кликни окно на превью: здесь появятся его быстрые настройки. Двойной клик — все настройки окна.": "Click a window in the preview to see its quick settings here. Double-click opens all its settings.",
     "Таблица": "Standings", "Ввод и шифт-лайт": "Input and shift light",
     "Карта и ветер": "Map and wind", "Топливо": "Fuel",
-    "Позиции ▲▼ (изменение места)": "Positions ▲▼ (place change)", "Логотип марки": "Make logo", "Шины": "Tyres",
+    "Позиции ▲▼ (изменение места)": "Positions ▲▼ (place change)", "Логотип марки": "Make logo",
+    "Номера пилотов": "Driver numbers", "Шины": "Tyres",
     "Отставание от передней": "Gap to car ahead", "Отставание от лидера": "Gap to leader", "Лучший круг": "Best lap",
     "Последний круг": "Last lap", "Энергия": "Energy", "Позиция": "Position", "Номер": "Number", "Метка PIT": "PIT tag",
     "Температура трассы": "Track temperature", "Температура воздуха": "Air temperature", "Влажность трассы": "Track wetness",
@@ -7161,10 +7163,9 @@ class ProfilePanel(ttk.Frame):
         """Колонки таблицы в порядке оверлея: (ключ, ширина) только включённые."""
         w = {k: sw for k, _, sw in STAND_COLS}
         out = [("pos", 30)]
-        for k in ("delta", "logo"):
+        for k in ("delta", "logo", "num"):
             if self.cols[k].get():
                 out.append((k, w[k]))
-        out.append(("num", 20))
         if self.cols["tyre"].get():
             out.append(("tyre", max(w["tyre"], self.f_t.measure(tr("ШИНЫ")) + 10, self.f_t.measure("M/H") + 16)))
         out.append(("name", 84 + (72 if self.v["st_pitinfo"].get() else 0)))
@@ -7472,7 +7473,8 @@ class ProfilePanel(ttk.Frame):
                 break
             col = self.CLS[i % len(self.CLS)]
             me = i == 3
-            name = f"{i + 1}  #{7 + i * 3}  {self.NAMES[i % len(self.NAMES)][:9]}"
+            number = f"#{7 + i * 3}  " if self.cols["num"].get() else ""
+            name = f"{i + 1}  {number}{self.NAMES[i % len(self.NAMES)][:9]}"
             gap = f"+{i * 1.1:.1f}"
             text_color = th["text"] if me else th["dim"]
             if me:
