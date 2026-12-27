@@ -96,7 +96,7 @@ def _preload_pil():
 
 threading.Thread(target=_preload_pil, daemon=True).start()
 
-APP_VERSION = "4.0.21"
+APP_VERSION = "4.0.22"
 HERE = os.path.dirname(os.path.abspath(__file__))
 OVERLAY = os.path.join(HERE, "yassno_overlay.py")
 PROFILES = os.path.join(HERE, "profiles")
@@ -12070,6 +12070,204 @@ class ScrollPage(ttk.Frame):
         pass
 
 
+class RaceStintPanel(ttk.Frame):
+    """Compare equal-length samples from independent blocks of complete laps."""
+    def __init__(self, parent, select_base):
+        super().__init__(parent, style="Card.TFrame")
+        self.runs = []
+        self.rows = {}
+        self.selectors = []
+        for i, caption in enumerate(("А  ·  База", "Б  ·  Тест")):
+            bar = ttk.Frame(self, style="Card.TFrame")
+            bar.pack(fill="x", pady=(0, 5))
+            ttk.Label(bar, text=caption, width=12, style="Card.TLabel").pack(side="left")
+            box = ttk.Combobox(bar, state="readonly", width=38)
+            box.pack(side="left", fill="x", expand=True)
+            box.bind("<<ComboboxSelected>>", self.show)
+            self.selectors.append(box)
+        tools = ttk.Frame(self, style="Card.TFrame")
+        tools.pack(fill="x", pady=4)
+        ttk.Label(tools, text="Кругов", width=12, style="Card.TLabel").pack(side="left")
+        self.size = ttk.Combobox(tools, state="readonly", width=6, values=("Авто", "5", "6", "7", "8", "9", "10"))
+        self.size.current(0)
+        self.size.bind("<<ComboboxSelected>>", self.show)
+        self.size.pack(side="left")
+        self.base_btn = ttk.Button(tools, text="Рассчитать от А", command=select_base)
+        self.base_btn.pack(side="right")
+        self.result = ttk.Label(tools, style="Card.TLabel", font=("Segoe UI Semibold", 12))
+        self.result.pack(side="left", padx=12)
+        self.hint = ttk.Label(self, style="CardDim.TLabel", justify="left", wraplength=950)
+        self.hint.pack(fill="x", anchor="w", pady=5)
+        self.table = ttk.Treeview(self, style="Card.Treeview", columns=("metric", "a", "b", "delta"),
+                                  show="headings", height=10, selectmode="none")
+        for key, title, size in (("metric", "За серию", 235), ("a", "А · база", 138),
+                                 ("b", "Б · тест", 138), ("delta", "Разница Б − А", 135)):
+            self.table.heading(key, text=title)
+            self.table.column(key, width=size, anchor="w" if key == "metric" else "center")
+        self.chart = tk.Canvas(self, height=164, bg=UI_BG, highlightthickness=0)
+        self.chart.bind("<Configure>", self.draw)
+        self.info = ttk.Label(self, style="CardDim.TLabel", justify="left", wraplength=970)
+        self.info.pack(fill="x", anchor="w", pady=(6, 0))
+
+    def load(self, data):
+        self.rows = {s["id"]: s for s in data.get("sessions", [])}
+        self.runs = sorted(data.get("stints") or [], key=lambda r: (self.rows[r["session"]]["stamp"], r["first"]))
+        self.base = (data.get("usage") or {}).get("baseId")
+        labels = []
+        for run in self.runs:
+            row = self.rows[run["session"]]
+            stamp = time.strftime("%d.%m.%y %H:%M", time.localtime(row["stamp"]/1000))
+            source = "DAM" if row.get("source") == "dam" else "Лаунчер"
+            start = run["first"]
+            name = row.get("name") if row.get("z") else "без SVM"
+            fuel = run["stats"]["5"]["fuel"]
+            labels.append(f"{stamp}  ·  {source}  ·  круги {start}–{start+len(run['times'])-1}  ·  {fuel:.1f} л  ·  {name}")
+        # Prefer the same samples used by the race scorer, then the latest outing.
+        history = data.get("raceHistory") or {}
+        match = (history.get("applied") or history.get("example") or {}).get("pair") or {}
+        def lookup(key, lap, fallback):
+            return next((i for i, r in enumerate(self.runs) if r["session"] == key and r["first"] == lap), fallback)
+        left = lookup(match.get("baseline"), match.get("from"),
+                      next((i for i,r in enumerate(self.runs) if r["session"] == self.base), 0))
+        other = next((i for i in reversed(range(len(labels))) if self.runs[i]["session"] != self.base and i != left), None)
+        if other is None:
+            other = next((i for i in reversed(range(len(labels))) if i != left), left)
+        right = lookup(match.get("trial"), match.get("to"), other)
+        for i, box in enumerate(self.selectors):
+            box.configure(values=labels, state="readonly" if len(labels)>i else "disabled")
+            if len(labels)>i:
+                box.current(right if i else left)
+            else:
+                box.set("")
+        self.size.configure(state="readonly" if labels else "disabled")
+        self.size.current(0)
+        self.show()
+
+    def selection(self):
+        chosen = [self.runs[b.current()] for b in self.selectors if 0 <= b.current() < len(self.runs)]
+        if len(chosen) == 2 and chosen[0] is chosen[1]:
+            chosen.pop()
+        count = min((len(v["times"]) for v in chosen), default=0)
+        if self.size.current() > 0:
+            count = min(count, int(self.size.get()))
+        return chosen, count
+
+    def show(self, event=None):
+        self.table.delete(*self.table.get_children())
+        self.table.pack_forget()
+        self.chart.pack_forget()
+        self.result.configure(text="")
+        self.base_btn.configure(state="disabled")
+        self.info.configure(text="")
+        runs, count = self.selection()
+        if not runs:
+            self.hint.configure(text="Запиши 5–10 полных кругов подряд на одном сетапе. Пит-стоп, смена шин, дозаправка или пропуск круга начинают новую серию.")
+            return
+        self.base_btn.configure(state="normal" if self.rows[runs[0]["session"]].get("z") else "disabled")
+        stats = [r["stats"][str(count)] for r in runs]
+        a = stats[0]
+        b = stats[1] if len(stats) > 1 else {}
+        notes = []
+        if b:
+            diff = b["total"] - a["total"]
+            verdict = "быстрее" if diff < -.0005 else "медленнее" if diff > .0005 else "равно"
+            self.result.configure(text=f"{count} кр.  ·  Б {verdict}  ·  {diff:+.3f} с за серию", foreground=UI_ACCENT if diff < 0 else UI_FG)
+            if runs[0]["session"] == runs[1]["session"]:
+                notes.append("Один выезд. Эти отрезки не считаются независимыми тестами сетапа.")
+            elif not all(self.rows[r["session"]].get("z") for r in runs):
+                notes.append("Для подбора «Гонка» привяжи фактические SVM к обоим выездам.")
+            elif self.rows[runs[0]["session"]]["z"] == self.rows[runs[1]["session"]]["z"]:
+                notes.append("Одинаковые настройки машины. Сравниваем стабильность пилотирования.")
+            if abs(a["fuel"] - b["fuel"]) > 5:
+                notes.append("Топливо на старте отличается больше чем на 5 л.")
+            temp_a, temp_b = (r.get("temperature") for r in runs)
+            if temp_a is None or temp_b is None:
+                notes.append("Нет температуры трассы для обоих выездов.")
+            elif abs(temp_a - temp_b) > 4:
+                notes.append("Разница температуры трассы больше 4 °C.")
+            initial = [run.get("initial") or [None]*4 for run in runs]
+            if any(x is None or y is None for x,y in zip(*initial)):
+                notes.append("Износ на старте известен не полностью.")
+            if any(x is not None and y is not None and abs(x-y)>4 for x,y in zip(*initial)):
+                notes.append("Начальный износ шин отличается больше чем на 4 п.п.")
+        else:
+            self.result.configure(text=f"База · {count} кр.", foreground=UI_FG)
+            notes.append("Для сравнения выбери другую серию в Б." if len(self.runs)>1 else "Жду вторую серию для сравнения.")
+        if self.size.current() > 0 and count < int(self.size.get()):
+            notes.append(f"Для сравнения доступны только первые {count} кр.")
+        self.hint.configure(text=" ".join(notes) or "Время по записи. Отрицательная разница означает выигрыш или меньший разброс.")
+        def metric(name, key, fmt, unit="", wheel=None):
+            def value(r):
+                raw = r.get(key)
+                return raw[wheel] if raw is not None and wheel is not None else raw
+            x, y = value(a), value(b)
+            def display(v):
+                return "—" if v is None else fmt(v)
+            delta = f"{y-x:+.3f} {unit}" if x is not None and y is not None else "—"
+            self.table.insert("", "end", values=(name, display(x), display(y), delta))
+        metric("Время всей серии", "total", fmt_time, "с")
+        metric("Средний круг", "mean", fmt_time, "с")
+        metric("Лучший круг", "best", fmt_time, "с")
+        metric("Разброс времени (σ)", "sigma", lambda x:f"{x:.3f} с", "с")
+        metric("Конец − начало", "fade", lambda x:f"{x:+.3f} с", "с")
+        def drop(r):
+            return f"круг {r['drop']}" if r.get("drop") is not None else "нет спада" if r else "—"
+        self.table.insert("", "end", values=("Начало потери темпа", drop(a), drop(b), "—"))
+        temps = [r.get("temperature") for r in runs]
+        def temperature(index):
+            return f"{temps[index]:.1f} °C" if index < len(temps) and temps[index] is not None else "—"
+        self.table.insert("", "end", values=("Температура трассы", temperature(0), temperature(1),
+                                            f"{temps[1]-temps[0]:+.1f} °C" if b and None not in temps else "—"))
+        metric("Топливо на старте", "fuel", lambda x:f"{x:.1f} л", "л")
+        def start_wear(run):
+            initial = run.get("initial")
+            if not initial or any(v is None for v in initial):
+                return "—"
+            return f"{max(initial):.1f} %"
+        self.table.insert("", "end", values=("Макс. износ на старте", start_wear(runs[0]),
+                                            start_wear(runs[1]) if b else "—", "—"))
+        metric("Расход за круг", "burn", lambda x:f"{x:.2f} л", "л")
+        for i, label in enumerate(("Передняя левая", "Передняя правая", "Задняя левая", "Задняя правая")):
+            metric(label, "wear", lambda x:f"{x:.2f} п.п./кр.", "п.п./кр.", i)
+        self.table.configure(height=len(self.table.get_children()))
+        self.chart.pack(before=self.info, fill="x", pady=(0, 6))
+        self.table.pack(before=self.info, fill="x")
+        self.info.configure(text="Авто — до 10 кругов с начала каждой серии, поровну для А и Б. Длинные выезды разбиты на отрезки без повторов. Спад — два подряд медленнее типичного темпа первых трёх кругов с учётом разброса. Конец и начало — по два круга. Износ указан в процентных пунктах. Прочерк означает, что измерения нет.")
+        self.draw()
+
+    def draw(self, event=None):
+        c = self.chart
+        c.delete("all")
+        runs, count = self.selection()
+        width = c.winfo_width()
+        if width < 180 or not runs:
+            return
+        times = [t for run in runs for t in run["times"][:count]]
+        low, high = min(times), max(times)
+        left, right = 76, width-34
+        for frac in (0, .5, 1):
+            t = low+frac*(high-low)
+            y = 110-72*frac
+            if frac and high-low < .01:
+                break
+            c.create_line(left, y, right, y, fill=UI_BORDER)
+            c.create_text(8, y, text=fmt_time(t), fill=UI_DIM, anchor="w", font="TkDefaultFont")
+        for i,run in enumerate(runs):
+            points = []
+            color = UI_ACCENT if not i else UI_FG
+            name = "А" if not i else "Б"
+            c.create_text(left+i*280, 14, anchor="w", fill=color, font="TkDefaultFont",
+                          text=f"{name}   ·   круги {run['first']}–{run['first']+count-1}")
+            for j,t in enumerate(run["times"][:count]):
+                x = left+j*(right-left)/(count-1)
+                y = 110-72*(t-low)/max(.01,high-low)
+                points.extend([x,y])
+                c.create_text(x, 129+17*i, text=f"{t:.3f}", font="TkDefaultFont", fill=color)
+                r = 5 if run["first"]+j == run["stats"][str(count)].get("drop") else 2
+                c.create_oval(x-r,y-r,x+r,y+r,fill=color,outline=UI_BG)
+            c.create_line(*points,fill=color,width=2)
+
+
 class LTSPage(ScrollPage):
     TITLE = "Инженер LTS"
     SUB = "rFactor 2 · AOS RP 94 · Автовыбор машины по телеметрии. История и расчёты отдельно для каждой машины и трассы."
@@ -12187,6 +12385,7 @@ class LTSPage(ScrollPage):
         self.title.pack(anchor="w", pady=(4, 2))
         self.info = ttk.Label(metrics, text="", justify="left", wraplength=960, style="CardDim.TLabel")
         self.info.pack(anchor="w", pady=(0, 8))
+        self.race_note = ttk.Label(metrics, style="Card.TLabel", wraplength=950, justify="left")
         self.changes = ttk.Treeview(metrics, style="Card.Treeview", columns=("name", "base", "new", "why"), show="headings", height=1)
         for col, label, width in (("name", "Настройка", 160), ("base", "Было", 95), ("new", "Стало", 95), ("why", "Что изменится по модели", 510)):
             self.changes.heading(col, text=label); self.changes.column(col, width=width, anchor="w")
@@ -12221,6 +12420,10 @@ class LTSPage(ScrollPage):
         self.test_map = tk.Canvas(validation, height=210, bg=UI_BG, highlightthickness=0)
         self.test_map.bind("<Configure>", lambda _: self.draw_test_map())
         self.test_link = ttk.Button(validation, text="Сравнить графики скорости ниже", command=self.compare_test)
+        stints = launcher_card_section(body, "Гонка  ·  Стабильность на серии")
+        stints.pack(fill="x", pady=(0, 12))
+        self.stint_panel = RaceStintPanel(stints, self.use_stint_base)
+        self.stint_panel.pack(fill="x")
         compare = launcher_card_section(body, "Все выезды и сравнение")
         compare.pack(fill="x", pady=(0, 12))
         self.coverage = ttk.Label(compare, style="Card.TLabel", wraplength=980)
@@ -12634,6 +12837,7 @@ class LTSPage(ScrollPage):
             box.configure(values=labels)
             if labels: box.current(idx)
             else: box.set("")
+        self.stint_panel.load(d)
         self.fill_tests(d)
         profiles = (d.get("report") or {}).get("variants") or {}
         pilot_btn = self.mode_buttons["Pilot"]
@@ -12844,6 +13048,12 @@ class LTSPage(ScrollPage):
         self.changes.delete(*self.changes.get_children())
         self.feedback.delete(*self.feedback.get_children())
         self.changes.configure(height=1)
+        if mode == "Race" and v:
+            self.race_note.configure(text=lts.race_history_text(d))
+            if not self.race_note.winfo_manager():
+                self.race_note.pack(before=self.changes, anchor="w", fill="x", pady=(0, 8))
+        else:
+            self.race_note.pack_forget()
         self.changes.heading("why", text="Что даёт настройка при равном топливе")
         self.notes.configure(text="")
         self.tip.configure(text="")
@@ -12949,6 +13159,15 @@ class LTSPage(ScrollPage):
         mx=(max(xs)+min(xs))/2; my=(max(ys)+min(ys))/2
         coords=[n for p in pts[::max(1,len(pts)//600)] for n in (w/2+(p[0]-mx)*k,h/2+(p[1]-my)*k)]
         if len(coords)>=4: c.create_line(*coords,*coords[:2],fill=UI_ACCENT,width=3,joinstyle="round")
+
+    def use_stint_base(self):
+        if self.busy or self.pending:
+            self.status.configure(text="Дождись завершения текущего расчёта")
+            return
+        runs, _ = self.stint_panel.selection()
+        if runs:
+            self.pick_mode("Race")
+            self.scan(True, runs[0]["session"])
 
     def draw_comparison(self):
         if not hasattr(self, "graph"): return

@@ -134,7 +134,7 @@ function session(stem,length=4235){
  const evidence=require('./pilot.cjs').observe(inputs,length)
  const sectors=require('./telemetry.cjs').splits(length,t,end-i,k=>distances[k],k=>k*t/(end-i))
  let profile=bins.map(([sum,n])=>n?Math.round(sum/n*10)/10:null)
- return {...require('./telemetry.cjs').extract({starts,hz,o,v,i,end,t}),car:sv.car,liters:sv.liters,temps:tires.filter(t=>t.n>=10).map(t=>[t.k,...t.total.map(v=>Math.round(v/t.n))]),estimated,sectors,evidence,settings:sv.sig,t,lap,fuel:+v('Fuel Level',i).toFixed(2),max:+max.toFixed(2),limit:limit/hz,profile,signature:sv.signature,z:sv.z}
+ return {...require('./telemetry.cjs').extract({starts,hz,o,v,i,end,t,lap}),car:sv.car,liters:sv.liters,temps:tires.filter(t=>t.n>=10).map(t=>[t.k,...t.total.map(v=>Math.round(v/t.n))]),estimated,sectors,evidence,settings:sv.sig,t,lap,fuel:+v('Fuel Level',i).toFixed(2),max:+max.toFixed(2),limit:limit/hz,profile,signature:sv.signature,z:sv.z}
 }
 
 const locations=require('./locations.cjs')
@@ -223,7 +223,7 @@ function scan(choice='auto'){
  try{
  let st=fs.statSync(stem+'.ld')
  if(st.size>300e6||Date.now()-st.mtimeMs<3000){errors.push(file+' — запись или слишком большой файл');continue}
- let key=['pilot3',length,...['.ld','.ldx','.svm'].flatMap(ext=>{const stat=fs.statSync(stem+ext);return [stat.size,stat.mtimeMs]})].join('-')
+ let key=['stints2',length,...['.ld','.ldx','.svm'].flatMap(ext=>{const stat=fs.statSync(stem+ext);return [stat.size,stat.mtimeMs]})].join('-')
  const dir=path.join(__dirname,'history',scope)
  const dest=path.join(dir,require('crypto').createHash('sha256').update(file).digest('hex')+'.json')
  let cached

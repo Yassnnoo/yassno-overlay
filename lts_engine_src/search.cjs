@@ -1,7 +1,7 @@
 'use strict'
 const {avg,median}=require('./telemetry.cjs'),{clip}=require('./learn.cjs'),model=require('./model.cjs')
 const modes=['Race','Qualifying','Stable','Personal','Experimental']
-function search({line,cal,a,pool,controls,learning,deep=false,notify=()=>{},budget}){
+function search({line,cal,a,pool,controls,learning,raceHistory,deep=false,notify=()=>{},budget}){
  const measured=pool.flatMap(x=>x.laps).filter(l=>l.burn>0&&l.time<pool[0].t*1.05)
  const burn=median(measured.map(l=>l.burn))||0
  if(!burn)throw Error('Недостаточно данных о расходе топлива')
@@ -25,6 +25,8 @@ function search({line,cal,a,pool,controls,learning,deep=false,notify=()=>{},budg
  if(axle&&(a.settings['['+axle+'LEFT]'+key+'Setting']==null||a.settings['['+axle+'LEFT]'+key+'Setting']!==a.settings['['+axle+'RIGHT]'+key+'Setting']))return []
  return [i]
  })
+ const observed=new Map()
+ const tested=new Set((raceHistory?.targets||[]).map(z=>z.join()))
  const seen=new Set(),top=new Map(modes.map(m=>[m,[]]))
  const initial={z:a.z,changes:[],scores:Object.fromEntries(modes.map(m=>[m,0])),delta:specs.map(()=>0),risk:0,exit:0,adjust:0}
  const add=r=>{
@@ -38,7 +40,7 @@ function search({line,cal,a,pool,controls,learning,deep=false,notify=()=>{},budg
  }
  }
  add(initial)
- function evaluate(z){
+ function evaluate(z,raceOnly=false){
  const key=z.join()
  if(seen.has(key))return
  seen.add(key)
@@ -53,7 +55,7 @@ function search({line,cal,a,pool,controls,learning,deep=false,notify=()=>{},budg
  const r=calc(z,0),q=calc(z,1)
  if(!Number.isFinite(r.t+q.t)||r.minF<base[0].minF-150||r.minR<base[0].minR-150)return
  const d0=r.t-base[0].t+adjustment,d1=q.t-base[1].t+adjustment
- if(count>60&&d0>top.get('Race')[0].scores.Race+.14&&d1>top.get('Qualifying')[0].scores.Qualifying+.12)return
+ if(!tested.has(key)&&count>60&&d0>top.get('Race')[0].scores.Race+.14&&d1>top.get('Qualifying')[0].scores.Qualifying+.12)return
  const all=[r,q,...specs.slice(2).map((_,j)=>calc(z,j+2))]
  const delta=all.map((v,j)=>v.t-base[j].t+adjustment)
  if(!delta.every(Number.isFinite))return
@@ -70,7 +72,9 @@ function search({line,cal,a,pool,controls,learning,deep=false,notify=()=>{},budg
  race+risk*(.45+(driver.trail??.3)*.4)-exit*(.5+(driver.power??.5)+.08*(driver.corrections??2))+.012*dist:Infinity,
  Experimental:Math.min(d0,delta[2],...delta.slice(4))+.005*dist
  }
- add({z,changes,scores,delta,risk,exit,adjust:adjustment})
+ const candidate={z,changes,scores,delta,risk,exit,adjust:adjustment}
+ if(tested.has(key))observed.set(key,candidate)
+ if(!raceOnly)add(candidate)
  }
  function move(z,i,n){
  const [,,lo,step,limit]=controls[i],index=Math.round((z[i]-lo)/step)+n
@@ -100,6 +104,37 @@ function search({line,cal,a,pool,controls,learning,deep=false,notify=()=>{},budg
  for(let m=0;m<n;m++)move(z,knobs[Math.floor(rand()*knobs.length)],rand()<.5?-1:1)
  evaluate(z);progress()
  }
+ // Rerank after the standard search so the other profiles keep their original candidate pool.
+ let raceChoice=top.get('Race')[0]
+ if(tested.size||raceHistory?.summary.caution){
+  const bestModel=raceChoice
+  for(const z of raceHistory.targets){
+   const allowed=z.every((v,i)=>{
+    if(v===a.z[i])return true
+    if(!knobs.includes(i))return false
+    const copy=a.z.slice()
+    return move(copy,i,Math.round((v-a.z[i])/controls[i][3]))&&Math.abs(copy[i]-v)<1e-6
+   })
+   if(!allowed)continue
+   evaluate(z,true)
+   progress()
+  }
+  let bestScoreAdjusted=Infinity
+  for(const r of new Set([...top.get('Race'),...observed.values(),initial])){
+   const forecast=r.changes.length?(r.delta[0]+4*r.delta[2]+r.delta[3])/6:0
+   const evidence=raceHistory.rank(r.z,forecast)
+   const riskCost=(raceHistory.summary.caution||0)*r.risk
+   const score=r.scores.Race+(evidence?.correction||0)+riskCost
+   if(evidence&&(!raceHistory.summary.example||r===bestModel))raceHistory.summary.example=evidence
+   if(score<bestScoreAdjusted){
+    bestScoreAdjusted=score
+    raceChoice=r
+    raceHistory.summary.applied=evidence
+    raceHistory.summary.riskCost=riskCost
+   }
+  }
+  raceHistory.summary.changed=raceChoice.z.join()!==bestModel.z.join()
+ }
  const details=new Map()
  function compare(z,index){
   const key=index+':'+z.join()
@@ -118,7 +153,7 @@ function search({line,cal,a,pool,controls,learning,deep=false,notify=()=>{},budg
  const pilot=require('./pilot.cjs').propose(a,controls)
  const profiles=pilot?[...modes,'Pilot']:modes
  for(let mode of profiles){
- let r=mode==='Pilot'?{z:pilot.z,changes:[pilot.index],adjust:0,risk:0,exit:0}:top.get(mode)[0]
+ let r=mode==='Pilot'?{z:pilot.z,changes:[pilot.index],adjust:0,risk:0,exit:0}:mode==='Race'?raceChoice:top.get(mode)[0]
  if(mode==="Experimental")r=top.get(mode).find(x=>x.changes.length&&x.scores.Experimental<0&&!Object.values(results).some(y=>y.z.join()===x.z.join()))||r
  if(!r.changes.length)r=initial
  const spec=mode==='Qualifying'?1:0

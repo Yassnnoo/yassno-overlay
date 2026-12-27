@@ -20,7 +20,7 @@ BUNDLED_LTS = HERE / 'cache' / 'lts-engine'
 DEFAULT_LTS = BUNDLED_LTS
 LEGACY_HISTORY = Path.home() / 'Documents' / 'Codex' / 'Yassno-LTS' / 'history'
 BUNDLE_FILES = frozenset(('server.cjs', 'queue.cjs', 'scan.cjs', 'engine.cjs', 'model.cjs', 'learn.cjs',
-                          'locations.cjs', 'track.cjs', 'telemetry.cjs', 'search.cjs', 'journal.cjs', 'pilot.cjs', 'pit.cjs',
+                          'locations.cjs', 'track.cjs', 'telemetry.cjs', 'search.cjs', 'journal.cjs', 'pilot.cjs', 'stints.cjs', 'pit.cjs',
                           'physics.cjs', 'Guard.cs', 'guard.exe', 'index.html', 'ui.js', 'profiles.js'))
 
 
@@ -344,6 +344,34 @@ def save_driver_issue(engine, track, session, issue):
         tmp = Path(stage, "driver.json")
         tmp.write_text(json.dumps({"issue": issue, "stamp": session["stamp"]}, allow_nan=False), encoding="utf-8")
         os.replace(tmp, target)
+
+
+def race_history_text(data):
+    history = data.get("raceHistory") or {}
+    if not history.get("series"):
+        return "Гонка · пока нет серий от 5 кругов. Подбор по модели и отдельным кругам."
+    if not history.get("base"):
+        return (f"Гонка · серий на трассе: {history['series']}. Для базового сетапа данных за 5 кругов подряд нет. "
+                "Выбери выезд с серией и нажми «Рассчитать от А».")
+    observed = (f"Гонка · серий на базе: {history['base']} из {history['outings']} выездов   ·   "
+                f"разброс {history['sigma']:.3f} с   ·   конец − начало {history['fade']:+.3f} с")
+    if history.get("wear") is not None:
+        observed += f"   ·   износ нагруженной шины {history['wear']:.2f} п.п./кр."
+    if history.get("caution"):
+        observed += f"\nПо серии повышен вес стабильности. Штраф за риск выбранного варианта: +{history.get('riskCost',0):.3f} с/кр."
+    extra = history.get("applied")
+    if extra:
+        observed += (f"\nУчтено пар: {extra['count']}   ·   разница темпа {extra['pace']:+.3f} с/кр.   ·   "
+                     f"разница разброса {extra['sigma']:+.3f} с   ·   поправка к оценке {extra['correction']:+.3f} с/кр.")
+    elif history.get("tested"):
+        observed += f"\nСравнил вариантов: {history['tested']}. Для выбранного сетапа прямой пары нет."
+    elif history.get("matched"):
+        observed += "\nПроверенные варианты вышли за ограничения поиска. Использую стабильность базы."
+    else:
+        observed += "\nДля прямого сравнения нужен второй сетап в схожих условиях."
+    if history.get("changed"):
+        observed += " История изменила выбор сетапа."
+    return observed
 
 
 def pilot_evidence(row, issue, length):

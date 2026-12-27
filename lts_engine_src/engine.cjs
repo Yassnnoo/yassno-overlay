@@ -43,6 +43,9 @@ function generate(source,z,changes,mode,liters){
 function analyze(choice,id,options={}){
  let {line,sessions,track,length,...rest}=scan(choice)
  const data={...rest,sessions,track,length,points:line.map(p=>[p.x,p.z,p.d]),date:Date.now()}
+ const stints=require('./stints.cjs')
+ data.stintVersion=2
+ data.stints=sessions.flatMap(stints.split)
  if(!sessions.length)return data
  require('./pilot.cjs').restore(rest.id,sessions)
  const ordered=sessions.slice().sort((x,y)=>x.t-y.t)
@@ -100,7 +103,8 @@ function analyze(choice,id,options={}){
  const journal=require('./journal.cjs')
  const learning=learn(pool,a,controls,line,cal)
  learning.corrections=journal.corrections(rest.scope,a,sessions,controls)
- const {results,...stats}=require('./search.cjs').search({line,cal,a,pool,controls,learning,...options})
+ const raceHistory=stints.learn(sessions,data.stints,a,controls)
+ const {results,...stats}=require('./search.cjs').search({line,cal,a,pool,controls,learning,...options,raceHistory})
  const variants={}
  for(const [mode,r] of Object.entries(results)){
  const svm=generate(source,r.z,r.changes,mode,r.liters)
@@ -110,6 +114,7 @@ function analyze(choice,id,options={}){
  if(a.liters!==r.liters)changes.push(['Топливо',a.liters+' л',r.liters+' л'])
  variants[mode]={forecast:r.forecast,impact:r.impact,isolated:r.isolated,liters:r.liters,delta:r.delta,expected:r.expected,exit:r.exit,risk:r.risk,adjust:r.adjust,changes,svm}
  }
+ data.raceHistory=raceHistory.summary
  const feedback=require('./journal.cjs').review(rest.scope,a,variants,sessions)
  data.report={manual:!!id,base:a.file,train:train.length,validated:!train.includes(a),cal,...check,...stats,variants,feedback,effects:learning.effects,hit:learning.hit,total:learning.total,...variants.Race}
  data.date=Date.now()

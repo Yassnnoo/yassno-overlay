@@ -293,6 +293,109 @@ class LauncherScrollTests(unittest.TestCase):
             root.destroy()
 
 
+class LTSSeriesTests(unittest.TestCase):
+    def run_js(self, body):
+        import shutil
+        node = shutil.which("node")
+        if not node:
+            self.skipTest("Node required")
+        script = """
+const assert=require('node:assert/strict')
+const stints=require('./stints.cjs')
+const lap=(lap,time=80)=>({lap,time,fuel:100-3*lap,burn:3,loss:[1,.8,.75,.9],startWear:[lap,lap,lap,lap]})
+const rows=n=>Array.from({length:n},(_,j)=>lap(j+1))
+const base={id:'a',car:'car',trackC:33,z:[10],settings:{'[SUSPENSION]FrontAntiSwaySetting':1},laps:rows(8)}
+const other={...base,id:'b',z:[20],settings:{'[SUSPENSION]FrontAntiSwaySetting':2}}
+const controls=[['roll','FrontAntiSway',0,10,5]]
+const fit=(a,b)=>stints.learn([a,b],[...stints.split(a),...stints.split(b)],a,controls)
+""" + body
+        subprocess.run([node, "-e", script], cwd=Path(ROOT)/"lts_engine_src", check=True, timeout=18)
+
+    def test_contiguous_laps_fade_and_missing_wear(self):
+        self.run_js("""
+assert.equal(stints.split({laps:rows(4)}).length,0)
+const set=stints.split({laps:rows(16).reverse()})
+assert.deepEqual(set.map(s=>s.times.length),[10,6])
+for(const n of [5,6,7,8,9,10]){
+ assert.equal(set[0].stats[n].total,n*80)
+ assert.deepEqual(set[0].stats[n].wear,[1,.8,.75,.9])
+}
+let laps=rows(8)
+laps[3].time=81
+assert.equal(stints.measure(laps).drop,null)
+laps[4].time=81
+assert.equal(stints.measure(laps).drop,4)
+laps[0].loss[2]=null
+assert.deepEqual(stints.measure(laps).wear,[1,.8,null,.9])
+for(const bad of [{lap:7},{burn:0},{pit:true},{partial:true},{fuel:90},{loss:[-1,0,0,0]},
+                  {startWear:[0,0,0,0]},{time:NaN}]){
+ const group=rows(9)
+ Object.assign(group[4],bad)
+ assert.ok(stints.split({laps:group}).every(r=>r.times.length<=5))
+}
+assert.equal(stints.split({laps:rows(9).filter(r=>r.lap!==5)}).length,0)
+const sample=stints.measure([lap(1,80),lap(2,81),lap(3,80),lap(4,81),lap(5,80)])
+assert.equal(sample.mean,80.4)
+assert.equal(sample.total,402)
+assert.equal(sample.sigma,.4899)
+""")
+
+    def test_race_pairs_control_conditions_and_independence(self):
+        self.run_js("""
+const faster={...other,laps:rows(10).map(r=>({...r,time:79.7}))}
+const result=fit(base,faster)
+const eff=result.rank(faster.z,0)
+assert.equal(eff.count,1)
+assert.ok(eff.correction<0&&eff.correction>=-.2)
+assert.equal(eff.pair.n,8)
+assert.equal(eff.pace,-.3)
+assert.equal(eff.wear,0)
+assert.equal(result.rank([30],0),null)
+assert.equal(fit({...base,laps:rows(30)},{...faster,laps:rows(30)}).summary.pairs,1)
+assert.equal(fit(base,{...other,z:[10],settings:base.settings}).summary.pairs,0)
+for(const patch of [{car:'different'},{trackC:39},{id:'a'},{z:null},{settings:{...other.settings,'[GENERAL]TireSetting':2}},
+    {laps:rows(8).map(l=>({...l,fuel:l.fuel+9}))},{laps:rows(8).map(l=>({...l,startWear:[6,6,6,6]}))}]){
+ assert.equal(fit(base,{...faster,...patch}).summary.pairs,0)
+}
+const unknown=fit(base,{...faster,trackC:null,laps:faster.laps.map(l=>({...l,startWear:null,loss:[null,null,null,null]}))}).rank(faster.z,0)
+assert.equal(unknown.wear,null)
+assert.ok(Math.abs(unknown.correction)<Math.abs(eff.correction))
+const late={...other,laps:rows(8).map(l=>({...l,time:l.lap>5?81:80}))}
+const tired={...other,laps:rows(8).map(l=>({...l,startWear:[2*l.lap-1,l.lap,l.lap,l.lap],loss:[2,.8,.75,.9]}))}
+assert.ok(fit(base,late).rank(other.z,0).correction>0)
+assert.ok(fit(base,tired).rank(other.z,0).correction>0)
+""")
+
+    def test_race_history_changes_only_race_selection(self):
+        self.run_js("""
+// A repeatable physical prediction: one click down is .030 s quicker.
+const physics={}
+require.cache[require.resolve('./model.cjs')]={loaded:true,exports:physics}
+const {search}=require('./search.cjs')
+const line=Array.from({length:400},(_,i)=>({d:i*10,ds:10}))
+const a={...base,t:80,liters:90,fuel:90,driver:{},wear:[0,0,0,0]}
+physics.ratio=(i,n)=>10-i
+physics.plan=()=>(z,i,detail)=>{
+ const t=80+(z[0]-10)*.003
+ return {t,minF:1000,minR:1200,ex:0,max:300,times:line.map(()=>t/400),
+  capacity:{entry:1,corner:1,brake:1,exit:1}}
+}
+const run=raceHistory=>search({line,cal:{scale:1},a,pool:[a],controls,
+ learning:{weights:[[]],predict:()=>0},raceHistory,budget:2}).results
+const standard=run(undefined)
+const better={...other,laps:rows(8).map(l=>({...l,time:79.6}))}
+const history=fit(a,better)
+const result=run(history)
+assert.deepEqual(standard.Race.z,[0])
+assert.deepEqual(result.Race.z,[20])
+assert.equal(history.summary.changed,true)
+assert.ok(history.summary.applied.correction<0)
+for(const m of Object.keys(standard).filter(k=>k!=='Race'))assert.deepEqual(standard[m].z,result[m].z)
+const poor={...other,laps:rows(8).map(l=>({...l,time:81}))}
+assert.deepEqual(run(fit(a,poor)).Race.z,standard.Race.z)
+""")
+
+
 class LTSPilotTests(unittest.TestCase):
     def test_driver_issue_belongs_to_one_recording_and_can_be_cleared(self):
         import yassno_lts as lts
@@ -593,6 +696,43 @@ assert.equal(latest.length,1)
 assert.equal(latest[0].predicted,-.3)
 """
         subprocess.run([node, "-e", worker], cwd=Path(ROOT) / "lts_engine_src", check=True, timeout=10)
+
+    def test_launcher_stint_joins_summary_without_guessing_wear(self):
+        import gzip, shutil
+        node = shutil.which("node")
+        if not node:
+            self.skipTest("Node required")
+        with tempfile.TemporaryDirectory() as td:
+            store = Path(td)
+            for name in ("telemetry.cjs", "pilot.cjs", "stints.cjs"):
+                shutil.copy(Path(ROOT) / "lts_engine_src" / name, store)
+            n = 801
+            c = {k:[0]*n for k in ("thr","brk","str")}
+            c.update(t=[i/10 for i in range(n)],d=[i*6 for i in range(n)],spd=[216]*n)
+            for number in range(1,7):
+                c["fuel"] = [70-4*(number-1)-i/200 for i in range(n)]
+                with gzip.open(store/f"lap{number:03d}.json.gz","wt") as stream:
+                    json.dump(dict(lap=number,time=80,cols=c,pit=False,partial=False),stream)
+            worker = """
+const assert=require("node:assert/strict")
+const tel=require("./telemetry.cjs")
+const {split}=require("./stints.cjs")
+const fs=require("fs")
+const row={folder:".",laps:fs.readdirSync(".").filter(f=>f.endsWith(".gz")),stem:"test",car:"car",id:"track"}
+const summary=()=>split(tel.outing(row,4800))[0].stats[6]
+assert.deepEqual(summary().wear,[null,null,null,null])
+row.summary=[6,5,4,3,2,1].map(lap=>({lap,time:80,tyres:[1-lap*.01,1-lap*.02,1-lap*.005,1-lap*.015],
+ tyre_used:[.01,.02,.005,.015]}))
+assert.deepEqual(summary().wear,[1,2,.5,1.5])
+assert.equal(summary().total,480)
+assert.equal(summary().burn,4)
+row.summary[4].time=81
+assert.deepEqual(summary().wear,[null,null,null,null])
+row.summary[4].time=80
+row.summary[3].tyres[1]=null
+assert.deepEqual(summary().wear,[1,null,.5,1.5])
+"""
+            subprocess.run([node, "-e", worker], cwd=td, check=True, timeout=10)
 
     def test_setup_install_validates_car_and_never_overwrites(self):
         import base64, tempfile

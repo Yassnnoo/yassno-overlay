@@ -2,7 +2,9 @@
 const avg=a=>a.length?a.reduce((s,x)=>s+x,0)/a.length:null
 const median=a=>{a=a.filter(Number.isFinite).sort((a,b)=>a-b);return a.length?(a[(a.length-1)>>1]+a[a.length>>1])/2:null}
 const wheels=['FL','FR','RL','RR']
-function extract({starts,hz,o,v,i,end,t}){
+function extract({starts,hz,o,v,i,end,t,lap}){
+ // An LD can start during the out-lap. Anchor the numbering at the LDX timed lap.
+ const offset=Number.isInteger(lap)&&starts.includes(i)?lap-starts.indexOf(i):1
  const sample=(n,j)=>o[n]?v(n,j):null
  const wear=j=>wheels.map(w=>sample('Tyre Wear '+w,j))
  let laps=[]
@@ -14,7 +16,7 @@ function extract({starts,hz,o,v,i,end,t}){
  if(burn<=0||burn>12)continue
  const loss=a.map((x,j)=>x!=null&&b[j]!=null?b[j]-x:null)
  if(loss.some(x=>x!=null&&x<-.2))continue
- laps.push({time:l===i?t:time,burn,fuel,loss,lap:k+1})
+ laps.push({time:l===i?t:time,burn,fuel,loss,lap:k+offset,startWear:a,trackC:sample('Track Temperature',l)})
  }
  const step=Math.max(1,Math.round(hz/10))
  let corrections=0,overlap=0,braking=0,turns=0,onPower=0,samples=0
@@ -70,7 +72,8 @@ function listSessions(entries,track,car){
    if(!id||track&&track!==id)continue
    const folder=path.join(stats,'tel',dir.name)
    const laps=fs.readdirSync(folder).filter(n=>/^lap\d+\.json\.gz$/i.test(n))
-   if(laps.length)found.push({id,car:key,folder,stem:dir.name,stamp:fs.statSync(folder).mtimeMs,laps})
+   if(laps.length)found.push({id,car:key,folder,stem:dir.name,stamp:fs.statSync(folder).mtimeMs,laps,
+    summary:Array.isArray(meta.laps)?meta.laps:[]})
   }catch{}
  }
  return found.sort((a,b)=>b.stamp-a.stamp)
@@ -155,6 +158,15 @@ function fullLaps(row,length){
  return {best,laps}
 }
 // Reuse compact summaries on refresh. Read the attached SVM separately every time.
+// The launcher already stores tyre life and spent fraction in the session summary.
+function tyreData(lap,record){
+ if(!record||record.pit||!Number.isFinite(record.time)||Math.abs(record.time-lap.t)>.05)return {}
+ const end=record.tyres,used=record.tyre_used
+ if(!Array.isArray(end)||!Array.isArray(used)||end.length!==4||used.length!==4)return {}
+ const loss=end.map((x,j)=>Number.isFinite(x)&&x>0&&x<=1&&Number.isFinite(used[j])&&used[j]>=0&&used[j]<=.2&&x+used[j]<=1.002?100*used[j]:null)
+ const startWear=loss.map((x,j)=>x==null?null:Math.max(0,100*(1-end[j])-x))
+ return {loss,startWear}
+}
 function outing(row,length,parse){
  const id=require('crypto').createHash('sha256').update(row.stem+row.car+row.id).digest('hex').slice(0,16)
  const file=row.stem+'.json',base=basePath(id)
@@ -176,8 +188,13 @@ function outing(row,length,parse){
   }catch{} // A read-only folder still permits analysis.
  }
  const {best:a,laps}=cache
- const measured=laps.filter(l=>l.burn>0&&l.burn<12&&l.t<a.t*1.08).map(l=>({time:l.t,lap:l.lap,fuel:l.fuel,burn:l.burn,loss:l.loss}))
+ const records=new Map((row.summary||[]).map(r=>[r.lap,r]))
+ const measured=laps.filter(l=>l.burn>0&&l.burn<12&&l.t<a.t*1.08).map(l=>{
+  const meta=records.get(l.lap)
+  return {time:l.t,lap:l.lap,fuel:l.fuel,burn:l.burn,loss:l.loss,...tyreData(l,meta)}
+ })
  const item={...a,id,stamp:row.stamp,file,car:row.car,laps:measured,source:'launcher',lapCount:laps.length,name:'Лаунчер · круг '+a.lap}
+ Object.assign(item,tyreData(a,records.get(a.lap)))
  if(fs.existsSync(base)){
   const sv=parse(fs.readFileSync(base,'latin1'))
   if(sv.car!==row.car||!sv.z.every(Number.isFinite))throw Error('Базовый SVM не соответствует выезду')
