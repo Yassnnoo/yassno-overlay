@@ -380,6 +380,7 @@ def parse_rf2(sc, tl, cache=None):
     ptel = tel.get(player["key"]) if player else None
     return {
         "aero": read_aero(tl, ptel["_off"]) if ptel and tl is not None else None,
+        "bobble_accel": local_acceleration(tl, ptel["_off"]) if ptel and tl is not None else None,
         "inputs": inputs, "player_pos": (ptel["pos"] if ptel and ptel["pos"] != (0.0, 0.0) else player["pos"] if player else None),
         "player_lap": (ptel["lap"] if ptel and ptel["lap"] >= 0 else player["laps"]) if player else None,
         "track": track, "session_type": session_type, "kind": kind, "label": label,
@@ -875,7 +876,10 @@ class IracingReader:
         wv = float(f("WindVel")) if "WindVel" in V else 0.0
         wd = float(f("WindDir")) if "WindDir" in V else 0.0
         wet = max(0.0, (int(f("TrackWetness", 0, 1)) - 1) / 6.0) if "TrackWetness" in V else 0.0
+        # SDK acceleration is m/s². Do not turn missing channels into a bump.
+        accel = tuple(float(f(k)) if k in V else None for k in ("LatAccel", "LongAccel", "VertAccel"))
         return {"inputs": inputs, "player_pos": player["pos"] if player else None, "player_lap": int(f("Lap")) if player else None,
+                "bobble_accel": accel, "oil_warning": bool(int(f("EngineWarnings")) & 0x04) if "EngineWarnings" in V else None,
                 "track": info["track"], "session_type": stype, "kind": kind, "label": label,
                 "elapsed": et, "end_et": end_et, "max_laps": sess["laps"] if 0 < sess["laps"] < 32000 else 0,
                 "game_phase": phase, "yellow": yellow, "start_light": start_light, "red_lights": 5,
@@ -919,7 +923,7 @@ class IracingReader:
             w = [x for x in w if x >= 0.0]
             wr = sum(w) / len(w) if w else 1.0
             wh.append({"temp": sum(v or 0.0 for v in temps) / 3.0, "temps": temps,
-                       "press": float(f(f"{t}pressure")), "wear": wr, "wear_known": bool(w), "brake": 0.0})
+                       "press": float(f(f"{t}pressure")), "wear": wr, "wear_known": bool(w) and any(w), "brake": 0.0})
             wear.append(wr)
         return wh, tuple(wear)
 
@@ -992,6 +996,7 @@ def parse_session(buf):
             delta_best = value
     return {
         "aero": read_aero(buf, ptel["_off"]) if ptel else None,
+        "bobble_accel": local_acceleration(buf, ptel["_off"]) if ptel else None,
         "inputs": inputs, "player_pos": (ptel["pos"] if ptel and ptel["pos"] != (0.0, 0.0) else player["pos"] if player else None),
         "player_lap": (ptel["lap"] if ptel and ptel["lap"] >= 0 else player["laps"]) if player else None,
         "player_delta_best": delta_best,
@@ -1159,6 +1164,11 @@ def _parse_telemetry(buf, base, count):
     return out
 
 
+def local_acceleration(buf, off):
+    """mLocalAccel follows the three doubles of mLocalVel in both ISI layouts."""
+    return struct.unpack_from("<3d", buf, off + TELEMETRY["local_vel"] + 24)
+
+
 def read_aero(buf, off):
     """TelemInfoV01 / rF2VehicleTelemetry, pack(4), common prefix."""
     dents = tuple(buf[off + 544:off + 552])
@@ -1173,7 +1183,7 @@ def read_aero(buf, off):
         # zero, but still publishes the pushrod forces (mSuspForce).
         loads = tuple(abs(_f64(buf, off + 848 + i * 260 + 16)) for i in range(4))
         load_source = "suspension"
-    accel = struct.unpack_from("<3d", buf, off + 208)
+    accel = local_acceleration(buf, off)
     if not all(math.isfinite(v) for v in accel):
         return None
     if not all(math.isfinite(v) and abs(v) < 100000 for v in force):

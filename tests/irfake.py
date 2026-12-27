@@ -58,7 +58,7 @@ SplitTimeInfo:
    SectorStartPct: 0.660000
 ...
 """
-def build(tick, pct2, speed):
+def build(tick, pct2, speed, extra=None):
     vars_ = [("SessionTime",5,1),("SessionNum",2,1),("SessionState",2,1),("SessionFlags",3,1),("SessionTimeRemain",5,1),
              ("PlayerCarIdx",2,1),("Speed",4,1),("RPM",4,1),("Gear",2,1),("Throttle",4,1),("Brake",4,1),("Clutch",4,1),
              ("SteeringWheelAngle",4,1),("SteeringWheelAngleMax",4,1),("FuelLevel",4,1),("FuelLevelPct",4,1),
@@ -68,6 +68,8 @@ def build(tick, pct2, speed):
              ("LFtempL",4,1),("LFtempM",4,1),("LFtempR",4,1),("LFwearM",4,1),("LFpressure",4,1)]
     size = {0:1,1:1,2:4,3:4,4:4,5:8}
     off = 0; table = []
+    for name in extra or {}:
+        vars_.append((name, 2 if name=="EngineWarnings" else 4, 1))
     for n,t,c in vars_:
         table.append((n,t,off,c)); off += size[t]*c
     data = bytearray(off)
@@ -88,6 +90,8 @@ def build(tick, pct2, speed):
     yb = YAML.encode("cp1252")+b"\0"
     hdr_end = 112; var_off = hdr_end; vtab = len(table)*144
     info_off = var_off+vtab; buf_off = info_off+len(yb)+16
+    for name, value in (extra or {}).items():
+        put(name, value)
     raw = bytearray(buf_off+len(data)+64)
     struct.pack_into("<10i", raw, 0, 2, 1, 60, 1, len(yb), info_off, len(table), var_off, 1, len(data))
     struct.pack_into("<ii", raw, 48, tick, buf_off)

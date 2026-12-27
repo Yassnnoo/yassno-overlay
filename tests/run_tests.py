@@ -755,6 +755,111 @@ assert.deepEqual(summary().wear,[1,null,.5,1.5])
             self.assertEqual(b.read_bytes(),body)
 
 
+class BobbleTests(unittest.TestCase):
+    def test_motion_from_game_buffers_and_sdk(self):
+        import yassno_readers as r
+        import yassno_bobble as b
+
+        def frame_for(game):
+            if game == "rf2":
+                sc, tel = bytearray(r.RF2_SCORING_SIZE), bytearray(r.RF2_TEL_SIZE)
+                si, car, off = r.RF2_SCORING_INFO, r.RF2_SCORING_VEH, r.RF2_TEL_VEH
+                scoring = {k: v + si for k, v in r.SCORING_REL.items()}
+                tel[r.RF2_TEL_COUNT] = 1
+                sc[si + r.RF2_IN_REALTIME] = 1
+            else:
+                sc = tel = bytearray(r.MAPPING_SIZE)
+                scoring, car, off = r.SCORING, r.VEHICLE["base"], r.TELEMETRY["base"]
+                sc[r.TELEMETRY_ACTIVE] = 1
+            sc[scoring["num_vehicles"]] = 1
+            sc[scoring["track"]:scoring["track"]+5] = b"Jerez"
+            sc[car+199] = sc[car+196] = 1
+            sc[car+4:car+9] = b"Pilot"
+            sc[car] = tel[off] = 8
+            struct.pack_into("<d", tel, off+r.TELEMETRY["elapsed"], 9.)
+            struct.pack_into("<4d", tel, off+r.TELEMETRY["local_vel"]+16, -30., -9.81, 1., 6.)
+            return r.parse_rf2(sc, tel) if game == "rf2" else r.parse_session(sc)
+
+        for game in ("lmu", "rf2"):
+            frame = frame_for(game)
+            self.assertEqual(frame["bobble_accel"], (-9.81, 1., 6.))
+            pose, _ = b.Driver().tick(0, frame, lambda f: None)
+            self.assertGreater(pose[0], 0)
+            self.assertGreater(pose[1], 0)
+
+        def ir(values):
+            return r.IracingReader().parse(T.build(12, .4, 45, values))
+        sparse = ir({})
+        self.assertEqual(b.forces(sparse), (None, None, None))
+        self.assertIsNone(sparse["oil_warning"])
+        frame = ir({"LatAccel": 10., "LongAccel": -5., "VertAccel": 13., "EngineWarnings": 4})
+        x, y, z = b.forces(frame)
+        self.assertLess(x, 0)
+        self.assertGreater(y, 0)
+        self.assertAlmostEqual(z, 13/b.G)
+        me = next(c for c in frame["cars"] if c["player"])
+        self.assertIn("oil", [m[1] for m in b.warnings_for(frame, me, None)])
+
+    def test_no_motion_from_frozen_or_disconnected_session(self):
+        import yassno_bobble as b
+        me = dict(player=True, has_tel=True, speed=40)
+        frame = dict(game="lmu", track="Spa", cars=[me], bobble_accel=(16., 0., 12.), rain=.2)
+        for missing in (None, {"paused": True}, {"in_realtime": False}, {}):
+            d = b.Driver()
+            for i in range(50):
+                frame["player_elapsed"] = i * .02
+                pose, message = d.tick(i*.02, frame, lambda f: None)
+            self.assertTrue(message)
+            self.assertGreater(abs(pose[0]), 5)
+            paused = None if missing is None else dict(frame, **missing)
+            for i in range(50, 150):
+                pose, message = d.tick(i*.02, paused, lambda f: None)
+            self.assertIsNone(message)
+            self.assertLess(max(map(abs, pose)), .01)
+
+    def test_warning_priority_and_unknown_channels(self):
+        import yassno_bobble as b
+        me = dict(player=True, has_tel=True, speed=60, fuel=9, wheels=[dict(wear=.1, wear_known=False)])
+        frame = {"cars": [me]}
+        fuel = dict(n=1, laps_fuel=2.)
+        self.assertFalse(b.warnings_for(frame, me, fuel))
+        fuel["n"] = 2
+        notice = b.Notices()
+        active = b.warnings_for(frame, me, fuel)
+        self.assertEqual(notice.update(0, active)[1], "fuel")
+        me["wheels"][0]["wear_known"] = True
+        active = b.warnings_for(frame, me, fuel)
+        self.assertEqual(notice.update(1, active)[1], "tyres")
+        self.assertIsNone(notice.update(5, active))
+        self.assertIsNone(notice.update(120, active))
+        notice.update(126, [])
+        self.assertEqual(notice.update(128, active)[1], "tyres")
+
+    def test_art_and_screen_bounds(self):
+        import yassno_bobble as b
+        self.assertEqual(len(b.FIGURES), 8)
+        for key, _ in b.FIGURES:
+            for scale in (.5, 1., 2.5):
+                size = round(scale * b.SIZE)
+                neutral = b.sprite(key, size, 0, 0)
+                for angle, nod in [(-18, -1.15), (18, 1.15)]:
+                    pose = b.sprite(key, size, angle, nod)
+                    self.assertEqual(pose.size, (size, size))
+                    self.assertTrue(0 < pose.getbbox()[0] < pose.getbbox()[2] < size)
+                    self.assertGreater(pose.getbbox()[1], 0)
+                    self.assertLess(pose.getbbox()[3], size)
+                    foot = (0, round(size * .75), size, size)
+                    self.assertEqual(neutral.crop(foot).tobytes(), pose.crop(foot).tobytes())
+        screens = [(-1920, -180, 0, 900), (0, 0, 1280, 720)]
+        for left, top, right, bottom in screens:
+            for size in (45, 136, 408):
+                for x in (left, right - size):
+                    for y in (top, bottom - size):
+                        px, py = b.placement((x, y, size, size), (190, 62), screens)
+                        self.assertTrue(left <= px <= right - 190 and top <= py <= bottom - 62)
+                        self.assertTrue(px + 190 <= x or px >= x + size)
+
+
 class AeroTests(unittest.TestCase):
     def test_shared_memory_fields(self):
         from yassno_readers import read_aero

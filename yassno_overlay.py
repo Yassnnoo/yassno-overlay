@@ -38,7 +38,7 @@ Standings Overlay (v5) — таблица результатов поверх Le
     Ctrl+Shift+Y  — вид шин (подробная / компактная / износ)
 Нужен режим игры «Окно без рамки» (Borderless) или «В окне».
 """
-APP_VERSION = "4.0.23"
+APP_VERSION = "4.0.24"
 import argparse
 import bisect
 import collections
@@ -55,6 +55,7 @@ import threading
 import time
 import tkinter as tk
 import tkinter.font as tkfont
+import yassno_bobble as bobble
 from yassno_driver_tags import driver_identity, tag_badge, tag_kind
 from yassno_tyre_panel import DEMO_WEAR, brake_color, draw_tyre_wear, draw_tyre_zones
 from yassno_native_map import NativeMap, RENDERER_FILE, install_renderer
@@ -1477,12 +1478,12 @@ DEFAULT_THEME = {"accent": "#f2b705", "text": "#eef1f5", "dim": "#8791a0", "pane
                  "background": "#0b0e13", "border": "#2a3140", "me": "#4da3ff",
                  "throttle": "#2ee26d", "brake": "#ff3b30", "clutch": "#4a90ff"}
 ELEMENTS = ("standings", "relative", "pedals", "shiftlight", "trackmap", "radar", "weather", "lights", "limiter", "fuel",
-            "delta", "alerts", "tyres", "pitplan", "gaps", "engine", "sesstime", "clock", "speedo", "laplog", "micro", "bestlap", "aero")
+            "delta", "alerts", "tyres", "pitplan", "gaps", "engine", "sesstime", "clock", "speedo", "bobble", "laplog", "micro", "bestlap", "aero")
 LAYOUT_POS = ("x", "y", "rel_x", "rel_y", "ped_x", "ped_y", "map_x", "map_y", "radar_x", "radar_y", "wx_x", "wx_y",
               "lights_x", "lights_y", "lim_x", "lim_y", "fuel_x", "fuel_y", "delta_x", "delta_y", "alerts_x", "alerts_y",
-              "tyres_x", "tyres_y", "pitplan_x", "pitplan_y", "gaps_x", "gaps_y", "engine_x", "engine_y", "sesstime_x", "sesstime_y", "clock_x", "clock_y", "speedo_x", "speedo_y", "laplog_x", "laplog_y", "micro_x", "micro_y", "bestlap_x", "bestlap_y", "aero_x", "aero_y")
+              "tyres_x", "tyres_y", "pitplan_x", "pitplan_y", "gaps_x", "gaps_y", "engine_x", "engine_y", "sesstime_x", "sesstime_y", "clock_x", "clock_y", "speedo_x", "speedo_y", "bobble_x", "bobble_y", "laplog_x", "laplog_y", "micro_x", "micro_y", "bestlap_x", "bestlap_y", "aero_x", "aero_y")
 LAYOUT_SCALE = tuple("scale_" + e for e in ELEMENTS) + ("map_scale", "fuel_scale") + tuple("sx_" + e for e in ELEMENTS) + tuple("sy_" + e for e in ELEMENTS)
-LAYOUT_KEYS = ELEMENTS + ("stand_mode", "map_mode", "delta_view", "delta_theme", "tyres_view", "engine_view", "speedo_view", "speedo_max", "laplog_count", "laplog_best", "laplog_delta", "laplog_temp", "laplog_ref", "laplog_newest") + LAYOUT_POS + LAYOUT_SCALE
+LAYOUT_KEYS = ELEMENTS + ("stand_mode", "map_mode", "delta_view", "delta_theme", "tyres_view", "engine_view", "speedo_view", "bobble_model", "bobble_messages", "speedo_max", "laplog_count", "laplog_best", "laplog_delta", "laplog_temp", "laplog_ref", "laplog_newest") + LAYOUT_POS + LAYOUT_SCALE
 SCREEN_KEYS = LAYOUT_POS + tuple("sx_" + e for e in ELEMENTS) + tuple("sy_" + e for e in ELEMENTS)
 
 
@@ -2007,7 +2008,7 @@ SCALE_SPEC = {"trackmap": ("map_scale", 0.5, 3.0, 1.0), "radar": ("radar_scale",
 OVERLAY_NAMES = {"standings": "Таблица", "relative": "Релатив", "pedals": "Ввод", "trackmap": "Карта", "radar": "Радар",
                  "weather": "Погода", "lights": "Огни", "limiter": "Лимитер", "fuel": "Топливо", "delta": "Дельта",
                  "alerts": "Предупреждения", "tyres": "Шины", "pitplan": "План пит-стопа", "gaps": "Отрывы",
-                 "engine": "Двигатель", "sesstime": "Время сессии", "clock": "Часы", "speedo": "Спидометр", "laplog": "Журнал кругов", "micro": "Микро-сектора", "bestlap": "Лучший круг", "aero": "Прижим"}
+                 "engine": "Двигатель", "sesstime": "Время сессии", "clock": "Часы", "bobble": "Болванчик на приборке", "speedo": "Спидометр", "laplog": "Журнал кругов", "micro": "Микро-сектора", "bestlap": "Лучший круг", "aero": "Прижим"}
 
 
 EDGE = 9                                                        # ширина полосы у края окна, за которую его растягивают
@@ -2033,7 +2034,7 @@ def in_grip(canvas, e):
     return grip_zone(canvas, e) is not None
 
 
-ASPECT_LOCKED = ("trackmap", "radar", "speedo")                  # круглое содержимое: тянется только пропорционально
+ASPECT_LOCKED = ("trackmap", "radar", "speedo", "bobble")                  # круглое содержимое: тянется только пропорционально
 
 
 def stretch_get(cfg, on):
@@ -5304,6 +5305,107 @@ class SimpleWindow(RelativeWindow):
         return next((c for c in frame["cars"] if c["player"]), None) if frame else None
 
 
+class BobbleWindow(RelativeWindow):
+    """The figure uses the normal drag/lock hooks. The plaque never changes its hit box."""
+    POS, ON = ("bobble_x", "bobble_y"), "bobble"
+    OWN_ALPHA = True
+
+    def __init__(self, main):
+        self.painter = bobble.Painter()
+        self.driver = bobble.Driver()
+        self.notice_top = self.notice_key = None
+        self.last_draw = 0.
+        super().__init__(main)
+        self.top.title("Болванчик на приборке")
+        self.top.bind("<Unmap>", self.hide_notice, add="+")
+
+    def build(self):
+        self.R = 8
+        self.width = self.height = round(bobble.SIZE * self.main.scale)
+        self.canvas.configure(width=self.width, height=self.height, bg=KEY)
+        self.top.configure(bg=KEY)
+        if os.name == "nt":
+            self.top.attributes("-transparentcolor", KEY)
+        self.rounded = True
+        self._sig = None
+
+    def stretch_items(self):
+        # Tk Canvas.scale moves the anchor of a bitmap but cannot resize its pixels.
+        # The sprite below is already sized for the stretched canvas.
+        pass
+
+    def hide_notice(self, event=None):
+        if self.notice_key is not None:
+            self.notice_top.withdraw()
+            self.notice_key = None
+
+    def notice(self, message):
+        if not message or not self.main.locked or not self.top.winfo_ismapped() or self.opf() == 0:
+            self.hide_notice()
+            return
+        x, y = self.top.winfo_rootx(), self.top.winfo_rooty()
+        key = (message, x, y, self.width, self.height, self.opf())
+        if self.notice_key == key:
+            return
+        if self.notice_top is None:
+            t = self.notice_top = tk.Toplevel(self.top)
+            t.withdraw()
+            t.overrideredirect(True)
+            t.attributes("-topmost", True)
+            t.configure(bg=KEY)
+            if os.name == "nt":
+                t.attributes("-transparentcolor", KEY)
+            self.notice_canvas = tk.Canvas(t, bg=KEY, highlightthickness=0)
+            self.notice_canvas.pack()
+            t.update_idletasks()
+            set_click_through(t, True)
+        t, cv = self.notice_top, self.notice_canvas
+        screens = monitor_rects(self.top)
+        width, height, font = bobble.card_format(cv, message[2], 400)
+        px, py = bobble.placement((x, y, self.width, self.height), (width, height), screens)
+        cv.delete("all")
+        cv.configure(width=width, height=height)
+        bobble.draw_card(cv, 0, 0, width, height, font, message)
+        t.geometry(f"{width}x{height}+{px}+{py}")
+        t.attributes("-alpha", max(.90, self.opf()))
+        if self.notice_key is None:
+            t.deiconify()
+            set_click_through(t, True)
+        self.notice_key = key
+
+    def tick(self, frame, ver):
+        now = time.monotonic()
+        if now - self.last_draw < 1 / 36 and self._sig is not None:
+            return
+        self.last_draw = now
+        m, c = self.main, self.canvas
+        if m.hid(self.ON):
+            frame = None
+        cfg = m._m.cfg
+        if not state["ok"] and frame is state["frame"] and time.time() - state["frame_ts"] > .35:
+            frame = None
+        pose, message = self.driver.tick(now, frame, lambda f: fuel_calc.compute(f, 0., cfg.get("fuel_avg", 5)))
+        if not cfg.get("bobble_messages", True):
+            message = None
+        self.notice(message)
+        size = min(int(c.cget("width")), int(c.cget("height")))
+        style = (m.locked, m.hid(self.ON), self.opf(), cfg.get("win_style"))
+        if self._sig != style:
+            self._sig = style
+            self.top.attributes("-alpha", 0. if style[1] else style[2])
+        if style[1]:
+            return
+        photo = self.painter.picture(c, cfg.get("bobble_model", "pilot"), size, pose)
+        if getattr(self, "_photo", None) is photo and self._draw_locked == m.locked:
+            return
+        self._photo, self._draw_locked = photo, m.locked
+        if not hasattr(self, "_item"):
+            self._item = c.create_image(0, 0, image=photo, anchor="nw")
+            c.tag_lower(self._item)
+        else:
+            c.itemconfigure(self._item, image=photo)
+
+
 class MicroWindow(SimpleWindow):
     """Микро-сектора: круг режется на N равных кусков, каждый красится как в F1:
     фиолетовый — лучший среди всех в классе, зелёный — личный лучший, жёлтый — хуже личного лучшего."""
@@ -7058,7 +7160,7 @@ class Overlay:
     def __init__(self, cfg, logo_dir=None):
         self.cfg = cfg
         for k, v in (("delta", True), ("alerts", True), ("tyres", False), ("pitplan", False), ("gaps", False), ("engine", False),
-                     ("sesstime", False), ("clock", False), ("speedo", False), ("laplog", False), ("micro", False), ("bestlap", False), ("aero", False), ("bestlap_hold", 6), ("bestlap_class", False), ("bestlap_plate", False), ("micro_n", 20), ("laplog_count", 5), ("laplog_best", True), ("laplog_delta", True),
+                     ("sesstime", False), ("clock", False), ("speedo", False), ("bobble", False), ("bobble_model", "pilot"), ("bobble_messages", True), ("laplog", False), ("micro", False), ("bestlap", False), ("aero", False), ("bestlap_hold", 6), ("bestlap_class", False), ("bestlap_plate", False), ("micro_n", 20), ("laplog_count", 5), ("laplog_best", True), ("laplog_delta", True),
                      ("laplog_temp", True), ("laplog_ref", "prev"), ("laplog_newest", True), ("speedo_view", "arc"), ("speedo_max", 340), ("st_session", True), ("st_timer", True), ("st_clock", True),
                      ("lmu_menu_hide", True), ("map_pit", True), ("map_turns", True), ("map_brake", True), ("st_poscol", True), ("st_battle", True), ("st_pitinfo", True), ("st_radio", True),
                      ("delta_show_session", True), ("delta_show_mine", True), ("delta_show_pred", True)):
@@ -7092,7 +7194,7 @@ class Overlay:
         self.canvas.pack()
         self._h = 0
         self.rel = self.ped = self.map = self.radar = self.weather = self.lights = self.limiter = self.fuel = None
-        self.delta = self.alerts = self.tyres = self.pitplan = self.gaps = self.engine = self.sesstime = self.clock = self.speedo = self.laplog = self.micro = self.bestlap = None
+        self.delta = self.alerts = self.tyres = self.pitplan = self.gaps = self.engine = self.sesstime = self.clock = self.speedo = self.bobble = self.laplog = self.micro = self.bestlap = None
         self.subs = []                                   # дополнительные окна: релатив, ввод
         self.rebuild()
         cfg.setdefault("rel_x", cfg["x"] + self.width + 24)      # по умолчанию — справа от таблицы
@@ -7171,7 +7273,7 @@ class Overlay:
         self.new_vars = {}
         for key, label in (("delta", "Дельта к лучшему кругу"), ("alerts", "Предупреждения"),
                            ("tyres", "Шины и тормоза"), ("pitplan", "Пит-стоп и стинт"), ("gaps", "Соперники: гэпы и тренд"),
-                           ("engine", "Двигатель и расход"), ("sesstime", "Таймер сессии"), ("clock", "Локальное время"), ("speedo", "Спидометр"), ("laplog", "Журнал кругов"), ("micro", "Микро-сектора"), ("bestlap", "Лучший круг гонки"), ("aero", "Потеря прижима")):
+                           ("engine", "Двигатель и расход"), ("sesstime", "Таймер сессии"), ("clock", "Локальное время"), ("bobble", "Болванчик на приборке"), ("speedo", "Спидометр"), ("laplog", "Журнал кругов"), ("micro", "Микро-сектора"), ("bestlap", "Лучший круг гонки"), ("aero", "Потеря прижима")):
             self.new_vars[key] = tk.BooleanVar(value=bool(cfg.get(key)))
             self.menu.add_checkbutton(label=label, variable=self.new_vars[key],
                                       command=lambda k=key: self._toggle_sub(getattr(self, k), self.new_vars[k]))
@@ -7294,6 +7396,10 @@ class Overlay:
         cfg.setdefault("speedo_y", max(0, cfg["y"] - 330))
         self.speedo = SpeedoWindow(self)
         self.speedo.fit_on_screen()
+        cfg.setdefault("bobble_x", max(0, r.winfo_screenwidth() // 2 - bobble.SIZE // 2))
+        cfg.setdefault("bobble_y", max(0, r.winfo_screenheight() - bobble.SIZE - 72))
+        self.bobble = BobbleWindow(self)
+        self.bobble.fit_on_screen()
         cfg.setdefault("laplog_x", cfg["x"] + 260)
         cfg.setdefault("laplog_y", max(0, cfg["y"] - 330))
         self.laplog = LapLogWindow(self)
@@ -7311,7 +7417,7 @@ class Overlay:
         self.aero = AeroWindow(self)
         self.aero.fit_on_screen()
         self.subs = [self.rel, self.ped, self.map, self.radar, self.weather, self.lights, self.limiter, self.fuel,
-                     self.delta, self.alerts, self.tyres, self.pitplan, self.gaps, self.engine, self.sesstime, self.clock, self.speedo, self.laplog, self.micro, self.bestlap, self.aero]
+                     self.delta, self.alerts, self.tyres, self.pitplan, self.gaps, self.engine, self.sesstime, self.clock, self.speedo, self.bobble, self.laplog, self.micro, self.bestlap, self.aero]
         self.perf = None
         if PROFILE:
             self.perf = PerfProbe(PROFILE_GAME)
@@ -7713,6 +7819,8 @@ class Overlay:
                         sesstime_x=self.cfg["x"], sesstime_y=max(0, self.cfg["y"] - 90),
                         clock_x=self.cfg["x"] + self.sesstime.width + 16, clock_y=max(0, self.cfg["y"] - 90),
                         speedo_x=self.cfg["x"], speedo_y=max(0, self.cfg["y"] - 330),
+                        bobble_x=max(0, self.root.winfo_screenwidth() // 2 - self.bobble.width // 2),
+                        bobble_y=max(0, self.root.winfo_screenheight() - self.bobble.height - 72),
                         laplog_x=self.cfg["x"] + 260, laplog_y=max(0, self.cfg["y"] - 330),
                         micro_x=self.cfg["delta_x"], micro_y=self.cfg["delta_y"] + self.delta.height + 8,
                         bestlap_x=max(0, sw // 2 - self.bestlap.width // 2), bestlap_y=200, aero_x=self.cfg["engine_x"], aero_y=self.cfg["engine_y"] + self.engine.height + 16)
