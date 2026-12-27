@@ -38,7 +38,7 @@ Standings Overlay (v5) — таблица результатов поверх Le
     Ctrl+Shift+Y  — вид шин (подробная / компактная / износ)
 Нужен режим игры «Окно без рамки» (Borderless) или «В окне».
 """
-APP_VERSION = "4.0.22"
+APP_VERSION = "4.0.23"
 import argparse
 import bisect
 import collections
@@ -5827,11 +5827,14 @@ class SpeedoWindow(SimpleWindow):
         self._vmax = max(self._vmax, v["spd"])
         W, H = self.W, self.H
         self.use_palette()
-        if self._view != "minimal":
-            if self.R:
-                draw_rrect(c, 0, 0, W - 1, H - 1, self.R, fill=self.LBG, outline=self.EDGE)
+        # Не оставляем контур на переднем плане, когда подложка прозрачна.
+        if c.back is None or c._back_alpha > 0:
+            edge = self.EDGE if c.back is None else ""
+            radius = min(self.R, H // 2) if self._view == "minimal" else self.R
+            if radius:
+                draw_rrect(c, 0, 0, W - 1, H - 1, radius, fill=self.LBG, outline=edge)
             else:
-                c.create_rectangle(0, 0, W - 1, H - 1, fill=self.LBG, outline=self.EDGE)
+                c.create_rectangle(0, 0, W - 1, H - 1, fill=self.LBG, outline=edge)
         getattr(self, "draw_" + self._view)(c, v)
 
     # ---------- дуга оборотов ----------
@@ -6009,7 +6012,6 @@ class SpeedoWindow(SimpleWindow):
     # ---------- минимальный ----------
     def draw_minimal(self, c, v):
         W, H = self.W, self.H
-        draw_rrect(c, 0, 0, W - 1, H - 1, min(self.R, H // 2), fill=self.LBG, outline=self.EDGE)
         c.create_text(W * 0.14, H / 2, text=v["gear"], fill=self.AMB if v["live"] else self.INK2, font=self.f_g)
         c.create_text(W * 0.74, H * 0.45, text=f"{v['spd']:.0f}", fill=self.INK, anchor="e", font=self.f_s)
         c.create_text(W * 0.76, H * 0.62, text="MPH" if v["mph"] else "KPH", fill=self.INK2, anchor="w", font=self.f_t)

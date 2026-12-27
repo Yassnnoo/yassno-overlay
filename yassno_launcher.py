@@ -96,7 +96,7 @@ def _preload_pil():
 
 threading.Thread(target=_preload_pil, daemon=True).start()
 
-APP_VERSION = "4.0.22"
+APP_VERSION = "4.0.23"
 HERE = os.path.dirname(os.path.abspath(__file__))
 OVERLAY = os.path.join(HERE, "yassno_overlay.py")
 PROFILES = os.path.join(HERE, "profiles")
@@ -8136,7 +8136,7 @@ class ProfilePanel(ttk.Frame):
         LB = "#dde0e4"
         if self.mode_val("theme_mode") == "dark" and v not in ("dial", "tacho"):      # как в оверлее: тёмная тема красит дугу, ленту и цифры
             INK, INK2, AMB, D, LB = th["text"], th["dim"], acc, mix(th["border"], th["background"], 0.2), th["background"]
-        if v != "minimal":
+        if self.num("op_speedo", 0.94) > 0:
             self.panel(x, y, w, h, fill=LB)
         cx, cy = x + w / 2, y + h / 2
         rv, gr, sp = self.rev()
@@ -8198,7 +8198,6 @@ class ProfilePanel(ttk.Frame):
             c.create_rectangle(x + 10, y + h - 7, x + w - 10, y + h - 4, fill=D, outline="")
             c.create_rectangle(x + 10, y + h - 7, x + 10 + (w - 20) * 0.55, y + h - 4, fill=acc, outline="")
         elif v == "digital":
-            self.panel(x, y, w, h, fill=LB)
             self.canvas.create_rectangle(x + 8, y + 8, x + w * 0.28, y + h * 0.6, fill=acc, outline="")
             c.create_text(x + w * 0.14 + 4, y + h * 0.34, text=str(gr), fill="#111", font=self.f_b)
             c.create_text(x + w - 10, y + h * 0.3, text=str(sp), fill=INK, anchor="e", font=self.f_b)
@@ -8208,7 +8207,6 @@ class ProfilePanel(ttk.Frame):
             c.create_rectangle(x + 8, y + h * 0.86, x + w * 0.8, y + h * 0.9, fill=G, outline="")
             c.create_rectangle(x + 8, y + h * 0.92, x + w * 0.3, y + h * 0.96, fill=R_, outline="")
         else:
-            self.panel(x, y, w, h, fill=LB)
             c.create_text(x + w * 0.16, cy, text=str(gr), fill=AMB, font=self.f_b)
             c.create_text(x + w * 0.72, cy - 4, text=str(sp), fill=INK, anchor="e", font=self.f_b)
             c.create_text(x + w * 0.76, cy + 8, text="KPH", fill=INK2, anchor="w", font=self.f_t)
