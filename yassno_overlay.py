@@ -38,7 +38,7 @@ Standings Overlay (v5) — таблица результатов поверх Le
     Ctrl+Shift+Y  — вид шин (подробная / компактная / износ)
 Нужен режим игры «Окно без рамки» (Borderless) или «В окне».
 """
-APP_VERSION = "4.0.24"
+APP_VERSION = "4.0.25"
 import argparse
 import bisect
 import collections
@@ -1196,6 +1196,9 @@ class SessionRecorder:
                      "kind": frame.get("kind", ""), "label": frame.get("label", ""), "car": me.get("vehicle", ""),
                      "model": me.get("model", ""), "cls": me.get("cls", ""), "driver": me.get("driver", ""),
                      "track_len": frame.get("track_len") or 0.0, "started": time.strftime("%Y-%m-%d %H:%M:%S", now),
+                     "tank_l": me.get("fuel_cap") or None,
+                     "race_laps": (frame.get("max_laps") if frame.get("kind") == "RACE" and
+                                0 < (frame.get("max_laps") or 0) <= 500 else None),
                      "laps": [], "results": [], "drivers": {}}
         self.dstate = {}
         name = f"{self.data['game']}_{time.strftime('%Y%m%d-%H%M%S', now)}_{self._slug(self.data['track'])}_{self.data['kind']}.json"
@@ -1248,6 +1251,8 @@ class SessionRecorder:
             wear_used = [abs(a - b) for a, b in zip(cur["w0"], cur["w1"])]
         return {"lap": lapno, "time": t, "s1": s1, "s2": s2, "s3": s3, "fuel_used": fuel_used, "fuel_left": cur["fuel1"],
                 "tyres": list(cur["w1"]) if cur["w1"] else None, "tyre_used": wear_used,
+                "compound": " / ".join(dict.fromkeys(str(t) for t in (me.get("front"), me.get("rear")) if t)),
+                "wear_known": [w.get("wear_known", True) for w in (me.get("wheels") or [])[:4]],
                 "vmax": cur["vmax"] or None, "vmin": cur["vmin"], "pit": cur["pit"],
                 "at": time.strftime("%H:%M:%S")}
 
@@ -1709,11 +1714,14 @@ def parse_hotkey(text):
     return vks + [key] if key and vks else None
 
 
+RADAR_BG = "#0b1119"
+
+
 class BgCanvas(tk.Canvas):
     """Холст с переиспользованием элементов и отдельным полупрозрачным фоном."""
 
     def _surface(self, fill):
-        return fill in (BG, HDR_BG, ROW_A, ROW_B, ME_BG, WeatherWindow.CARD)
+        return fill in (BG, HDR_BG, ROW_A, ROW_B, ME_BG, WeatherWindow.CARD, RADAR_BG)
 
     back = None                                                 # холст окна-подложки (режим «настоящей» прозрачности) или None
     back_top = None
@@ -3827,6 +3835,15 @@ class RadarWindow(RelativeWindow):
         if abs(self._alpha - target) < 0.01:
             self._alpha = target
         a = round(self._alpha * self.opf(), 2)
+        # Keep the road visible through the disc without dimming the cars.
+        if self.rounded and m.locked and not self._ir and a > 0:
+            level = round(.34 * a, 3)
+            if self.canvas.back is None or level != self.canvas._back_alpha:
+                if self.canvas.back_on(level):
+                    self._sig = None
+        elif self.canvas.back is not None:
+            self.canvas.back_off()
+            self._sig = None
         if a != self._ws_alpha:
             self._ws_alpha = a
             self.top.attributes("-alpha", a)
@@ -3888,7 +3905,7 @@ class RadarWindow(RelativeWindow):
         c.delete("all")
         cx = cy = W / 2
         rng = self.range_m()
-        bgc, edge = "#10151d", "#2a3240"
+        bgc, edge = RADAR_BG, "#2a3240"
         ch, cw = W * 0.19, W * 0.09                                  # моя машина (рисунок)
         blobs = ir_radar_blobs(W, W, cx, cy, ch, cw, items, rng, self.CAR_L)
         if HAS_PIL:
@@ -3897,7 +3914,6 @@ class RadarWindow(RelativeWindow):
             self._img = glow_image(c, W, W, bgc, blobs, 2)
         c.create_image(0, 0, image=self._img, anchor="nw")
         c.create_rectangle(2, 2, W - 2, W - 2, fill="", outline=edge, width=2)
-        c.create_line(cx, 6, cx, W - 6, fill="#aab4c2", width=1)
         if me is None:
             c.create_text(cx, cy + W * 0.32, text="радар", fill=DIM, font=self.main.small)
         for it in items:
@@ -3931,6 +3947,12 @@ class RadarWindow(RelativeWindow):
                     pass
         return self.draw_canvas(me, items)
 
+    def draw_base(self):
+        # Both the antialiased and the Tk path share the same circular backdrop.
+        edge = (self.width - self.diam) / 2 + 3
+        self.canvas.create_oval(edge, edge, self.width-edge, self.width-edge,
+                                fill=RADAR_BG, outline="")
+
     def draw_aa(self, me, items):
         if not HAS_PIL:
             return self.draw_canvas(me, items)
@@ -3942,24 +3964,12 @@ class RadarWindow(RelativeWindow):
         rr = self.diam / 2 * S
         rng = self.range_m()
         k = (rr - 6 * S) / rng
-        ring, faint = "#7c8696", "#252c36"
+        ring = "#7c8696"
         bg = self._radar_layers
-        if bg is None or bg[0] != (W, locked):
+        if bg is None or bg[0] != W:
             base = Image.new("RGBA", (N, N), (0, 0, 0, 0))
             d = ImageDraw.Draw(base)
-            if not locked:                                              # подложка, чтобы окно можно было схватить мышью
-                d.ellipse((cx - rr, cy - rr, cx + rr, cy + rr), fill="#10151d")
             d.ellipse((cx - rr + 3 * S, cy - rr + 3 * S, cx + rr - 3 * S, cy + rr - 3 * S), outline=ring, width=2 * S)
-            for f in (1 / 3, 2 / 3):                                    # пунктирные круги
-                r = (rr - 3 * S) * f
-                step = 10 * S / r * 180 / math.pi
-                a0 = 0.0
-                while a0 < 360:
-                    d.arc((cx - r, cy - r, cx + r, cy + r), a0, a0 + step / 10, fill=faint, width=S)
-                    a0 += step
-            for t in range(int(6 * S), int(2 * rr - 6 * S), 10 * S):         # пунктирный крест
-                d.line((cx - rr + t, cy, cx - rr + t + S, cy), fill=faint, width=S)
-                d.line((cx, cy - rr + t, cx, cy - rr + t + S), fill=faint, width=S)
             box0 = (cx - rr + 3 * S, cy - rr + 3 * S, cx + rr - 3 * S, cy + rr - 3 * S)
             arcs = {}
             for nm, (a1, a2) in (("L", (142, 218)), ("R", (-38, 38))):      # красные дуги сбоку тоже готовим заранее (толстая дуга считается долго)
@@ -3967,8 +3977,9 @@ class RadarWindow(RelativeWindow):
                 ImageDraw.Draw(lay).arc(box0, a1, a2, fill="#ff3b30", width=7 * S)
                 arcs[nm] = ImageTk.PhotoImage(lay.resize((W, W), Image.Resampling.LANCZOS), master=c)
             photo = ImageTk.PhotoImage(base.resize((W, W), Image.Resampling.LANCZOS), master=c)
-            bg = self._radar_layers = ((W, locked), photo, arcs)
+            bg = self._radar_layers = (W, photo, arcs)
         c.delete("all")
+        self.draw_base()
         c.create_image(0, 0, image=bg[1], anchor="nw")
         left_busy = any(it["side"] and it["x"] < 0 for it in items)
         right_busy = any(it["side"] and it["x"] > 0 for it in items)
@@ -4026,16 +4037,11 @@ class RadarWindow(RelativeWindow):
         rr = self.diam / 2
         rng = self.range_m()
         k = (rr - 6) / rng
-        ring, faint = "#7c8696", "#252c36"
-        if not self.main.locked:                             # подложка, чтобы окно можно было схватить мышью
-            c.create_oval(cx - rr, cy - rr, cx + rr, cy + rr, fill="#10151d", outline="")
-            c.create_text(cx, cy - rr * 0.55, text="тяните мышью", fill=DIM, font=self.main.small)
+        ring = "#7c8696"
+        self.draw_base()
+        if not self.main.locked:
+            c.create_text(cx, cy - rr * 0.55, text="перетаскивайте мышью", fill=DIM, font=self.main.small)
         c.create_oval(cx - rr + 3, cy - rr + 3, cx + rr - 3, cy + rr - 3, outline=ring, width=2)
-        for f in (1 / 3, 2 / 3):
-            r = (rr - 3) * f
-            c.create_oval(cx - r, cy - r, cx + r, cy + r, outline=faint, dash=(1, 9))
-        c.create_line(cx - rr + 6, cy, cx + rr - 6, cy, fill=faint, dash=(1, 9))
-        c.create_line(cx, cy - rr + 6, cx, cy + rr - 6, fill=faint, dash=(1, 9))
         if me is None:
             c.create_text(cx, cy + rr * 0.45, text="радар", fill=DIM, font=self.main.small)
         # машины рядом сбоку — красные дуги слева/справа

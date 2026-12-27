@@ -1,0 +1,753 @@
+"""Lap-based race strategy. Fuel in litres, time in seconds, wear in percentage points."""
+from dataclasses import dataclass
+from datetime import datetime
+import json
+import math
+from pathlib import Path
+import statistics as stat
+import re
+
+WHEELS = ("ПЛ", "ПП", "ЗЛ", "ЗП")
+GAMES = {"rf2": "rFactor 2", "lmu": "Le Mans Ultimate", "iracing": "iRacing"}
+EPS = 1e-7
+
+
+def real(v, lo=0., hi=1e6):
+    return isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v) and lo <= v <= hi
+
+
+def median(seq):
+    numbers = [x for x in seq if x is not None]
+    return stat.median(numbers) if numbers else None
+
+
+def seconds(t, *, forecast=False):
+    if t is None:
+        return "—"
+    units = 10 if forecast else 1000
+    mins, rest = divmod(round(t * units), 60 * units)
+    hrs, mins = divmod(mins, 60)
+    suffix = f"{rest / units:04.1f}" if forecast else f"{rest / units:06.3f}"
+    return (f"{hrs}:{mins:02d}" if hrs else str(mins)) + ":" + suffix
+
+
+def stint_label(game, car, track):
+    return f"{GAMES[game]}  ·  {car}  ·  {track}"
+
+
+@dataclass(frozen=True)
+class Sample:
+    lap: int
+    pace: float
+    fuel: float | None
+    burn: float | None
+    wear: tuple
+    compound: str
+    left: tuple = ()
+
+
+@dataclass
+class Session:
+    title: str
+    laps: list
+    tank: float | None = None
+    race_laps: int | None = None
+
+
+def stats_session(data):
+    """Use completed non-pit laps. The session logger stores tyre fractions, not percent."""
+    samples = []
+    previous = None
+    for row in data.get("laps") or []:
+        if not isinstance(row, dict) or not real(row.get("time"), 5, 3600):
+            continue
+        if any(row.get(k) for k in ("pit", "partial", "invalid", "outlap", "inlap")) or row.get("valid") is False:
+            continue
+        if not real(row.get("lap"), 0, 100000) or row.get("fuel_added") or row.get("refuel"):
+            continue
+        if row.get("clean") is False:
+            continue
+        # A partial lap may have a plausible time. Reject inconsistent sector sums.
+        parts = [row.get(k) for k in ("s1", "s2", "s3")]
+        if all(real(x, .01) for x in parts) and abs(sum(parts) - row["time"]) > .8:
+            continue
+        left = row["tyres"] if isinstance(row.get("tyres"), (list, tuple)) else []
+        used = row.get("tyre_used") or []
+        burn = row.get("fuel_used")
+        fuel = row.get("fuel_left")
+        known = row["wear_known"] if isinstance(row.get("wear_known"), (list, tuple)) else []
+        # Imported records sometimes have endpoint samples but no explicit deltas.
+        # A missing lap, tyre change or a refuel must never generate a negative burn.
+        name = str(row.get("compound") or "Текущий").strip()
+        neighbour = previous if previous and previous.lap + 1 == row["lap"] and previous.compound == name else None
+        if burn is None and neighbour and real(neighbour.fuel) and real(fuel):
+            burn = neighbour.fuel - fuel
+        wear = []
+        for i in range(4):
+            loss = used[i] if isinstance(used, (tuple, list)) and i < len(used) else None
+            if (loss is None and neighbour and i < len(left) and i < len(neighbour.left)
+                    and real(neighbour.left[i], .001, 1) and real(left[i], .001, 1)):
+                loss = neighbour.left[i] - left[i]
+            # Old profiles rounded negative tyre changes up to an absolute loss.
+            if ((i < len(known) and not known[i]) or not real(loss, .000001, .5) or
+                    (i < len(left) and real(left[i], 0, 1) and left[i] + loss > 1.002)):
+                wear.append(None)
+            else:
+                wear.append(100 * loss)
+        samples.append(Sample(int(row["lap"]), row["time"], fuel if real(fuel, .001, 1500) else None,
+                              burn if real(burn, .005, 110) else None, tuple(wear),
+                              name, tuple(left[:4])))
+        previous = samples[-1]
+    title = f"{str(data.get('started') or '')[:16]}  ·  {data.get('label') or data.get('kind') or 'Выезд'}"
+    tank = data.get("tank_l") or data.get("fuel_cap")
+    race = data.get("race_laps") or (data.get("max_laps") if data.get("kind") == "RACE" else None)
+    return Session(title, samples, tank, race)
+
+
+def lts_session(run):
+    """Use the per-lap LTS samples, never the projected times of generated setups."""
+    settings = run.get("settings") or {}
+    front, rear = (settings.get("[GENERAL]" + k + "TireCompoundSetting") for k in ("Front", "Rear"))
+    compound = "Текущий"
+    if front is not None and rear is not None:
+        compound = f"Состав {front}" if front == rear else f"{front} / {rear}"
+    samples = []
+    for row in run.get("laps") or []:
+        if not isinstance(row, dict) or not real(row.get("time"), 5, 3600) or not real(row.get("lap")):
+            continue
+        if row.get("pit") or row.get("partial") or row.get("invalid") or row.get("valid") is False:
+            continue
+        fuel, burn = row.get("fuel"), row.get("burn")
+        use = row.get("loss") or []
+        loss = tuple(use[i] if i < len(use) and real(use[i], .0001, 50) else None for i in range(4))
+        start = row.get("startWear") or []
+        left = tuple(1 - (x+y)/100 if real(x, 0, 100) and y is not None else None
+                     for x,y in zip(start, loss))
+        # DAM fuel is measured at lap start. Convert to the same basis as stats.
+        burn = burn if real(burn, .005, 110) else None
+        samples.append(Sample(int(row["lap"]), row["time"], fuel - burn if real(fuel) and burn else None,
+                              burn, loss, compound, left))
+    stamp = run.get("stamp")
+    when = datetime.fromtimestamp(stamp/1000).strftime("%d.%m.%Y %H:%M") if real(stamp, 1e11, 4e12) else ""
+    return Session(f"{when}  ·  DAM  ·  {Path(str(run.get('file') or '')).stem}", samples)
+
+
+def catalog(records, engine_dir=None, live=None):
+    """No cross-game matching. Distinguish layouts that share a venue name."""
+    groups = {}
+    seen = set()
+    for path, data in records:
+        if not isinstance(data, dict) or not isinstance(data.get("laps"), list):
+            continue
+        game = data.get("game")
+        if game not in GAMES:
+            continue
+        name = data.get("model") or data.get("car") or data.get("cls")
+        track = data.get("track")
+        if not name or not isinstance(track, str) or not track.strip():
+            continue
+        # In older rF2 results "car" is often only a driver's entry number.
+        if not data.get("model") and game == "rf2" and data.get("cls"):
+            name = data["cls"] + " · " + str(name)
+        length = data.get("track_len")
+        if real(length, 100, 1.e6):
+            track = f"{track} · {round(length)} м"
+        key = (game, str(name), track)
+        if str(path) in seen:
+            continue
+        seen.add(str(path))
+        try:
+            session = stats_session(data)
+        except (TypeError, ValueError, KeyError, AttributeError):
+            continue
+        groups.setdefault(key, []).append(session)
+
+    # Identity from the rF2 results may be a class and number instead of a
+    # vehicle model. Merge only AOS entries with one unambiguous exact match.
+    def match(car, track, length):
+        found = re.fullmatch(r"(.+)_RP94_(\d+)", car, re.I)
+        if not found or not real(length, 100, 1.e6):
+            return None
+        name, num = found.groups()
+        candidates = []
+        for game, model, route in groups:
+            layout, _, meters = route.rpartition(" · ")
+            if (game == "rf2" and layout.split(", ")[-1].casefold() == track.casefold()
+                    and meters.split()[0:1] and meters.split()[0].isdigit() and abs(int(meters.split()[0])-length)<3
+                    and model.split(" · ")[0].casefold() == name.casefold()
+                    and re.search(r"[#№]" + re.escape(num) + r"\b", model)):
+                candidates.append((game, model, route))
+        return candidates[0] if len(candidates) == 1 else None
+
+    def add_lts(d):
+        if not d or not isinstance(d, dict) or not d.get("track") or not d.get("car"):
+            return
+        label = f"{d['track']} · {d.get('id') or 'LTS'}"
+        for run in d.get("sessions") or []:
+            if not isinstance(run, dict) or run.get("source") != "dam" or not run.get("laps"):
+                continue
+            car = str(run.get("car") or d["car"])
+            identity = ("dam", run.get("file") or run.get("id"), car, label)
+            if identity in seen:
+                continue
+            seen.add(identity)
+            model = d.get("carName") if car == d.get("car") else None
+            key = match(car, d["track"], d.get("length")) or ("rf2", f"{model} · {car}" if model else car, label)
+            try:
+                session = lts_session(run)
+            except (TypeError, ValueError, KeyError, OverflowError, OSError):
+                continue
+            if session.laps:
+                groups.setdefault(key, []).append(session)
+
+    add_lts(live)
+    if engine_dir:
+        # Many setup profiles store a copy of the same session.
+        for file in Path(engine_dir).glob("result-*.json"):
+            try:
+                add_lts(json.loads(file.read_bytes()))
+            except (OSError, ValueError, TypeError, KeyError, AttributeError):
+                continue
+    return groups
+
+
+def runs(laps):
+    """Refuelling, fresh tyres, invalid or missing laps break continuity."""
+    block = []
+    for lap in laps:
+        if block:
+            last = block[-1]
+            reset = lap.lap != last.lap + 1 or lap.compound != last.compound
+            reset |= (lap.fuel is not None and last.fuel is not None and lap.fuel > last.fuel + .1)
+            reset |= any(a-b > .01 for a, b in zip(lap.left, last.left) if real(a) and real(b))
+            if reset:
+                yield block
+                block = []
+        block.append(lap)
+    if block:
+        yield block
+
+
+@dataclass
+class Estimate:
+    # Each row has an independent baseline, rates and length of observed run.
+    name: str
+    pace: float
+    wear: tuple
+    fade: float | None
+    count: int
+    longest: int
+    scatter: float | None
+    ref_fuel: float | None
+    ref_age: float
+    slopes: tuple
+
+
+def fuel_sensitivity(blocks):
+    """Match runs on the same compound and similar tyre condition.
+
+    Comparing averages between the beginning and the end of one stint would
+    confuse the falling mass of the fuel with the rising age of the tyres.
+    """
+    estimates = []
+    for group in blocks:
+        pairs = []
+        covered = set()
+        # Only the longest runs are informative here. Bound work for large archives.
+        group = sorted((block for block in group if len(block)>=3), key=len, reverse=True)[:48]
+        for i, a in enumerate(group):
+            for j in range(i):
+                values = []
+                for x, y in zip(a, group[j]):
+                    if x.fuel is None or y.fuel is None or abs(x.fuel-y.fuel) < 15:
+                        continue
+                    if len(x.left)!=4 or len(y.left)!=4 or not all(
+                            real(m,0,1) and real(n,0,1) and abs(m-n) <= .025 for m,n in zip(x.left, y.left)):
+                        continue
+                    values.append(10*(x.pace-y.pace)/(x.fuel-y.fuel))
+                if len(values) >= 3:
+                    pairs.append(median(values))
+                    covered.update((i,j))
+        if len(covered) >= 4 and len(pairs) >= 4:
+            centre = median(pairs)
+            error = 1.4826 * median(abs(x-centre) for x in pairs)
+            if 0 < centre < 3 and centre > 1.5 * error:
+                estimates.append(centre)
+    return median(estimates)
+
+
+def estimate(sessions):
+    all_laps = [lap for s in sessions for lap in s.laps]
+    # A separate robust window per compound avoids rejecting a slower tyre.
+    centres = {}
+    for name in dict.fromkeys(l.compound for l in all_laps):
+        values = [l.pace for l in all_laps if l.compound == name]
+        centres[name] = median(values)
+    used, series, burn, tanks, distances = [], {}, [], [], []
+    for s in sessions:
+        clean = [l for l in s.laps if .88 * centres[l.compound] <= l.pace <= 1.08 * centres[l.compound]]
+        if not clean:
+            continue
+        used.append((s.title, len(clean)))
+        tanks.append(s.tank if real(s.tank, 1, 1500) else None)
+        distances.append(s.race_laps if real(s.race_laps, 1, 500) else None)
+        for part in runs(clean):
+            series.setdefault(part[0].compound, []).append(part)
+            burn.extend(l.burn for l in part if l.burn is not None)
+    rate = median(burn)
+    estimates = []
+    for label, blocks in series.items():
+        laps = [l for block in blocks for l in block]
+        wear = tuple(median(l.wear[i] for l in laps) for i in range(4))
+        slopes, ages, fuel, pace = [], [], [], []
+        for block in blocks:
+            for age, lap in enumerate(block):
+                ages.append(age)
+                pace.append(lap.pace)
+                if lap.fuel is not None and lap.burn:
+                    fuel.append(lap.fuel + .5 * lap.burn)
+            # Compare medians of both ends within one run. A single short run
+            # cannot separate changes in driver pace from tyre deterioration.
+            if len(block) >= 8:
+                n = len(block) // 3
+                delta = median(l.pace for l in block[-n:]) - median(l.pace for l in block[:n])
+                slopes.append(delta / (len(block) - n))
+        fade = max(0, median(slopes)) if len(slopes) >= 2 else None
+        centre = median(pace)
+        scatter = 1.4826 * median(abs(t - centre) for t in pace) if len(laps) >= 5 else None
+        estimates.append(Estimate(label, centre, wear, fade, len(laps), max(map(len, blocks)),
+                                  scatter, median(fuel), median(ages), tuple(slopes)))
+    estimates.sort(key=lambda t: -t.count)
+    return dict(samples=used, clean=sum(n for _, n in used), rate=rate, burns=len(burn),
+                tank=median(tanks), distance=next((x for x in distances if x is not None), None),
+                weight=fuel_sensitivity(series.values()), tyres=estimates)
+
+@dataclass(frozen=True)
+class Compound:
+    name: str
+    pace: float
+    wear: tuple
+    fade: float
+    observed: int = 0
+    ref_fuel: float = 0.
+    ref_age: float = 0.
+    spread: float | None = None
+
+    def life(self, minimum, limit):
+        by_wear = int((100 - minimum + EPS) / max(self.wear)) if max(self.wear) else limit
+        return min(limit, by_wear)
+
+
+@dataclass(frozen=True)
+class Race:
+    laps: int
+    burn: float
+    capacity: float
+    reserve: float
+    pit: float
+    warmup: float = 0.
+    start: float | None = None
+    minimum: int = 0
+    maximum: int = 5
+    must_use: int = 1
+    min_rubber: float = 15.
+    refuel: bool = True
+    change: str = "optional"    # optional, always, never
+    service: str = "fixed"     # entire visit, parallel or serial
+    rate: float = 0.
+    tyre_time: float = 0.
+    weight: float = 0.         # seconds per 10 L
+    max_stint: int | None = None
+
+    def service_time(self, add, new):
+        if self.service == "fixed":
+            return self.pit
+        refuel = add / self.rate if add > EPS else 0
+        wheels = self.tyre_time if new else 0
+        return self.pit + (max(refuel, wheels) if self.service == "parallel" else refuel + wheels)
+
+    def validate(self, compounds):
+        if not isinstance(self.laps, int) or not 1 <= self.laps <= 500:
+            raise ValueError("Дистанция — от 1 до 500 целых кругов.")
+        if not real(self.burn, .001, 110) or not real(self.capacity, .1, 1500):
+            raise ValueError("Укажи расход на круг и вместимость бака в литрах.")
+        if not real(self.reserve, 0, self.capacity) or not real(self.warmup, 0, 1500):
+            raise ValueError("Проверь резерв и расход на прогревочный круг.")
+        if self.start is not None and not real(self.start, 0, self.capacity):
+            raise ValueError("Стартовая заправка превышает вместимость бака.")
+        if not real(self.pit, 0, 3600) or not real(self.weight, 0, 30):
+            raise ValueError("Проверь потери на пит-лейне и влияние топлива на темп.")
+        if not 0 <= self.minimum <= self.maximum <= 20 or self.minimum >= self.laps:
+            raise ValueError("Проверь минимум и максимум питов. Нужен хотя бы один круг на каждом отрезке.")
+        if self.max_stint is not None and not 1 <= self.max_stint <= 500:
+            raise ValueError("Ограничение длины отрезка должно быть положительным.")
+        if not real(self.min_rubber, 0, 100) or self.change not in ("always", "never", "optional"):
+            raise ValueError("Проверь остаток шин и правила смены.")
+        if self.service not in ("parallel", "serial", "fixed"):
+            raise ValueError("Выбери порядок обслуживания.")
+        if self.service != "fixed" and self.maximum:
+            if self.refuel and not real(self.rate, .001, 1000):
+                raise ValueError("Нужна скорость заправки, л/с.")
+            if self.change != "never" and not real(self.tyre_time, 0, 3600):
+                raise ValueError("Нужно время смены шин.")
+        if not compounds:
+            raise ValueError("Укажи хотя бы один доступный состав.")
+        if len(compounds) > 4 or len({c.name.casefold() for c in compounds}) != len(compounds):
+            raise ValueError("Укажи до четырёх разных составов.")
+        if any(c.fade * c.ref_age + self.weight * c.ref_fuel / 10 >= c.pace for c in compounds):
+            raise ValueError("Штраф топлива и потеря темпа дают неположительное время на свежих шинах. Проверь единицы.")
+        for c in compounds:
+            if not c.name.strip() or not real(c.pace, 5, 3600) or not real(c.fade, 0, 60):
+                raise ValueError(f"{c.name}: нужны название, темп и потеря темпа на круге.")
+            if len(c.wear) != 4 or not all(real(v, 0, 100) for v in c.wear):
+                raise ValueError(f"{c.name}: укажи износ каждой из четырёх шин в п.п./круг.")
+        if not 1 <= self.must_use <= min(len(compounds), self.maximum + 1):
+            raise ValueError("Обязательных составов больше, чем доступных составов или отрезков.")
+        if self.change == "never" and self.must_use > 1:
+            raise ValueError("Обязательные составы требуют разрешить смену шин.")
+
+
+@dataclass(frozen=True)
+class Leg:
+    first: int
+    last: int
+    start: float
+    left: float
+    add: float
+    compound: Compound
+    age: int
+    new: bool
+    rubber: tuple
+    cost: float  # loss at the stop AFTER this stint
+    running: float
+
+    @property
+    def length(self):
+        return self.last - self.first + 1
+
+
+@dataclass(frozen=True)
+class Plan:
+    total: float
+    legs: tuple
+
+    @property
+    def stops(self):
+        return tuple(leg.last for leg in self.legs[:-1])
+
+    @property
+    def worst(self):
+        return min(min(leg.rubber) for leg in self.legs)
+
+    @property
+    def minimum_fuel(self):
+        return min(leg.left for leg in self.legs)
+
+    @property
+    def service(self):
+        return sum(leg.cost for leg in self.legs)
+
+
+def stint_time(r, c, age, length, start):
+    # Sum a linear per-lap model using mid-lap fuel. No double-counting of fuel burn.
+    fuel_mid = start - length * r.burn / 2
+    tyre_age = age + (length - 1) / 2
+    return length * (c.pace + c.fade * (tyre_age - c.ref_age)
+                     + r.weight * (fuel_mid - c.ref_fuel) / 10)
+
+
+def simulate(r, compounds, schedule, start=None, reserve=None):
+    """Expand a list (laps, compound index, fresh set) into a lap-by-lap ledger."""
+    reserve = r.reserve if reserve is None else reserve
+    if reserve < r.reserve or reserve > r.capacity:
+        return None
+    if not schedule or sum(n for n, _, _ in schedule) != r.laps:
+        return None
+    nstops = len(schedule)-1
+    if not r.minimum <= nstops <= r.maximum or len({i for _, i, _ in schedule}) < r.must_use:
+        return None
+    if start is None:
+        start = r.start if r.start is not None else r.warmup + reserve + r.burn * (schedule[0][0] if r.refuel else r.laps)
+    if (r.start is not None and abs(start - r.start) > EPS) or start > r.capacity + EPS:
+        return None
+    fuel = start - r.warmup
+    legs, elapsed, lap, age = [], 0., 0, 0
+    for j, (length, idx, change) in enumerate(schedule):
+        if length < 1 or length > (r.max_stint or r.laps) or not 0 <= idx < len(compounds):
+            return None
+        if not j and not change:
+            return None
+        if j and ((change and r.change == "never") or (not change and r.change == "always")):
+            return None
+        if change:
+            age = 0
+            tyres = [100.] * 4
+        elif idx != schedule[j-1][1]:
+            return None
+        c = compounds[idx]
+        initial, age0, running = fuel, age, 0.
+        for _ in range(length):
+            running += c.pace + c.fade * (age - c.ref_age) + r.weight * (fuel - r.burn/2 - c.ref_fuel) / 10
+            fuel -= r.burn
+            for i, wear in enumerate(c.wear):
+                tyres[i] -= wear
+            if fuel < r.reserve-EPS or min(tyres) < r.min_rubber-EPS:
+                return None
+            age += 1
+            lap += 1
+        left = max(0., fuel)
+        add = cost = 0.
+        if lap < r.laps:
+            next_len, _, change_next = schedule[j+1]
+            if r.refuel:
+                add = max(0., next_len*r.burn + reserve - left)
+            if left + add > r.capacity + EPS:
+                return None
+            cost = r.service_time(add, change_next)
+            fuel = left + add
+        legs.append(Leg(lap-length+1, lap, initial, left, add, c, age0, change,
+                        tuple(max(0., x) for x in tyres), cost, running))
+        elapsed += running + cost
+    return Plan(elapsed, tuple(legs))
+
+
+def strategies(r, compounds, cancelled=None):
+    """Dynamic programming over pit laps, tyre histories and subsets of compounds.
+
+    Only comparable states are merged. Try minimum fuel, a heavier start that
+    saves pit time, and an extra lap of fuel as an alternative safety margin.
+    Replay each finalist with the independent per-lap validator before display.
+    """
+    r.validate(compounds)
+    limit = min(r.laps, r.max_stint or r.laps)
+    life = [c.life(r.min_rubber, limit if r.change == "always" else r.laps) for c in compounds]
+    longest = int((r.capacity-r.reserve + EPS)/r.burn)
+    first = int(((r.capacity if r.start is None else r.start) - r.warmup - r.reserve + EPS) / r.burn)
+    if first < 1:
+        raise ValueError("На первый круг с учётом прогрева и резерва не хватает стартового топлива.")
+    if not r.refuel and first < r.laps:
+        raise ValueError("Дозаправка запрещена. Для всей гонки нужно %.1f л с прогревом и резервом." %
+                         (r.laps*r.burn + r.warmup + r.reserve))
+    if first + longest*r.maximum < r.laps:
+        raise ValueError(f"Мало топлива. При объёме бака {r.capacity:g} л можно проехать до {longest} кр. после пита. "
+                         f"При {r.maximum} питах не хватает на {r.laps-first-r.maximum*longest} кр.")
+    if not max(life) or (r.change == "never" and max(life) < r.laps):
+        raise ValueError("Шины не выдержат дистанцию при заданном минимальном остатке и правилах смены.")
+    max_stops = min(r.maximum, r.laps-1)
+    if (max_stops+1)*limit < r.laps:
+        raise ValueError(f"Лимит {limit} кр. требует не менее {math.ceil(r.laps/limit)-1} питов.")
+    # With a fixed price per visit and unlimited sets, fresh tyres dominate
+    # keeping old ones. If changes are allowed, exclude equivalent histories.
+    fresh_only = r.change == "always" or (r.change == "optional" and
+                                          (r.service == "fixed" or not r.tyre_time))
+    max_leg = min(longest, limit, max(life))
+    # Superseded UI requests can be interrupted between frontiers.
+
+    results = {}
+    policies = [(r.start, r.reserve)]
+    if r.refuel:
+        if r.start is None:
+            policies.append((r.capacity, r.reserve))
+        if longest > 1:
+            policies.append((r.start, r.reserve+r.burn))
+    for fixed, reserve in policies:
+        if reserve > r.capacity+EPS:
+            continue
+        # Frontier: completed laps, last compound, age since change, used mask.
+        # From that point, residual fuel follows from fixed start and completed laps.
+        frontier = {(0, -1, 0, 0): (0., 0, ())}
+        for stops in range(max_stops+1):
+            if cancelled and cancelled():
+                return []
+            next_states = {}
+            best = None
+            for (lap, prev, age, mask), (total, balance, history) in frontier.items():
+                if cancelled and cancelled():
+                    return []
+                remaining = r.laps-lap
+                if lap and not r.refuel:
+                    left = (fixed if fixed is not None else r.warmup + r.laps*r.burn + reserve) - r.warmup - lap*r.burn
+                else:
+                    left = max(reserve, fixed - r.warmup - lap*r.burn) if fixed is not None else reserve
+                choices = []
+                if not lap or r.change != "never":
+                    choices.extend((i, 0, True) for i in range(len(compounds)))
+                if lap and not fresh_only and (r.refuel or r.minimum > stops-1):
+                    choices.append((prev, age, False))
+                for i, old, fresh in choices:
+                    tyre = compounds[i]
+                    newmask = (mask | (1 << i)) if r.must_use > 1 else 1
+                    first_load = fixed - r.warmup if not lap and fixed is not None else None
+                    capacity = first_load if first_load is not None else r.capacity - (0 if lap else r.warmup)
+                    cap = int((capacity - reserve + EPS) / r.burn)
+                    hi = min(cap, life[i] - old, limit, remaining)
+                    lo = max(1, remaining - (max_stops - stops)*max_leg)
+                    if newmask.bit_count() + max_stops - stops < r.must_use:
+                        continue
+                    for length in range(lo, hi+1):
+                        end = lap + length
+                        if end == r.laps and (stops < r.minimum or newmask.bit_count() < r.must_use):
+                            continue
+                        target = length*r.burn + reserve
+                        if not lap:
+                            start_l = first_load if first_load is not None else (target if r.refuel else r.laps*r.burn + reserve)
+                            service = 0.
+                        else:
+                            start_l = max(left, target) if r.refuel else left
+                            add = start_l-left
+                            if not fresh and add <= EPS and stops > r.minimum:
+                                continue
+                            service = r.service_time(add, fresh)
+                        if start_l > capacity + EPS:
+                            continue
+                        cost = total + service + stint_time(r, tyre, old, length, start_l)
+                        score = (cost, balance + length**2)
+                        if end == r.laps:
+                            if best is None or score < best[:2]:
+                                best = (*score, history+((length, i, fresh),))
+                        else:
+                            state = (end, i, old+length, newmask)
+                            if fresh_only:
+                                state = (end, -1, 0, newmask)
+                            if state not in next_states or score < next_states[state][:2]:
+                                next_states[state] = (*score, history+((length, i, fresh),))
+            if best:
+                plan = simulate(r, compounds, best[2], fixed, reserve)
+                if plan:
+                    key = (plan.stops, tuple((s.compound.name, s.new, round(s.start, 3)) for s in plan.legs))
+                    results[key] = plan
+            if not next_states:
+                break
+            frontier = next_states
+    if not results:
+        raise ValueError("Нет выполнимых планов. Проверь длину отрезка, лимит питов, остаток шин и обязательные составы.")
+    # For a fixed pit count and start volume, also compare plausible one-lap
+    # undercuts/overcuts. They are revalidated against every race rule.
+    ordered = lambda p: (round(p.total, 6), -p.minimum_fuel, -p.worst, len(p.stops))
+    best = min(results.values(), key=ordered)
+    if best.stops and (len(results) == 1 or r.minimum == r.maximum):
+        for i in range(len(best.stops)):
+            for change in (-1, 1):
+                legs = [(leg.length, compounds.index(leg.compound), leg.new) for leg in best.legs]
+                for n, delta in ((i, change), (i+1, -change)):
+                    length, idx, new = legs[n]
+                    legs[n] = (length+delta, idx, new)
+                trial = simulate(r, compounds, legs)
+                if trial:
+                    key = (trial.stops, tuple((s.compound.name, s.new, round(s.start, 3)) for s in trial.legs))
+                    results[key] = trial
+    return sorted(results.values(), key=ordered)
+
+
+def advice(plans, tolerance):
+    first = plans[0]
+    nearby = [p for p in plans if p.total-first.total <= tolerance + EPS]
+    safe = max(nearby, key=lambda p: (p.worst, p.minimum_fuel, -p.total))
+    rival = next((p for p in plans if len(p.stops) != len(first.stops)), None)
+    if rival is None and len(plans)>1:
+        rival = plans[1]
+    sentences = []
+    if not rival:
+        sentences.append("В выбранных ограничениях найден один вариант. Проверь запас на финише.")
+    else:
+        gap = rival.total - first.total
+        running = first.total-first.service - (rival.total-rival.service)
+        pit_gain = rival.service - first.service
+        if gap <= EPS:
+            sentences.append("По времени паритет. Сравни остаток шин и топлива.")
+        elif pit_gain > EPS:
+            sentences.append(f"№1 экономит в боксах {pit_gain:.1f} с. "
+                             + (f"На трассе уступает {running:.1f} с." if running > EPS else
+                                f"На трассе выигрывает ещё {-running:.1f} с." if running < -EPS else
+                                "Темп на трассе одинаковый."))
+        else:
+            sentences.append(f"№1 быстрее на трассе на {-running:.1f} с. "
+                             + (f"В боксах теряет дополнительно {-pit_gain:.1f} с." if pit_gain < -EPS else
+                                "Время в боксах одинаковое."))
+        long, short = sorted((first, rival), key=lambda p: len(p.stops), reverse=True)
+        if len(long.stops) != len(short.stops):
+            extra = long.service-short.service
+            distance = long.legs[-1].last
+            if extra > EPS:
+                sentences.append(f"№{plans.index(long)+1} против №{plans.index(short)+1}: "
+                                 f"дополнительные потери {extra:.1f} с окупятся при выигрыше {extra/distance:.3f} с/кр. "
+                                 f"в среднем за гонку или {extra/long.legs[-1].length:.2f} с/кр. только на последнем отрезке.")
+            elif extra < -EPS:
+                sentences.append("Дополнительные остановки компенсируются более коротким обслуживанием.")
+        if gap > EPS:
+            sentences.append(f"Переходи на №{plans.index(rival)+1}, если трафик или деградация добавят №1 более {gap:.1f} с по сравнению с запасным.")
+    if tolerance > 0 and len(nearby) > 1:
+        sentences.append(f"В пределах ±{tolerance:.1f} с от лидера — {len(nearby)}.")
+        if safe is first and all(abs(p.worst-safe.worst) < .05 and abs(p.minimum_fuel-safe.minimum_fuel) < .01
+                                 for p in nearby):
+            sentences.append("По минимальному остатку шин и топлива эти планы равны.")
+        else:
+            sentences.append(f"По запасу шин, затем топлива предпочтителен №{plans.index(safe)+1}: "
+                             f"шины ≥ {safe.worst:.1f}%, топливо ≥ {safe.minimum_fuel:.2f} л.")
+    return " ".join(sentences), safe
+
+
+
+
+
+def numeric(value, title):
+    value = str(value).strip().replace(",", ".")
+    if not value:
+        raise ValueError(f"Нужно заполнить поле «{title}».")
+    try:
+        sections = value.split(":")
+        if len(sections) == 2 and title.startswith("Темп"):
+            minutes, seconds_part = int(sections[0]), float(sections[1])
+            if minutes < 0 or not 0 <= seconds_part < 60:
+                raise ValueError
+            result = 60 * minutes + seconds_part
+        else:
+            result = float(value)
+        if not math.isfinite(result):
+            raise ValueError
+        return result
+    except (ValueError, OverflowError):
+        raise ValueError(f"«{title}»: укажи число.") from None
+
+
+def read_race(inputs, rows):
+    """No implicit guesses for mandatory data. Zero means an explicit assumption."""
+    def value(key, label, *, optional=None, integer=False):
+        if not str(inputs.get(key, "")).strip() and optional is not None:
+            return optional
+        x = numeric(inputs.get(key, ""), label)
+        if integer and not x.is_integer():
+            raise ValueError(f"«{label}»: нужно целое число.")
+        return int(x) if integer else x
+
+    mode = inputs.get("service", "fixed")
+    change = inputs.get("change", "optional")
+    refuel = inputs.get("refuel", True)
+    low = value("minimum", "Минимум питов", integer=True)
+    high = value("maximum", "Максимум питов", integer=True)
+    race = Race(laps=value("laps", "Круги гонки", integer=True),
+                burn=value("burn", "Расход, л/кр."), capacity=value("capacity", "Бак, л"),
+                reserve=value("reserve", "Резерв, л"),
+                pit=value("pit", "Потеря на пит-стопе, с", optional=0 if high == 0 else None),
+                start=value("start", "Старт, л") if str(inputs.get("start", "")).strip() else None,
+                warmup=value("warmup", "Прогрев, л"),
+                minimum=low, maximum=high, must_use=value("must_use", "Минимум составов", integer=True),
+                min_rubber=value("min_rubber", "Минимальный остаток шин, %"),
+                refuel=refuel, change=change, service=mode,
+                rate=value("rate", "Скорость заправки, л/с") if high and mode != "fixed" and refuel else 0,
+                tyre_time=value("tyre_time", "Смена шин, с") if high and mode != "fixed" and change != "never" else 0,
+                weight=value("weight", "Масса топлива, с/10 л", optional=0),
+                max_stint=value("max_stint", "Максимум кругов подряд", integer=True)
+                          if str(inputs.get("max_stint", "")).strip() else None)
+    compounds = []
+    for name, pace, fade, *wear in rows:
+        if not name.strip():
+            raise ValueError("Укажи название состава.")
+        compounds.append(Compound(name.strip(), numeric(pace, f"Темп · {name}"),
+                         tuple(numeric(x, f"Износ {k} · {name}") for k, x in zip(WHEELS, wear)),
+                         numeric(fade, f"Потеря темпа на круге · {name}")))
+    tolerance = value("tolerance", "Погрешность гонки, с", optional=0)
+    if not 0 <= tolerance <= 3600:
+        raise ValueError("Укажи погрешность в секундах от 0 до 3600.")
+    race.validate(compounds)
+    return race, tuple(compounds), tolerance

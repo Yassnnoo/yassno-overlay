@@ -97,7 +97,7 @@ def _preload_pil():
 
 threading.Thread(target=_preload_pil, daemon=True).start()
 
-APP_VERSION = "4.0.24"
+APP_VERSION = "4.0.25"
 HERE = os.path.dirname(os.path.abspath(__file__))
 OVERLAY = os.path.join(HERE, "yassno_overlay.py")
 PROFILES = os.path.join(HERE, "profiles")
@@ -251,7 +251,7 @@ MODES = {"stand_mode": [("table", "Таблица"), ("compact", "Компакт
                        ("wear", "Износ: остаток и за круг"), ("zones", "Три зоны: температура и остаток")]}
 MAP_RADII = [200, 300, 500, 800, 1200]
 UPDATE_FILES = ("yassno_settings.py", "yassno-start.cmd", "run-launcher.cmd", "run.cmd", "run-launcher-debug.cmd", "diagnose.cmd",
-                "run-demo-lmu.cmd", "run-demo-rf2.cmd", "yassno_lts.py", "lts_engine_bundle.txt", "yassno_ir_setups.py", "iracing_setup_catalog.txt", "yassno_setup_sources.py", "yassno_setups.py", "yassno_move.py", "yassno_bobble.py", "yassno_bobble.png", "yassno_overlay.py", "yassno_launcher.py", "yassno_svgmap.py", "yassno_readers.py", "yassno_driver_tags.py", "yassno_tyre_panel.py", "yassno_native_map.py", "yassno-map-rust.exe", "yassno_ets2.py", "yassno_ets2_save.py", "yassno_ets2_stats.py", "yassno_route.py", "ets2_roads.txt", "ets2_cities.txt", "README.txt")
+                "run-demo-lmu.cmd", "run-demo-rf2.cmd", "yassno_lts.py", "lts_engine_bundle.txt", "yassno_ir_setups.py", "iracing_setup_catalog.txt", "yassno_setup_sources.py", "yassno_setups.py", "yassno_move.py", "yassno_strategy.py", "yassno_strategy_ui.py", "yassno_bobble.py", "yassno_bobble.png", "yassno_overlay.py", "yassno_launcher.py", "yassno_svgmap.py", "yassno_readers.py", "yassno_driver_tags.py", "yassno_tyre_panel.py", "yassno_native_map.py", "yassno-map-rust.exe", "yassno_ets2.py", "yassno_ets2_save.py", "yassno_ets2_stats.py", "yassno_route.py", "ets2_roads.txt", "ets2_cities.txt", "README.txt")
 BACKUP_DIR = os.path.join(HERE, "backup")
 UPDATE_INTERVAL_MS = 2 * 60 * 1000
 UPDATE_FOCUS_COOLDOWN = 30.0
@@ -1284,6 +1284,9 @@ def glow_image(master, W, H, bg, blobs, step=2):
     for y, row in enumerate(rows):
         img.put("{" + " ".join("#%02x%02x%02x" % p for p in row) + "}", to=(0, y))
     return img.zoom(step) if step > 1 else img
+
+
+RADAR_BG = "#0b1119"
 
 
 def ir_radar_blobs(W, H, cx, cy, ch, cw, items, rng, car_l=4.8):
@@ -7515,7 +7518,7 @@ class ProfilePanel(ttk.Frame):
     def d_radar_ir(self, x, y, w, h):
         """Радар iRacing: красные размытые полосы сбоку и жёлтое свечение спереди/сзади (картинка с настоящим размытием)."""
         c, th = self.canvas, self.th
-        bg = "#10151d"
+        bg = RADAR_BG
         pk = getattr(self, "_pk", None) or 1.0
         W, H = int(w * pk), int(h * pk)
         cx, cy = W / 2, H / 2
@@ -7533,7 +7536,6 @@ class ProfilePanel(ttk.Frame):
         sc = 1.0 / pk
         c.create_rectangle(x + 1, y + 1, x + w - 1, y + h - 1, fill="", outline="#2a3240", width=2)
         mx = x + w / 2
-        c.create_line(mx, y + 5, mx, y + h - 5, fill="#aab4c2")
         c.create_rectangle(mx - cw * sc / 2, y + h / 2 - ch * sc / 2, mx + cw * sc / 2, y + h / 2 + ch * sc / 2, fill="#ffffff", outline="")
         c.create_text(mx, y + h - 3, text=f"{self.v['radar_range'].get()} м", fill=th["dim"], font=self.f_t)
 
@@ -7546,11 +7548,7 @@ class ProfilePanel(ttk.Frame):
             return self.d_radar_ir(x, y, w, h)
         c, th = self.canvas, self.th
         cx, cy, r = x + w / 2, y + h / 2, min(w, h) / 2 - 3
-        c.create_oval(cx - r, cy - r, cx + r, cy + r, outline="#7c8696", width=2)
-        for f in (0.33, 0.66):
-            c.create_oval(cx - r * f, cy - r * f, cx + r * f, cy + r * f, outline="#252c36", dash=(1, 8))
-        c.create_line(cx - r, cy, cx + r, cy, fill="#252c36", dash=(1, 9))
-        c.create_line(cx, cy - r, cx, cy + r, fill="#252c36", dash=(1, 9))
+        c.create_oval(cx-r, cy-r, cx+r, cy+r, fill=RADAR_BG, outline="#7c8696", width=2)
         c.create_rectangle(cx - 4, cy - 9, cx + 4, cy + 9, fill="#ffffff", outline=th["accent"])
         c.create_rectangle(cx - 22, cy - 26, cx - 14, cy - 8, fill="#ff3b30", outline="#0d1117")
         c.create_rectangle(cx + 16, cy + 30, cx + 24, cy + 48, fill="#2ee26d", outline="#0d1117")
@@ -12321,13 +12319,20 @@ class RaceStintPanel(ttk.Frame):
 
 
 class LTSPage(ScrollPage):
-    TITLE = "Инженер LTS"
-    SUB = "rFactor 2 · AOS RP 94 · Автовыбор машины по телеметрии. История и расчёты отдельно для каждой машины и трассы."
+    TITLE = "Инженер"
+    SUB = "Стратегия для LMU, rFactor 2 и iRacing по твоим выездам. Аналитика и подбор сетапа LTS работают с rFactor 2."
     MODERN = True
     MODES = {"Pilot": "По отзыву", "Race": "Гонка", "Qualifying": "Квалификация", "Stable": "Стабильный", "Personal": "Под тебя", "Experimental": "Эксперимент"}
 
     def __init__(self, parent, app):
+        from concurrent.futures import ThreadPoolExecutor
+        self.section = "analysis" if getattr(app, "selected", "rf2") == "rf2" else "strategy"
+        self.race_pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="engineer")
+        self.last_sim = getattr(app, "selected", "rf2")
+        self.race_edits = {}
+        self.race_choice = None
         super().__init__(parent, app)
+        self.bind("<Destroy>", self.close_planner, add="+")
         self.client = app.lts_client
         self.data, self.busy, self.pending, self.saved = None, False, False, False
         self.responses = queue.Queue()
@@ -12342,8 +12347,57 @@ class LTSPage(ScrollPage):
         self.next_poll = 0
         self.after(350, self.poll)
 
+
+    def close_planner(self, event):
+        if event.widget is self:
+            self.race_pool.shutdown(wait=False, cancel_futures=True)
+
+    def show_section(self, section, reset=True):
+        self.section = section
+        for key, btn in self.sections_nav.items():
+            selected = key == section
+            btn.configure(bg=UI_ACCENT if selected else UI_PANEL, fg=UI_BG if selected else UI_FG,
+                          activebackground=UI_ACCENT, activeforeground=UI_BG)
+            if not selected:
+                self.parts[key].pack_forget()
+        if section == "strategy":
+            self.source_strip.pack_forget()
+            if not self.race_view.table and not self.race_view.choice and self.race_view.future is None:
+                self.race_view.refresh()
+        else:
+            if not self.source_strip.winfo_manager():
+                self.source_strip.pack(fill="x", before=self.tab_host)
+            self.after_idle(self.refresh_visible_graphs)
+        self.parts[section].pack(fill="x")
+        if reset:
+            self.sc.yview_moveto(0)
+
+    def refresh_visible_graphs(self):
+        if self.winfo_exists() and self.section == "analysis" and hasattr(self, "graph"):
+            self.draw_comparison()
+            self.draw_test_map()
+            self.stint_panel.draw()
+
     def fill(self, body):
-        row = launcher_card_section(body, "Анализ телеметрии")
+        import sys
+        import yassno_strategy_ui as strategy_ui
+        self.nav = LauncherBackdrop(body)
+        self.nav.pack(fill="x", pady=(0, 14))
+        self.sections_nav = {}
+        for tag, title in (("analysis", "Аналитика"), ("strategy", "Стратегия"), ("setup", "Подбор сетапа")):
+            btn = tk.Button(self.nav, text=tr(title), font=("Segoe UI Semibold", 11), cursor="hand2",
+                            relief="flat", borderwidth=0, highlightthickness=0, padx=17, pady=8,
+                            command=lambda t=tag: self.show_section(t))
+            btn.pack(side="left", padx=(0, 6))
+            self.sections_nav[tag] = btn
+        self.source_strip = LauncherBackdrop(body)
+        self.tab_host = LauncherBackdrop(body)
+        self.tab_host.pack(fill="x")
+        self.race_view = strategy_ui.StrategyView(self.tab_host, self, sys.modules[__name__])
+        analytics_page = LauncherBackdrop(self.tab_host)
+        setup_page = LauncherBackdrop(self.tab_host)
+        self.parts = {"analysis": analytics_page, "setup": setup_page, "strategy": self.race_view}
+        row = launcher_card_section(self.source_strip, "rFactor 2  ·  Телеметрия LTS")
         row.pack(fill="x", pady=(0, 12))
         tools = ttk.Frame(row, style="Card.TFrame")
         tools.pack(fill="x")
@@ -12393,7 +12447,7 @@ class LTSPage(ScrollPage):
         self.source_box.pack(side="left", padx=(0, 8))
         self.path_label = ttk.Label(path_row, text=str(self.client.path), style="CardDim.TLabel", width=28)
         self.path_label.pack(side="left", fill="x", expand=True)
-        driver = launcher_card_section(body, "Обратная связь от пилота")
+        driver = launcher_card_section(setup_page, "Обратная связь от пилота")
         driver.pack(fill="x", pady=(0, 12))
         row = ttk.Frame(driver, style="Card.TFrame")
         row.pack(fill="x")
@@ -12412,7 +12466,7 @@ class LTSPage(ScrollPage):
         self.pilot_step.pack(anchor="w", pady=(4, 0))
         self.pilot_check = ttk.Label(driver, style="CardDim.TLabel", wraplength=950, justify="left")
         self.pilot_check.pack(anchor="w", pady=(4, 0))
-        metrics = launcher_card_section(body, "Рекомендации по сетапу")
+        metrics = launcher_card_section(setup_page, "Рекомендации по сетапу")
         metrics.pack(fill="x", pady=(0, 12))
         choice = ttk.Frame(metrics, style="Card.TFrame")
         choice.pack(fill="x")
@@ -12454,7 +12508,7 @@ class LTSPage(ScrollPage):
         self.export_btn.pack(side="left")
         self.install_note = ttk.Label(metrics, text="", style="CardDim.TLabel", wraplength=950)
         self.install_note.pack(anchor="w")
-        validation = launcher_card_section(body, "Проверка прогноза на трассе")
+        validation = launcher_card_section(analytics_page, "Проверка прогноза на трассе")
         validation.pack(fill="x", pady=(0, 12))
         self.test_box = ttk.Combobox(validation, state="readonly")
         self.test_box.bind("<<ComboboxSelected>>", self.show_test)
@@ -12471,12 +12525,12 @@ class LTSPage(ScrollPage):
         self.sections.bind("<<TreeviewSelect>>", lambda _: self.draw_test_map())
         self.test_map = tk.Canvas(validation, height=210, bg=UI_BG, highlightthickness=0)
         self.test_map.bind("<Configure>", lambda _: self.draw_test_map())
-        self.test_link = ttk.Button(validation, text="Сравнить графики скорости ниже", command=self.compare_test)
-        stints = launcher_card_section(body, "Гонка  ·  Стабильность на серии")
+        self.test_link = ttk.Button(validation, text="Сравнить телеметрию ниже", command=self.compare_test)
+        stints = launcher_card_section(analytics_page, "Гонка  ·  Стабильность на серии")
         stints.pack(fill="x", pady=(0, 12))
         self.stint_panel = RaceStintPanel(stints, self.use_stint_base)
         self.stint_panel.pack(fill="x")
-        compare = launcher_card_section(body, "Все выезды и сравнение")
+        compare = launcher_card_section(analytics_page, "Все выезды и сравнение")
         compare.pack(fill="x", pady=(0, 12))
         self.coverage = ttk.Label(compare, style="Card.TLabel", wraplength=980)
         self.coverage.pack(anchor="w", pady=(0, 6))
@@ -12507,7 +12561,7 @@ class LTSPage(ScrollPage):
         self.map = tk.Canvas(compare, height=220, bg=UI_BG, highlightthickness=0); self.map.pack(fill="x", pady=(8, 0))
         self.map.bind("<Configure>", lambda e: self.draw_map())
         self.detail = ttk.Label(compare, text="", style="CardDim.TLabel", wraplength=1000); self.detail.pack(anchor="w", pady=6)
-        engineering = launcher_card_section(body, "Инженерный отчёт")
+        engineering = launcher_card_section(setup_page, "Инженерный отчёт")
         engineering.pack(fill="x", pady=(0, 12))
         self.engineering = ttk.Label(engineering, text="", justify="left", wraplength=1050, style="CardDim.TLabel")
         self.engineering.pack(anchor="w", pady=(0, 8))
@@ -12516,6 +12570,7 @@ class LTSPage(ScrollPage):
             self.feedback.heading(col, text=label); self.feedback.column(col, width=180, anchor="w")
         self.feedback.pack(fill="x")
         self.render_data()
+        self.show_section(self.section, reset=False)
         self.next_poll = 0
 
     def toggle_recording(self):
@@ -12534,7 +12589,7 @@ class LTSPage(ScrollPage):
             state = "Проверить DAMPlugin"
         self.dam_btn.configure(text=state)
 
-    def setup_dam(self):
+    def setup_dam(self, disable=False):
         if self.busy or self.pending: return
         try:
             root = self.root_dir()
@@ -12709,7 +12764,8 @@ class LTSPage(ScrollPage):
         except queue.Empty: pass
         if self.winfo_viewable() and hasattr(self, "tel_var") and self.tel_var.get() != self.app.cfg.get("telemetry", True):
             self.tel_var.set(self.app.cfg.get("telemetry", True))
-        if self.winfo_viewable() and hasattr(self, "status") and not self.busy and not self.saved and time.monotonic() >= self.next_poll:
+        if (self.section != "strategy" and self.winfo_viewable() and hasattr(self, "status")
+                and not self.busy and not self.saved and time.monotonic() >= self.next_poll):
             self.scan()
         self.after(350, self.poll)
 
@@ -12823,6 +12879,7 @@ class LTSPage(ScrollPage):
             return
         self.pilot_step.configure(text="Отзыв сохранён. Жду расчёт…" if issue else "Отзыв удалён. Обновляю профили…")
         self.requested_pilot = (row["id"], issue)
+        self.show_section("setup")
         self.scan(True, row["id"] if row.get("z") else None)
 
     def sync_pilot(self, labels, index):
@@ -13219,6 +13276,7 @@ class LTSPage(ScrollPage):
         runs, _ = self.stint_panel.selection()
         if runs:
             self.pick_mode("Race")
+            self.show_section("setup")
             self.scan(True, runs[0]["session"])
 
     def draw_comparison(self):
@@ -14493,7 +14551,7 @@ class Sidebar(tk.Frame):
             ("stats", "Статистика", app.show_stats),
             ("setups", "Сетапы", lambda: app.open_panel_page("general", "Сетапы")),
             ("apps", "Программы", lambda: app.open_panel_page("apps")),
-            ("lts", "Инженер LTS", app.show_lts),
+            ("lts", "Инженер", app.show_lts),
             ("settings", "Настройки лаунчера", app.show_settings),
         )
         self.tabs = {}
@@ -16625,11 +16683,22 @@ class App:
         page.rebuild()
 
     def lts_available(self):
-        return self.selected == "rf2" and self.home_sub not in ("ac", "ets2") and self.view not in ("ac", "ets2")
+        return self.selected in ("rf2", "lmu", "iracing") and self.home_sub not in ("ac", "ets2") and self.view not in ("ac", "ets2")
 
     def show_lts(self):
         if self.lts_available():
             self._show_only(self.lts_page, "lts")
+            page = self.lts_page
+            if hasattr(page, "race_view"):
+                if page.last_sim != self.selected:
+                    page.last_sim = self.selected
+                    if self.selected in ("lmu", "iracing", "rf2"):
+                        page.race_view.game.set(GAMES[self.selected])
+                        page.race_view.game_changed()
+                    page.show_section("analysis" if self.selected == "rf2" else "strategy")
+                elif self.selected != "rf2":
+                    page.show_section("strategy")
+
 
     def show_setups(self):
         """Отдельный экран «Сетапы»."""

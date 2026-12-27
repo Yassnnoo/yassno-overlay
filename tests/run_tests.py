@@ -755,6 +755,198 @@ assert.deepEqual(summary().wear,[1,null,.5,1.5])
             self.assertEqual(b.read_bytes(),body)
 
 
+class RaceStrategyTests(unittest.TestCase):
+    def setUp(self):
+        import yassno_strategy as s
+        self.s = s
+        self.tyre = s.Compound("Soft", 77, (2.5, 2.2, 1.7, 1.5), .04)
+        self.race = s.Race(69, 3.63, 90, 3, 25, minimum=2, maximum=3, weight=.15)
+
+    def test_strategy_jerez_balance_and_crossover(self):
+        plans = self.s.strategies(self.race, [self.tyre])
+        self.assertEqual({len(p.stops) for p in plans}, {2,3})
+        self.assertEqual(plans[0].stops, (23,46))
+        self.assertEqual([p.total for p in plans], sorted(p.total for p in plans))
+        for p in plans:
+            self.assertAlmostEqual(p.legs[0].start + sum(l.add for l in p.legs), 3.63*69+p.legs[-1].left)
+            for i, leg in enumerate(p.legs):
+                self.assertGreaterEqual(leg.left, 3-1e-6)
+                self.assertLessEqual(leg.left+leg.add, 90+1e-6)
+                if i < len(p.stops):
+                    self.assertAlmostEqual(leg.left+leg.add, p.legs[i+1].start)
+                self.assertEqual(len(leg.rubber),4)
+                self.assertAlmostEqual(min(leg.rubber), 100-(leg.age+leg.length)*2.5)
+            self.assertAlmostEqual(p.service, 25*len(p.stops))
+        explanation, safe = self.s.advice(plans, 15)
+        self.assertIn("0.362", explanation)
+        self.assertGreater(safe.worst, plans[0].worst)
+
+    def test_tank_shortfall_and_bad_schedule(self):
+        from dataclasses import replace
+        for rules in (dict(capacity=60), dict(start=91), dict(refuel=False), dict(capacity=4, warmup=2)):
+            with self.assertRaises(ValueError):
+                self.s.strategies(replace(self.race, **rules), [self.tyre])
+        self.assertIsNone(self.s.simulate(self.race, [self.tyre], [(20,0,True), (29,0,True), (20,0,True)]))
+        self.assertIsNone(self.s.simulate(self.race, [self.tyre], [(24,0,True), (23,0,False), (22,0,True)]))
+
+    def test_manual_plan_requires_evidence_or_explicit_inputs(self):
+        data = dict(laps="69", burn="3,61", reserve="2", pit="24", warmup="0", minimum="0",
+                    maximum="5", min_rubber="10", must_use="1")
+        tyres = [["Soft","1:17,5","","1","2","3","4"]]
+        with self.assertRaisesRegex(ValueError,"Бак"):
+            self.s.read_race(data, tyres)
+        data["capacity"]="90"
+        with self.assertRaisesRegex(ValueError,"Потеря темпа"):
+            self.s.read_race(data, tyres)
+        tyres[0][2]="0"
+        tyres[0][-1]=""
+        with self.assertRaisesRegex(ValueError,"ЗП"):
+            self.s.read_race(data, tyres)
+        tyres[0][-1]="4"
+        race, tyres, tolerance = self.s.read_race(data, tyres)
+        self.assertAlmostEqual(tyres[0].pace,77.5)
+        self.assertEqual(race.burn,3.61)
+        self.assertIsNone(self.s.estimate([])["rate"])
+
+    def test_simultaneous_service_no_refuel_and_tyres(self):
+        s=self.s
+        tyre=s.Compound("A", 90, (1,2,3,4), .1)
+        other=s.Compound("B", 91, (2,1,1,1), .035)
+        for service, loss in (("parallel",22),("serial",27),("fixed",15)):
+            race=s.Race(10,2,14,2,15,minimum=1,maximum=1,must_use=2,service=service,
+                        rate=2,tyre_time=7,change="always",start=12)
+            plan=s.simulate(race,[tyre,other],[(5,0,True),(5,1,True)])
+            self.assertEqual(plan.service, loss)
+            self.assertEqual(plan.legs[0].add,10)
+            self.assertEqual(plan.legs[0].left,2)
+            self.assertEqual(plan.legs[0].rubber,(95,90,85,80))
+            self.assertEqual(plan.legs[1].rubber,(90,95,95,95))
+            self.assertIsNone(s.simulate(race,[tyre,other],[(5,0,True),(5,0,True)]))
+            self.assertTrue(all(len({leg.compound.name for leg in p.legs})==2 for p in s.strategies(race,[tyre,other])))
+        nofuel=s.Race(10,2,23,2,15,minimum=1,maximum=1,warmup=1,refuel=False,change="always")
+        plan=s.strategies(nofuel,[tyre])[0]
+        self.assertEqual((plan.legs[0].start,plan.legs[0].add,plan.legs[-1].left),(22,0,2))
+        keep=s.Race(10,2,12,2,15,change="never")
+        plan=s.strategies(keep,[tyre])[0]
+        self.assertEqual(plan.legs[1].rubber,(90,80,70,60))
+        self.assertFalse(plan.legs[1].new)
+
+    def test_sessions_split_by_layout_and_clean_laps(self):
+        s=self.s
+        logs=[]
+        for i, game in enumerate(("lmu","iracing","rf2")):
+            for meters in (4120, 5170):
+                rows=[dict(lap=j, time=82.5+j*.05, fuel_used=2.3, fuel_left=52-2.3*j, tyres=[1-j*.02]*4,
+                           tyre_used=[.02]*4) for j in range(1,8)]
+                rows[1]["pit"]=True
+                rows[3]["time"]=None
+                rows[4]["valid"]=False
+                rows[5]["time"]=150
+                rows[6]["wear_known"]=[False]*4
+                entry=dict(game=game, model="GT", track="Park", track_len=meters, label="Race", started="2026-01-02",
+                           tank_l=73, race_laps=40, laps=rows)
+                logs.append((str((i,meters)),entry))
+        groups=s.catalog(logs)
+        self.assertEqual(len(groups),6)
+        for trips in groups.values():
+            d=s.estimate(trips)
+            self.assertEqual((d["clean"],d["burns"],d["tank"],d["distance"]),(3,3,73,40))
+            t=d["tyres"][0]
+            self.assertEqual((t.longest,t.fade,t.wear[0]),(1,None,2.0))
+
+    def test_lts_cache_duplicates_and_wear_units(self):
+        s=self.s
+        rec={"track":"Test","car":"XX1","id":"Test GP","sessions":[dict(source="dam",car="XX1",file="session.ld",
+             laps=[dict(lap=i,time=91.,burn=2.4,fuel=70-i*2.4,loss=[.6,1.1,1.25,1.6]) for i in range(1,10)])]}
+        with tempfile.TemporaryDirectory() as folder:
+            Path(folder,"result-auto.json").write_text(json.dumps(rec))
+            groups=s.catalog([],folder,rec)
+            stats=s.estimate(next(iter(groups.values())))
+        self.assertEqual((len(groups),stats["clean"],stats["burns"]),(1,9,9))
+        self.assertAlmostEqual(stats["tyres"][0].wear[1],1.1)
+        self.assertIsNone(stats["tyres"][0].fade)
+
+    def test_strategy_corrects_mass_only_between_matched_stints(self):
+        s=self.s
+        sessions=[]
+        for i, initial in enumerate((30,55,80,105)):
+            laps=[]
+            for j in range(10):
+                mid=initial - 2*j - 1
+                pace=80+mid*.021+j*.072
+                laps.append(s.Sample(j+1,pace,mid-1,2.,(1.,1.,1.,1.),"M",(1-(j+1)*.01,)*4))
+            sessions.append(s.Session(str(i),laps))
+        short=s.estimate(sessions[:1])
+        self.assertIsNone(short["weight"])
+        self.assertIsNone(short["tyres"][0].fade)
+        fit=s.estimate(sessions)
+        self.assertAlmostEqual(fit["weight"],.21)
+        c=fit["tyres"][0]
+        self.assertAlmostEqual(c.fade+.2*fit["weight"],.072)
+        self.assertEqual((c.longest,c.count),(10,40))
+
+    def test_stop_limits_degradation_and_lap_ledger(self):
+        from dataclasses import replace
+        s=self.s
+        tyres=[s.Compound("Soft", 80,(2,1.8,1.5,1.4),.16),
+               s.Compound("Hard", 81,(1,.9,.8,.7),.02)]
+        r=s.Race(14,3,44,2,12,minimum=1,maximum=1,must_use=2,max_stint=9,service="serial",
+                 tyre_time=7,rate=4,weight=.16)
+        p=s.strategies(r,tyres)
+        self.assertTrue(len({q.stops for q in p})>1)
+        for option in p:
+            self.assertEqual(len(option.stops),1)
+            self.assertEqual(len({leg.compound.name for leg in option.legs}),2)
+            for leg in option.legs:
+                self.assertLessEqual(leg.length,9)
+                self.assertAlmostEqual(leg.running, s.stint_time(r,leg.compound,leg.age,leg.length,leg.start))
+        self.assertEqual(s.strategies(r,tyres,lambda:True),[])
+        for opts in (dict(max_stint=5),dict(change="never"),dict(must_use=3)):
+            with self.assertRaises(ValueError):
+                s.strategies(replace(r,**opts),tyres)
+
+    def test_strategy_rejects_bad_telemetry_and_unknown_wear(self):
+        s=self.s
+        rows=[dict(lap=1, time=72., pit=True),dict(lap=2, time=78.4, partial=True),
+              dict(lap=3, time=78.1, tyre_used=[.02,.02,.02,.02], wear_known=[True,False,True,True]),
+              dict(lap=4,time=78.5, fuel_used=float("nan"),tyre_used=[], fuel_left=0)]
+        source=s.stats_session(dict(laps=rows))
+        data=s.estimate([source])
+        self.assertEqual(data["clean"],2)
+        self.assertEqual(data["tyres"][0].wear,(2.,None,2.,2.))
+        self.assertIsNone(data["rate"])
+        self.assertIsNone(data["tyres"][0].fade)
+        self.assertIsNone(data["tyres"][0].scatter)
+        with self.assertRaises(ValueError):
+            s.read_race(dict(laps="NaN"), [])
+        self.assertEqual(s.catalog([("bad.json",None), ("bad2.json", [])]),{})
+
+    def test_strategy_endpoints_without_computed_deltas(self):
+        s = self.s
+        def row(n, fuel, left, **kw):
+            return dict(lap=n, time=81, fuel_left=fuel, tyres=[left]*4, **kw)
+        data = s.stats_session(dict(laps=[
+            row(1, 45, .99), row(2, 42, .97), row(3, 38, .95, pit=True),
+            row(4, 34, .94), row(5, 65, 1, refuel=True), row(6, 62, .99)]))
+        self.assertAlmostEqual(data.laps[1].burn, 3)
+        self.assertAlmostEqual(data.laps[1].wear[1], 2)
+        self.assertIsNone(data.laps[2].burn)
+        self.assertIsNone(data.laps[-1].burn)
+        self.assertEqual(len(data.laps), 4)
+
+    def test_strategy_faster_tyres_change_stop_count(self):
+        from dataclasses import replace
+        s = self.s
+        rules = replace(self.race, weight=0.)
+        long = s.strategies(rules,[replace(self.tyre,fade=0.)])[0]
+        short = s.strategies(rules,[replace(self.tyre,fade=.25)])[0]
+        self.assertEqual(len(long.stops),2)
+        self.assertEqual(len(short.stops),3)
+        self.assertGreater(short.worst, long.worst)
+        for plan in s.strategies(replace(rules,warmup=2.,start=90), [self.tyre]):
+            self.assertAlmostEqual(plan.legs[0].start,88)
+            self.assertAlmostEqual(plan.legs[-1].left,88+sum(g.add for g in plan.legs)-rules.burn*69)
+
 class BobbleTests(unittest.TestCase):
     def test_motion_from_game_buffers_and_sdk(self):
         import yassno_readers as r
