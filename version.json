@@ -1,6 +1,6 @@
 {
- "version": "4.0.27",
- "notes": "Инженер → Стратегия: быстрый расчёт с четырьмя основными полями и подсказками по недостающим данным.",
+ "version": "4.0.28",
+ "notes": "Таблица: тройка лидеров всегда сверху, пит по частям и колонки при удержании клавиши.",
  "files": [
   "README.txt",
   "artwork/lmu-car-astonmartin-gte.png",
@@ -125,7 +125,7 @@
   "yassno_wheels.py"
  ],
  "sha256": {
-  "README.txt": "7d7963244976678d84779fdad00f0cf7f3902fb018cdddc5ee0112edc2c5820d",
+  "README.txt": "e0a95d593bee209ad825c2d51ee98ad5644a437cbcb64718226ed2c5687e8ede",
   "artwork/lmu-car-astonmartin-gte.png": "dce298fa02c48b694aab2e255035d8dce3f53144e02d2be8435b7d841fb05d12",
   "artwork/lmu-car-astonmartin.png": "6f3b315612effbc15a17e8ff850fd901cc062d2d623fa0322b9bddb8cdbf359b",
   "artwork/lmu-car-bmw.png": "796bc79eb472dce0f63d26b0c72bf82cd8cb30ad9bc073775635c3d9b4a74fbc",
@@ -228,16 +228,16 @@
   "yassno_ets2_stats.py": "dd57756bd4764babc8d21088a7a4b9f2205b847578ddbd0b43dfd05a298c4e9f",
   "yassno_ir_schedule.py": "540593264ddbea357bda9461c02da98f06638503b8c5fbaddc05a3a4717deb02",
   "yassno_ir_setups.py": "1eb43edaa4b7dad0eb75d371cb6e44d612ee8a3f040c827889667c4fc52c2e25",
-  "yassno_launcher.py": "e62b1743592b85ab80cb16430ae6daf4071c8be140d231288e4b2092767dde11",
+  "yassno_launcher.py": "25b579d539dcffb67740050de6f94acdb176e32fe7a6fa2fe2f3eb88e3fa1706",
   "yassno_lmu_schedule.py": "bf33888da77673701b6706c0e9c85a7822ecd16735e8d4afe25a8696c7b6ab13",
   "yassno_lts.py": "3be12bcbff5a15dd96856cdbb18a28488d6e79bfb89c99f1f6f35946ef284591",
   "yassno_move.py": "2d9bf2c2f4680a631017338feb750d5aedc4b204828ce81f2213138a26307db3",
   "yassno_native_map.py": "53204a44ed799c1e643af344d3f38db01922d569f98c1d7fbbdfdc628c8eae0e",
-  "yassno_overlay.py": "b33e063e3295ee8a3fe5d96f253dd5ab792a6de82f6755e8c0bdd33444e683e9",
+  "yassno_overlay.py": "b71ea0736a6008ffac610cc72b113494fcd5f7d1023e63843b931b23743acc01",
   "yassno_readers.py": "0782b9db2eddaa93d54b821ebc3f5970f00ec7cf29ae7287406e390e9d4b2a12",
   "yassno_rf2_cars.py": "4e911ca1840cdeeea503a4b758cce46c5aeeca94da20f36df6924f8560f53742",
   "yassno_route.py": "5fd08ca9fe1b9917d863f19098b842d95efba8a331a5fd117abede9b090afce4",
-  "yassno_settings.py": "2697d7c14bc9f609974f3956827057a035548a7b1214f8ff7456e0bec35b4d6c",
+  "yassno_settings.py": "78473df681d751256a45de82179401fd758732807fc95a645abd105f15d88328",
   "yassno_setup_sources.py": "ef789c59218871c5b736ca4317be118066c2c2108104c8796dd1842ffbfc6091",
   "yassno_setups.py": "84d687882dfd3341477238b482b068b0d439c51fe7bbd6f2ad5c6eed434e5c04",
   "yassno_strategy.py": "bccdc6640c17517f8d7ee0df305a72c23a5a2ba297f68eebcea72938693d67b6",

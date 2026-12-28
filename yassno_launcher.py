@@ -97,7 +97,7 @@ def _preload_pil():
 
 threading.Thread(target=_preload_pil, daemon=True).start()
 
-APP_VERSION = "4.0.27"
+APP_VERSION = "4.0.28"
 HERE = os.path.dirname(os.path.abspath(__file__))
 OVERLAY = os.path.join(HERE, "yassno_overlay.py")
 PROFILES = os.path.join(HERE, "profiles")
@@ -595,9 +595,10 @@ def install_update_files(got):
 
 HOTKEYS = [("lock", "Режим перемещения окон"), ("reset", "Вернуть окна на экран"), ("quit", "Выйти из оверлея"),
            ("hide", "Спрятать / показать оверлей"), ("tim", "Вид тайминга"), ("map", "Вид карты"),
-           ("delta", "Вид дельты"), ("tyres", "Вид шин")]
+           ("delta", "Вид дельты"), ("tyres", "Вид шин"), ("stand_details", "Колонки таблицы (удерживать)")]
 HOTKEY_DEFAULTS = {"lock": "Ctrl+Shift+L", "reset": "Ctrl+Shift+R", "quit": "Ctrl+Shift+Q", "hide": "Ctrl+Shift+H",
-                   "tim": "Ctrl+Shift+T", "map": "Ctrl+Shift+M", "delta": "Ctrl+Shift+D", "tyres": "Ctrl+Shift+Y"}
+                   "tim": "Ctrl+Shift+T", "map": "Ctrl+Shift+M", "delta": "Ctrl+Shift+D", "tyres": "Ctrl+Shift+Y",
+                   "stand_details": persistent.STAND_HOTKEY}
 HK_MODS = ["Ctrl+Shift", "Ctrl+Alt", "Alt+Shift", "Ctrl", "Alt"]
 HK_KEYS = [chr(c) for c in range(65, 91)] + [str(i) for i in range(10)] + [f"F{i}" for i in range(1, 13)]
 # колонки таблицы: ключ, название, ширина в предпросмотре
@@ -634,7 +635,7 @@ DEFAULTS.update({"panel_renderer": "rust", "map_ir_svg": True, "weather_view": "
                  **{"ht_" + k: True for k, _ in ELEMENTS if k != "shiftlight"}})
 DEFAULTS.update({"tyres": False, "pitplan": False, "gaps": False, "engine": False, "aero": False, "engine_view": "table", "delta_sec_bar": True,
                  "sesstime": False, "clock": False, "speedo": False, "bobble": False, "bobble_model": "pilot", "bobble_messages": True, "laplog": False, "micro": False, "bestlap": False, "bestlap_hold": 6, "bestlap_class": False, "bestlap_plate": False, "micro_n": 20, "laplog_count": 5, "laplog_best": True, "laplog_delta": True, "laplog_temp": True,
-                 "laplog_ref": "prev", "laplog_newest": True, "laplog_record": True, "speedo_view": "arc", "speedo_max": 340, "clock_seconds": True, "st_session": True, "st_timer": True, "st_clock": True, "st_poscol": True, "st_battle": True, "st_pitinfo": True, "st_radio": True,
+                 "laplog_ref": "prev", "laplog_newest": True, "laplog_record": True, "speedo_view": "arc", "speedo_max": 340, "clock_seconds": True, "st_session": True, "st_timer": True, "st_clock": True, "st_poscol": True, "st_battle": True, "st_pitinfo": True, "st_pittime": True, "st_radio": True,
                  "win_style": "classic", "theme_mode": "dark", "opacity_mode": "background", "op_all": 0.94, "lmu_menu_hide": True})        # эти панели по умолчанию выключены
 POS_KEYS = ["x", "y", "rel_x", "rel_y", "ped_x", "ped_y", "map_x", "map_y", "radar_x", "radar_y",
             "wx_x", "wx_y", "lights_x", "lights_y", "lim_x", "lim_y", "fuel_x", "fuel_y",
@@ -733,6 +734,9 @@ def load_settings(game):
         st["opacity_mode"] = "background" if data.get("op_bg_only", True) else "window"
     if "layout_mode" not in data and data.get("session_layouts"):
         st["layout_mode"] = "session"                      # профиль со старой галочкой «по сессиям»
+    st["st_pitinfo"], st["st_pittime"] = persistent.pit_fields(data)
+    hold = data.get("hold_cols", [])
+    st["hold_cols"] = [k for k in persistent.STAND_DETAILS if isinstance(hold, list) and k in hold]
     hide = data.get("hide_cols", [])
     st["hide_cols"] = [k for k in hide if k in dict((a, b) for a, b, _ in STAND_COLS)] if isinstance(hide, list) else []
     for key, valid in (("rel_hide", REL_COLS), ("wx_hide", WX_CARDS), ("ped_hide", PED_PARTS)):
@@ -2293,6 +2297,10 @@ EN.update({
     "Позиции ▲▼ (изменение места)": "Positions ▲▼ (place change)", "Логотип марки": "Make logo",
     "Номера пилотов": "Driver numbers", "Шины": "Tyres",
     "Отставание от передней": "Gap to car ahead", "Отставание от лидера": "Gap to leader", "Лучший круг": "Best lap",
+    "Круг пита": "Pit lap", "Время пита": "Pit time", "Пит-стоп у фамилии": "Pit stop by driver name",
+    "Колонки по кнопке": "Columns on demand", "При удержании": "While held", "Всегда": "Always", "Выкл.": "Off",
+    "Колонки таблицы (удерживать)": "Standings columns (hold)",
+    "Удерживай для проверки": "Hold to preview", "Клавиши оверлея": "Overlay shortcuts",
     "Последний круг": "Last lap", "Энергия": "Energy", "Позиция": "Position", "Номер": "Number", "Метка PIT": "PIT tag",
     "Температура трассы": "Track temperature", "Температура воздуха": "Air temperature", "Влажность трассы": "Track wetness",
     "Осадки": "Precipitation",
@@ -4587,7 +4595,11 @@ class ProfilePanel(ttk.Frame):
             else:
                 self.v[k] = tk.DoubleVar(value=float(val))
         # группы переключателей «показывать»: True — колонка / карточка видна
-        self.cols = {k: tk.BooleanVar(value=k not in st["hide_cols"]) for k, _, _ in STAND_COLS}
+        self.cols = {k: tk.BooleanVar(value=k not in st["hide_cols"]) for k, _, _ in STAND_COLS
+                     if k not in persistent.STAND_DETAILS}
+        self.detail_modes = {k: tk.StringVar(value=tr(persistent.STAND_MODES[persistent.column_mode(st, k)]))
+                             for k in persistent.STAND_DETAILS}
+        self.preview_held = False
         self.relc = {k: tk.BooleanVar(value=k not in st["rel_hide"]) for k, _ in REL_COLS}
         self.wxc = {k: tk.BooleanVar(value=k not in st["wx_hide"]) for k, _ in WX_CARDS}
         self.pedc = {k: tk.BooleanVar(value=k not in st["ped_hide"]) for k, _ in PED_PARTS}
@@ -4604,7 +4616,7 @@ class ProfilePanel(ttk.Frame):
         self.anim_start()
         self.live = None
         self.after(1500, self.ed_live_tick)
-        every = (list(self.v.values()) + list(self.theme.values()) + list(self.cols.values()) +
+        every = (list(self.v.values()) + list(self.theme.values()) + list(self.cols.values()) + list(self.detail_modes.values()) +
                  list(self.relc.values()) + list(self.wxc.values()) + list(self.pedc.values()))
         for var in every:
             var.trace_add("write", lambda *a: self.changed())
@@ -5437,6 +5449,38 @@ class ProfilePanel(ttk.Frame):
             row=self.nr(box), column=0, columnspan=3, sticky="w")
         refresh()
 
+    def detail_mode(self, key):
+        current = self.detail_modes[key].get()
+        return next((mode for mode, title in persistent.STAND_MODES.items() if tr(title) == current), "always")
+
+    def preview_details(self, held):
+        if self.preview_held != held:
+            self.preview_held = held
+            self.draw_preview()
+
+    def standings_cards(self, parent):
+        pit = self.card("Пит-стоп у фамилии", parent)
+        self.toggles(pit, [("st_pitinfo", "Круг пита"), ("st_pittime", "Время пита")], self.v)
+        box = self.card("Колонки по кнопке", parent)
+        titles = {k: title for k, title, _ in STAND_COLS}
+        for key, var in self.detail_modes.items():
+            r = self.lab(box, None, titles[key])
+            ttk.Combobox(box, textvariable=var, values=[tr(title) for title in persistent.STAND_MODES.values()],
+                         state="readonly", width=16).grid(row=r, column=1, columnspan=2, sticky="ew", pady=3)
+        box.columnconfigure(1, weight=1)
+        data = read_json(profile_path(self.game))
+        bindings = data.get("hotkeys") if isinstance(data, dict) else None
+        shortcut = bindings.get("stand_details") if isinstance(bindings, dict) else None
+        shortcut = shortcut or persistent.STAND_HOTKEY
+        r = self.nr(box)
+        ttk.Label(box, text=f"{tr('Клавиши оверлея')} · {shortcut}", style="Dim.TLabel").grid(
+            row=r, column=0, columnspan=3, sticky="w", pady=4)
+        test = ttk.Button(box, text=tr("Удерживай для проверки"))
+        test.grid(row=self.nr(box), column=0, columnspan=3, sticky="ew", pady=3)
+        test.bind("<ButtonPress-1>", lambda e: self.preview_details(True))
+        test.bind("<ButtonRelease-1>", lambda e: self.preview_details(False))
+        test.bind("<Destroy>", lambda e: setattr(self, "preview_held", False))
+
     def toggles(self, box, items, vars_, ncols=2):
         """Сетка переключателей внутри карточки."""
         ncols = min(ncols, 2)
@@ -5552,12 +5596,12 @@ class ProfilePanel(ttk.Frame):
             self.spin(g, None, "Ширина, пикселей", "ticker_w", 400, 3000)
             self.spin(g, None, "Скорость, пикселей в секунду", "ticker_speed", 20, 300)
             self.driver_tags_card(L)
-            self.toggles(self.card("Колонки таблицы", R), [(k, n) for k, n, _ in STAND_COLS if (k != "irat" or self.game == "iracing") and not (self.game == "iracing" and k in ("fuel", "ve"))], self.cols, ncols=3)
+            self.toggles(self.card("Колонки таблицы", R), [(k, n) for k, n, _ in STAND_COLS if k in self.cols and (k != "irat" or self.game == "iracing") and not (self.game == "iracing" and k in ("fuel", "ve"))], self.cols, ncols=3)
+            self.standings_cards(R)
             self.toggles(self.card("Шапка таблицы", R), [("st_session", "Название сессии"), ("st_timer", "Таймер: круг / осталось"),
                                                          ("st_clock", "Локальное время")], self.v, ncols=1)
             self.toggles(self.card("Выделение в таблице", R), [("st_poscol", "Смена позиции: зелёный — выиграл, красный — потерял"),
-                                                               ("st_battle", "Борьба (до 0,2 с): жёлтым"),
-                                                               ("st_pitinfo", "Пит-стоп у фамилии: круг и время (гонка)")]
+                                                               ("st_battle", "Борьба (до 0,2 с): жёлтым")]
                         + ([("st_radio", "Рация: значок у говорящего")] if self.game == "iracing" else []), self.v, ncols=1)
         elif key == "relative":
             f = main_card()
@@ -5887,7 +5931,9 @@ class ProfilePanel(ttk.Frame):
         st["fuel_reserve"] = self.num("fuel_reserve", 0.0)
         st["ve_reserve"] = self.num("ve_reserve", 0.0)
         st["fuel_pit_laps"] = self.num("fuel_pit_laps", 1.0)
-        st["hide_cols"] = [k for k, v in self.cols.items() if not v.get()]
+        modes = {k: "always" if var.get() else "off" for k, var in self.cols.items()}
+        modes.update({k: self.detail_mode(k) for k in self.detail_modes})
+        persistent.save_column_modes(st, modes)
         st["rel_hide"] = [k for k, v in self.relc.items() if not v.get()]
         st["wx_hide"] = [k for k, v in self.wxc.items() if not v.get()]
         st["ped_hide"] = [k for k, v in self.pedc.items() if not v.get()]
@@ -7168,13 +7214,18 @@ class ProfilePanel(ttk.Frame):
                 out.append((k, w[k]))
         if self.cols["tyre"].get():
             out.append(("tyre", max(w["tyre"], self.f_t.measure(tr("ШИНЫ")) + 10, self.f_t.measure("M/H") + 16)))
-        out.append(("name", 84 + (72 if self.v["st_pitinfo"].get() else 0)))
+        pit_width = 34 * self.v["st_pitinfo"].get() + 38 * self.v["st_pittime"].get()
+        out.append(("name", 84 + pit_width))
         if self.game == "iracing" and self.cols["irat"].get():
             out.append(("irat", w["irat"]))
         for k in ("ahead", "lead", "best", "last", "fuel", "ve", "status"):
             if self.game == "iracing" and k in ("fuel", "ve"):
                 continue                                    # в таблице iRacing топливо и энергия не показываются
-            if self.cols[k].get():
+            if k in self.detail_modes:
+                mode = self.detail_mode(k)
+                if mode == "always" or (mode == "hold" and self.preview_held):
+                    out.append((k, w[k]))
+            elif self.cols[k].get():
                 out.append((k, w[k]))
         return out
 
@@ -7328,9 +7379,12 @@ class ProfilePanel(ttk.Frame):
             self.d_ticker(x, y, w, h)
             return
         n = max(4, min(14, int(self.num("rows", 12))))
-        idxs = [0, 1, 2, 5, 6, 7, 8, 9] if smode == "compact" else list(range(n))
         if smode == "compact":
+            idxs = [0, 1, 2, 5, 6, 7, 8, 9]
             n = len(idxs)
+        else:
+            start = max(3, min(7 - (n - 3) // 2, len(self.NAMES) - (n - 3)))
+            idxs = [0, 1, 2] + list(range(start, start + n - 3))
         top = 48
         rh = (h - top - 4) / n
         cols, xs, cx = self.stand_cols(), {}, x + 8
@@ -7348,7 +7402,7 @@ class ProfilePanel(ttk.Frame):
             name = self.NAMES[i % len(self.NAMES)]
             yy = y + top + r_i * rh
             mid = yy + rh / 2
-            me = i == (7 if smode == "compact" else 3)
+            me = i == 7
             fill = mix(bg, th["me"], 0.30) if me else mix(bg, "#ffffff", 0.035 if i % 2 == 0 else 0.015)
             c.create_rectangle(x + 4, yy, x + w - 4, yy + rh - 1, fill=fill, outline=th["me"] if me else "")
             for k, (kx, cw) in xs.items():
@@ -7393,23 +7447,25 @@ class ProfilePanel(ttk.Frame):
                         c.create_line(rx, mid + 5, rx, mid + 8, fill=th["accent"])
                         c.create_line(rx - 3, mid + 8, rx + 3, mid + 8, fill=th["accent"])
                         c.create_arc(rx + 5, mid - 6, rx + 11, mid + 2, start=-50, extent=100, style="arc", outline=th["accent"])
-                    if self.v["st_pitinfo"].get() and i in (1, 4, 8, 10):
+                    lap, duration = self.v["st_pitinfo"].get(), self.v["st_pittime"].get()
+                    if (lap or duration) and i in (1, 4, 8, 10):
                         t1, t2 = "L%d" % (18 + i), ("%ds" % (28 + i)) if i != 4 else "7.4s"
-                        if i == 4:
-                            t1 = "L22"
                         cl, cr, fl, fr = (("#f2c230", "#8c7a26", "#15130a", "#ffffff") if i == 4 else ("#b9952b", "#4d4520", "#15130a", "#f0d060"))
-                        w1, w2 = self.f_t.measure(t1) + 10, self.f_t.measure(t2) + 12
+                        if not lap:
+                            t1, cl, fl = t2, cr, fr
+                        w1 = self.f_t.measure(t1) + 10
+                        w2 = self.f_t.measure(t2) + 12 if lap and duration else 0
                         right = min(kx + cw - 2, x + w - 8)
                         if right - w1 - w2 <= name_end + 4:
-                            t2, w2 = "", 0                                 # не влезает целиком — только номер круга
+                            w2 = 0
                         pw_ = w1 + w2
                         if right - pw_ > name_end + 4:
                             hh_ = max(rh * 0.30, min(rh / 2 - 0.5, self.f_t.metrics("linespace") / 2 + 1))
                             x0_ = right - pw_
-                            if t2:
+                            if w2:
                                 self.rr(c, x0_, mid - hh_, right, mid + hh_, 4, cr)
                             self.rr(c, x0_, mid - hh_, x0_ + w1, mid + hh_, 4, cl)
-                            if t2:
+                            if w2:
                                 c.create_rectangle(x0_ + w1 - 4, mid - hh_, x0_ + w1, mid + hh_ + 1, fill=cl, outline="")
                                 c.create_text(x0_ + w1 + w2 / 2, mid, text=t2, fill=fr, font=self.f_t)
                             c.create_text(x0_ + w1 / 2, mid, text=t1, fill=fl, font=self.f_t)
@@ -11424,13 +11480,14 @@ class SettingsPage(ttk.Frame):
         for i, (name, label) in enumerate(HOTKEYS):
             cur = str(hk.get(name) or HOTKEY_DEFAULTS[name])
             parts = cur.split("+")
-            mod, key = ("+".join(parts[:-1]), parts[-1]) if len(parts) > 1 else ("Ctrl+Shift", parts[0])
-            if mod not in HK_MODS:
+            mods = HK_MODS + ["—"] if name == "stand_details" else HK_MODS
+            mod, key = ("+".join(parts[:-1]), parts[-1]) if len(parts) > 1 else ("—", parts[0])
+            if mod not in mods:
                 mod = "Ctrl+Shift"
             mv, kv = tk.StringVar(value=mod), tk.StringVar(value=key.upper())
             self.hk_vars[name] = (mv, kv)
             ttk.Label(box, text=label).grid(row=i, column=0, sticky="w", padx=(0, 10), pady=3)
-            c1 = ttk.Combobox(box, textvariable=mv, values=HK_MODS, state="readonly", width=11)
+            c1 = ttk.Combobox(box, textvariable=mv, values=mods, state="readonly", width=11)
             c1.grid(row=i, column=1, padx=(0, 4))
             c2 = ttk.Combobox(box, textvariable=kv, values=HK_KEYS, state="readonly", width=5)
             c2.grid(row=i, column=2)
@@ -11807,7 +11864,8 @@ class SettingsPage(ttk.Frame):
         mb_info("Готово", "Файлы возвращены. Закройте и снова откройте лаунчер.")
 
     def save_hotkeys(self):
-        combo = {n: f"{m.get()}+{k.get()}" for n, (m, k) in self.hk_vars.items()}
+        combo = {n: k.get() if m.get() == "—" else f"{m.get()}+{k.get()}"
+                 for n, (m, k) in self.hk_vars.items()}
         seen = {}
         for n, c in combo.items():
             if c in seen:

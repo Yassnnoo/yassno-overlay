@@ -38,7 +38,7 @@ Standings Overlay (v5) — таблица результатов поверх Le
     Ctrl+Shift+Y  — вид шин (подробная / компактная / износ)
 Нужен режим игры «Окно без рамки» (Borderless) или «В окне».
 """
-APP_VERSION = "4.0.27"
+APP_VERSION = "4.0.28"
 import argparse
 import bisect
 import collections
@@ -56,6 +56,7 @@ import time
 import tkinter as tk
 import tkinter.font as tkfont
 import yassno_bobble as bobble
+import yassno_settings as settings
 from yassno_driver_tags import driver_identity, tag_badge, tag_kind
 from yassno_tyre_panel import DEMO_WEAR, brake_color, draw_tyre_wear, draw_tyre_zones
 from yassno_native_map import NativeMap, RENDERER_FILE, install_renderer
@@ -1694,10 +1695,11 @@ def keys_down(*vks):
 VK_CTRL, VK_SHIFT, VK_L, VK_Q, VK_R = 0x11, 0x10, 0x4C, 0x51, 0x52
 VK_H, VK_T, VK_M, VK_D, VK_Y = 0x48, 0x54, 0x4D, 0x44, 0x59
 HOTKEY_DEFAULTS = {"lock": "Ctrl+Shift+L", "reset": "Ctrl+Shift+R", "quit": "Ctrl+Shift+Q", "hide": "Ctrl+Shift+H",
-                   "tim": "Ctrl+Shift+T", "map": "Ctrl+Shift+M", "delta": "Ctrl+Shift+D", "tyres": "Ctrl+Shift+Y"}
+                   "tim": "Ctrl+Shift+T", "map": "Ctrl+Shift+M", "delta": "Ctrl+Shift+D", "tyres": "Ctrl+Shift+Y",
+                   "stand_details": settings.STAND_HOTKEY}
 
 
-def parse_hotkey(text):
+def parse_hotkey(text, *, allow_single=False):
     """'Ctrl+Shift+H' -> список кодов клавиш; None, если строка не разобралась."""
     mods = {"ctrl": 0x11, "shift": 0x10, "alt": 0x12}
     vks, key = [], None
@@ -1711,7 +1713,7 @@ def parse_hotkey(text):
             key = 0x70 + int(low[1:]) - 1
         else:
             return None
-    return vks + [key] if key and vks else None
+    return vks + [key] if key and (vks or allow_single) else None
 
 
 RADAR_BG = "#0b1119"
@@ -7165,6 +7167,7 @@ class BestLapWindow(RelativeWindow):
 class Overlay:
     def __init__(self, cfg, logo_dir=None):
         self.cfg = cfg
+        self.details_held = False
         for k, v in (("delta", True), ("alerts", True), ("tyres", False), ("pitplan", False), ("gaps", False), ("engine", False),
                      ("sesstime", False), ("clock", False), ("speedo", False), ("bobble", False), ("bobble_model", "pilot"), ("bobble_messages", True), ("laplog", False), ("micro", False), ("bestlap", False), ("aero", False), ("bestlap_hold", 6), ("bestlap_class", False), ("bestlap_plate", False), ("micro_n", 20), ("laplog_count", 5), ("laplog_best", True), ("laplog_delta", True),
                      ("laplog_temp", True), ("laplog_ref", "prev"), ("laplog_newest", True), ("speedo_view", "arc"), ("speedo_max", 340), ("st_session", True), ("st_timer", True), ("st_clock", True),
@@ -7314,8 +7317,16 @@ class Overlay:
         cols = tk.Menu(self.menu, tearoff=0)
         self.col_vars = {}
         for key, label in TOGGLE_COLS:
-            self.col_vars[key] = tk.BooleanVar(value=key not in cfg.get("hide_cols", []))
-            cols.add_checkbutton(label=label, variable=self.col_vars[key], command=self.toggle_cols)
+            if key in settings.STAND_DETAILS:
+                var = tk.StringVar(value=settings.column_mode(cfg, key))
+                submenu = tk.Menu(cols, tearoff=0)
+                for mode, title in settings.STAND_MODES.items():
+                    submenu.add_radiobutton(label=title, variable=var, value=mode, command=self.toggle_cols)
+                cols.add_cascade(label=label, menu=submenu)
+            else:
+                var = tk.BooleanVar(value=key not in cfg.get("hide_cols", []))
+                cols.add_checkbutton(label=label, variable=var, command=self.toggle_cols)
+            self.col_vars[key] = var
         self.menu.add_cascade(label="Колонки", menu=cols)
         self.menu.add_command(label="Закрепить на экране (" + self.hk_text("lock") + ")", command=self.toggle_lock)
         self.menu.add_command(label="Вернуть окна на экран (" + self.hk_text("reset") + ")", command=self.reset_layout)
@@ -7461,7 +7472,15 @@ class Overlay:
         self.h_title, self.h_sub = int(self.rh * 1.7), int(self.rh * 1.0)
         self.ch, self.h_group, self.h_foot = int(self.rh * 0.8), int(self.rh * 0.95), int(self.rh * 0.95)
         self.R = int(self.rh * 0.42 * STYLE_R) if self.rounded else 0
+        self._logos.clear()
+        self.layout_columns()
+        for w in self.subs:
+            w.build()
+
+    def layout_columns(self):
         hide = set(self.cfg.get("hide_cols", []))
+        if not self.details_held:
+            hide.update(k for k in settings.STAND_DETAILS if settings.column_mode(self.cfg, k) == "hold")
         if self.game in ("rf2", "iracing"):
             hide.add("ve")                       # в rFactor 2 виртуальной энергии нет
         if self.game == "iracing":
@@ -7470,9 +7489,10 @@ class Overlay:
             hide.add("irat")                     # iRating и лицензия есть только в iRacing
         self.cols = [c for c in COLS if c[0] not in hide]
         self.x_of, self.w_of, x = {}, {}, 14
+        lap, duration = settings.pit_fields(self.cfg)
         for key, title, w, _ in self.cols:
-            if key == "name" and self.cfg.get("st_pitinfo", True):
-                w += 8                              # место справа от фамилии под плашку «К24 32с»
+            if key == "name":
+                w += 4 * lap + 4 * duration
             width = int(w * self.cw)
             if key == "tyre":
                 width = max(width, self.small.measure(title) + 3, self.small.measure("W/M") + 16)
@@ -7483,11 +7503,9 @@ class Overlay:
         if self._smode == "ticker":
             self.width = max(400, int(self.cfg.get("ticker_w", 1000)))
         self.canvas.config(width=self.width)
-        self._logos.clear()
         self._h = 0
+        self._sig = None
         self.stretch_stand(False)
-        for w in self.subs:
-            w.build()
 
     def stretch_stand(self, items):
         stretch_apply(self.canvas, self.cfg, "standings", self.width, getattr(self, "_h", 0), items)
@@ -7875,7 +7893,9 @@ class Overlay:
             pass
 
     def toggle_cols(self):
-        self.cfg["hide_cols"] = [k for k, v in self.col_vars.items() if not v.get()]
+        modes = {k: var.get() if k in settings.STAND_DETAILS else ("always" if var.get() else "off")
+                 for k, var in self.col_vars.items()}
+        settings.save_column_modes(self.cfg, modes)
         self.rebuild()
         self._sig = None
         self.save()
@@ -8087,7 +8107,7 @@ class Overlay:
 
     def hk_text(self, name):
         user = self.cfg.get("hotkeys") if isinstance(self.cfg.get("hotkeys"), dict) else {}
-        return user.get(name) if parse_hotkey(user.get(name, "")) else HOTKEY_DEFAULTS[name]
+        return user.get(name) if parse_hotkey(user.get(name, ""), allow_single=name == "stand_details") else HOTKEY_DEFAULTS[name]
 
     def hotkey(self, name):
         """Ctrl+Shift+H/T/M/D/Y: спрятать оверлей и переключить виды панелей."""
@@ -8109,9 +8129,17 @@ class Overlay:
     def poll_keys(self):
         if getattr(self, "_hk", None) is None:
             user = self.cfg.get("hotkeys") if isinstance(self.cfg.get("hotkeys"), dict) else {}
-            self._hk = {n: (parse_hotkey(user.get(n, "")) or parse_hotkey(d)) for n, d in HOTKEY_DEFAULTS.items()}
+            self._hk = {name: parse_hotkey(self.hk_text(name), allow_single=name == "stand_details")
+                        for name in HOTKEY_DEFAULTS}
         for name, vks in self._hk.items():
             down = keys_down(*vks)
+            if name == "stand_details":
+                # Momentary state only: never save it as part of the layout.
+                if down != self.details_held:
+                    self.details_held = down
+                    if self.cfg.get("hold_cols") and self.stand_mode() != "ticker":
+                        self.layout_columns()
+                continue
             if down and not self._key_state.get(name):
                 if name == "lock":
                     self.toggle_lock()
@@ -8543,6 +8571,10 @@ class Overlay:
                         pass
         if "family" in ks:
             self.family = pick_family(self.root, cf.get("family"))
+        if ks & {"hide_cols", "hold_cols"}:
+            for k, var in self.col_vars.items():
+                mode = settings.column_mode(cf, k)
+                var.set(mode if k in settings.STAND_DETAILS else mode != "off")
         if ks & {"hotkeys"}:
             self._hk = None
         self.rebuild()                                       # шрифты, колонки, размеры и содержимое всех окон
@@ -8585,8 +8617,7 @@ class Overlay:
             with open(tmp, "w", encoding="utf-8") as f:
                 json.dump(self.cfg, f)
             os.replace(tmp, CFG_PATH)
-            import yassno_settings
-            yassno_settings.mirror(HERE, CFG_PATH)
+            settings.mirror(HERE, CFG_PATH)
             self.prof_mark()
         except OSError:
             pass
@@ -8608,19 +8639,16 @@ class Overlay:
 
     # ---------- рисование ----------
     def visible_cars(self, cars):
-        """Окно вокруг игрока; лидер всегда закреплён сверху."""
-        n = self.cfg["rows"]
+        """Тройка лидеров выбранного зачёта и непрерывный отрезок вокруг игрока."""
+        me = next((i for i, car in enumerate(cars) if car["player"]), 0)
         if self.stand_mode() == "compact":
-            me_i = next((i for i, c in enumerate(cars) if c["player"]), 0)
-            idx = sorted(set(range(min(3, len(cars)))) | set(range(max(0, me_i - 2), min(len(cars), me_i + 3))))
-            return [cars[i] for i in idx]
-        if len(cars) <= n:
+            return cars[:3] + cars[max(3, me - 2):me + 3]
+        rows = max(4, int(self.cfg["rows"]))
+        if len(cars) <= rows:
             return cars
-        me = next((i for i, c in enumerate(cars) if c["player"]), 0)
-        start = max(0, min(me - n // 2, len(cars) - n))
-        if start <= 1:
-            return cars[:n]
-        return [cars[0]] + cars[start + 1:start + n]
+        nearby = rows - 3
+        start = max(3, min(me - nearby // 2, len(cars) - nearby))
+        return cars[:3] + cars[start:start + nearby]
 
     def rrect(self, x1, y1, x2, y2, r, fill="", outline=""):
         pts = [x1 + r, y1, x2 - r, y1, x2, y1, x2, y1 + r, x2, y2 - r, x2, y2,
@@ -8819,7 +8847,8 @@ class Overlay:
         deltas = self.track_positions(frame, scope, group) if frame and not timed else {}
         stuck = self.fuel_stuck(frame) if frame else set()
         race_like = bool(frame and not timed)
-        show_pit = bool(self.cfg.get("st_pitinfo", True))
+        pit_lap, pit_time = settings.pit_fields(self.cfg)
+        show_pit = pit_lap or pit_time
         pevents = self.pos_events(frame, scope, cpos) if (frame and race_like and self.cfg.get("st_poscol", True)) else {}
         battle = set()
         if frame and not timed and self.cfg.get("st_battle", True):
@@ -8976,7 +9005,10 @@ class Overlay:
                     if pi:
                         t1, t2 = pit_chip_text(pi[0], pi[1])
                         cl, cr, fl, fr = PIT_CHIP[bool(pi[2])]
-                        w1, w2 = self.chipf.measure(t1) + 10, self.chipf.measure(t2) + 12
+                        if not pit_lap:
+                            t1, cl, fl = t2, cr, fr
+                        w1 = self.chipf.measure(t1) + 10
+                        w2 = self.chipf.measure(t2) + 12 if pit_lap and pit_time else 0
                         pw_ = w1 + w2
                         room = max(40, room - pw_ - 4)
                         while len(nm) > 4 and (self.bold if is_me else self.font).measure(nm) > room:
@@ -8984,11 +9016,13 @@ class Overlay:
                         rx2 = self.x_of["name"] + self.w_of["name"]
                         hh_ = max(int(rh * 0.30), min(rh // 2 - 1, self.chipf.metrics("linespace") // 2 + 1))
                         x0_ = rx2 - pw_
-                        self.rrect(x0_, cy - hh_, rx2, cy + hh_, 5, fill=cr)                 # правая половина: время стоянки
-                        self.rrect(x0_, cy - hh_, x0_ + w1, cy + hh_, 5, fill=cl)           # левая: круг заезда
-                        c.create_rectangle(x0_ + w1 - 5, cy - hh_, x0_ + w1, cy + hh_ + 1, fill=cl, outline="")
+                        if w2:
+                            self.rrect(x0_, cy - hh_, rx2, cy + hh_, 5, fill=cr)
+                        self.rrect(x0_, cy - hh_, x0_ + w1, cy + hh_, 5, fill=cl)
                         c.create_text(x0_ + w1 // 2, cy, text=t1, font=self.chipf, fill=fl)
-                        c.create_text(x0_ + w1 + w2 // 2, cy, text=t2, font=self.chipf, fill=fr)
+                        if w2:
+                            c.create_rectangle(x0_ + w1 - 5, cy - hh_, x0_ + w1, cy + hh_ + 1, fill=cl, outline="")
+                            c.create_text(x0_ + w1 + w2 // 2, cy, text=t2, font=self.chipf, fill=fr)
                     nm = nm[:22]
                     if tag:
                         reserve = 25 if radio else 0

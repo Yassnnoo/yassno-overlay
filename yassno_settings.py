@@ -5,6 +5,31 @@ import tempfile
 from pathlib import Path
 
 
+# "hide_cols" stays compatible with existing profiles and older overlays.
+STAND_DETAILS = ("best", "last", "status")
+STAND_MODES = {"always": "Всегда", "hold": "При удержании", "off": "Выкл."}
+STAND_HOTKEY = "Ctrl+Shift+B"
+
+
+def column_mode(cfg, key):
+    if key in cfg.get("hide_cols", []):
+        return "off"
+    if key in STAND_DETAILS and key in (cfg.get("hold_cols") or []):
+        return "hold"
+    return "always"
+
+
+def save_column_modes(cfg, modes):
+    cfg["hide_cols"] = [key for key, mode in modes.items() if mode == "off"]
+    cfg["hold_cols"] = [key for key in STAND_DETAILS if modes.get(key) == "hold"]
+
+
+def pit_fields(cfg):
+    """Old profiles used one flag for both halves of the pit badge."""
+    lap = bool(cfg.get("st_pitinfo", True))
+    return lap, bool(cfg.get("st_pittime", lap))
+
+
 def settings_dir():
     local = os.environ.get("LOCALAPPDATA")
     return (Path(local) if local else Path.home() / "AppData" / "Local") / "Yassno" / "Settings"

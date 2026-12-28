@@ -1603,6 +1603,54 @@ class FuelStretchVE(unittest.TestCase):
             self.assertEqual(int(float(cv.cget("height"))), 165)        # высота блока с энергией × растяжка, а не обычная 100 × 1.1
         finally:
             root.destroy()
+class StandingsOptions(unittest.TestCase):
+    def test_leaders_and_player_stay_visible(self):
+        for mode in ("table", "compact"):
+            for count in (1, 2, 3, 4, 9, 25):
+                for rows in (4, 5, 8, 12):
+                    panel = types.SimpleNamespace(cfg={"rows": rows}, stand_mode=lambda: mode)
+                    for me in range(count):
+                        cars = [{"player": i == me, "pos": i+1} for i in range(count)]
+                        shown = O.Overlay.visible_cars(panel, cars)
+                        positions = [c["pos"] for c in shown]
+                        self.assertEqual(shown[:3], cars[:3])
+                        self.assertIn(cars[me], shown)
+                        self.assertEqual(positions, sorted(set(positions)))
+                        if mode == "table":
+                            self.assertEqual(len(shown), min(count, rows))
+                            self.assertEqual(positions[4:], [x + 1 for x in positions[3:-1]])
+
+    def test_columns_are_momentary(self):
+        cfg = {"hide_cols": ["status", "num"]}
+        modes = {k: O.settings.column_mode(cfg, k) for k, _ in O.TOGGLE_COLS}
+        modes["best"] = "hold"
+        O.settings.save_column_modes(cfg, modes)
+        self.assertEqual(cfg["hold_cols"], ["best"])
+        self.assertEqual(set(cfg["hide_cols"]), {"status", "num"})
+        self.assertEqual(O.settings.column_mode(cfg, "last"), "always")
+        panel = O.Overlay.__new__(O.Overlay)
+        panel.cfg = dict(cfg, hotkeys={"stand_details": "F9"})
+        panel.root = types.SimpleNamespace(after=lambda *args: None)
+        panel._key_state = {}
+        panel.details_held = False
+        events = []
+        panel.layout_columns = lambda: events.append(panel.details_held)
+        with patch.object(O, "keys_down", lambda *vks: down and vks == (0x78,)):
+            for down in (False, True, True, False):
+                panel.poll_keys()
+        self.assertEqual(events, [True, False])
+        self.assertEqual(panel.cfg["hold_cols"], ["best"])
+        self.assertIsNone(O.parse_hotkey("F9"))
+
+    def test_independent_pit_fields_and_old_profile(self):
+        self.assertEqual(O.settings.pit_fields({}), (True, True))
+        self.assertEqual(O.settings.pit_fields({"st_pitinfo": False}), (False, False))
+        for lap in (True, False):
+            for duration in (True, False):
+                cfg = {"st_pitinfo": lap, "st_pittime": duration}
+                self.assertEqual(O.settings.pit_fields(cfg), (lap, duration))
+
+
 
 
 class PerfProbeTests(unittest.TestCase):
