@@ -38,7 +38,7 @@ Standings Overlay (v5) — таблица результатов поверх Le
     Ctrl+Shift+Y  — вид шин (подробная / компактная / износ)
 Нужен режим игры «Окно без рамки» (Borderless) или «В окне».
 """
-APP_VERSION = "4.0.29"
+APP_VERSION = "4.0.30"
 import argparse
 import bisect
 import collections
@@ -57,6 +57,7 @@ import tkinter as tk
 import tkinter.font as tkfont
 import yassno_bobble as bobble
 import yassno_settings as settings
+from yassno_ets2 import joy_state
 from yassno_driver_tags import driver_identity, tag_badge, tag_kind
 from yassno_tyre_panel import DEMO_WEAR, brake_color, draw_tyre_wear, draw_tyre_zones
 from yassno_native_map import NativeMap, RENDERER_FILE, install_renderer
@@ -8133,11 +8134,18 @@ class Overlay:
 
     def poll_keys(self):
         if getattr(self, "_hk", None) is None:
-            user = self.cfg.get("hotkeys") if isinstance(self.cfg.get("hotkeys"), dict) else {}
+            self._wheel = settings.standings_button(self.cfg)
+            self._wheel_ready = False
             self._hk = {name: parse_hotkey(self.hk_text(name), allow_single=name == "stand_details")
                         for name in HOTKEY_DEFAULTS}
         for name, vks in self._hk.items():
             down = keys_down(*vks)
+            if name == "stand_details" and self._wheel:
+                # The press used for assignment might still be held when the profile reloads.
+                held = self._wheel in joy_state((self._wheel[0],))
+                if not held:
+                    self._wheel_ready = True
+                down = down or (held and self._wheel_ready)
             if down and not self._key_state.get(name):
                 if name == "lock":
                     self.toggle_lock()
@@ -8149,7 +8157,7 @@ class Overlay:
                 else:
                     self.hotkey(name)
             self._key_state[name] = down
-        self.root.after(80, self.poll_keys)
+        self.root.after(35 if self._wheel else 80, self.poll_keys)
 
     def keep_on_top(self):
         try:
@@ -8573,7 +8581,7 @@ class Overlay:
             for k, var in self.col_vars.items():
                 mode = settings.column_mode(cf, k)
                 var.set(mode if k in settings.STAND_DETAILS else mode != "off")
-        if ks & {"hotkeys"}:
+        if ks & {"hotkeys", "stand_wheel"}:
             self._hk = None
         self.rebuild()                                       # шрифты, колонки, размеры и содержимое всех окон
         for w in self.subs:

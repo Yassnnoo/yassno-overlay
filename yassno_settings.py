@@ -12,6 +12,16 @@ STAND_MODES = {"always": "Всегда", "hold": "По нажатию", "off": "
 STAND_HOTKEY = "Ctrl+Shift+B"
 
 
+def standings_button(cfg):
+    """Windows joystick slot and button, both zero-based. Ignore invalid imports."""
+    pair = cfg.get("stand_wheel")
+    if isinstance(pair, list) and len(pair) == 2 and all(type(n) is int for n in pair):
+        device, button = pair
+        if 0 <= device < 16 and 0 <= button < 32:
+            return device, button
+    return None
+
+
 def column_mode(cfg, key):
     if key in cfg.get("hide_cols", []):
         return "off"

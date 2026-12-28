@@ -1647,6 +1647,47 @@ class StandingsOptions(unittest.TestCase):
         self.assertEqual(panel.cfg["hold_cols"], ["best"])
         self.assertIsNone(O.parse_hotkey("F9"))
 
+    def test_wheel_and_keyboard_toggle_the_same_columns(self):
+        panel = O.Overlay.__new__(O.Overlay)
+        panel.cfg = {"hold_cols": ["best"], "stand_wheel": [1, 4], "hotkeys": {"stand_details": "F9"}}
+        panel.root = types.SimpleNamespace(after=lambda *args: None)
+        panel._key_state = {}
+        panel.details_visible = False
+        events = []
+        panel.layout_columns = lambda: events.append(panel.details_visible)
+        with patch.object(O, "keys_down", lambda *keys: keyboard and keys == (0x78,)), patch.object(O, "joy_state") as joy:
+            for down, keyboard, expected in (({(1, 4)}, False, False), (set(), False, False),
+                                             ({(0, 4), (1, 3)}, False, False), ({(1, 4)}, False, True),
+                                             ({(1, 4)}, False, True), (set(), False, True),
+                                             (set(), True, False), (set(), False, False)):
+                joy.return_value = down
+                panel.poll_keys()
+                joy.assert_called_with((1,))
+                self.assertEqual(panel.details_visible, expected)
+            self.assertEqual(events, [True, False])
+            panel.cfg.pop("stand_wheel")
+            panel._hk = None
+            joy.reset_mock()
+            panel.poll_keys()
+            joy.assert_not_called()
+
+    def test_wheel_profiles_keep_keyboard_and_layout(self):
+        import yassno_launcher as launcher
+        with tempfile.TemporaryDirectory() as td:
+            path = lambda g: str(Path(td) / (g + ".json"))
+            with patch.object(launcher, "profile_path", path), patch.object(O.settings, "mirror"):
+                for g in launcher.GAMES:
+                    launcher.write_json(path(g), {"x": 275, "hotkeys": {"stand_details": "F9"}})
+                for key in ((0, 31), (1, 0), None):
+                    launcher.save_standings_button(key)
+                    for g in launcher.GAMES:
+                        data = launcher.read_json(path(g))
+                        self.assertEqual(O.settings.standings_button(data), key)
+                        self.assertEqual(data["hotkeys"]["stand_details"], "F9")
+                        self.assertEqual(data["x"], 275)
+        for value in (False, [0], [1, -1], [1, True], [0, 32], [16, 0], ["0", 3]):
+            self.assertIsNone(O.settings.standings_button({"stand_wheel": value}))
+
     def test_independent_pit_fields_and_old_profile(self):
         self.assertEqual(O.settings.pit_fields({}), (True, True))
         self.assertEqual(O.settings.pit_fields({"st_pitinfo": False}), (False, False))

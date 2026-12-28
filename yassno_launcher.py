@@ -97,7 +97,7 @@ def _preload_pil():
 
 threading.Thread(target=_preload_pil, daemon=True).start()
 
-APP_VERSION = "4.0.29"
+APP_VERSION = "4.0.30"
 HERE = os.path.dirname(os.path.abspath(__file__))
 OVERLAY = os.path.join(HERE, "yassno_overlay.py")
 PROFILES = os.path.join(HERE, "profiles")
@@ -2298,6 +2298,14 @@ EN.update({
     "Номера пилотов": "Driver numbers", "Шины": "Tyres",
     "Отставание от передней": "Gap to car ahead", "Отставание от лидера": "Gap to leader", "Лучший круг": "Best lap",
     "Круг пита": "Pit lap", "Время пита": "Pit time", "Пит-стоп у фамилии": "Pit stop by driver name",
+    "Не удалось прочитать профиль": "Could not read profile",
+    "Одна кнопка для всех игр. Выбери «По нажатию» в настройках таблицы.":
+        "One button for all games. Choose On press in standings settings.",
+    "Назначить с руля": "Assign wheel button",
+    "Руль · кнопка не назначена": "Wheel · unassigned",
+    "Нажми кнопку на руле…": "Press a wheel button…", "Отменить": "Cancel",
+    "Устройство": "Device", "Кнопка": "Button",
+    "За 15 с кнопка не обнаружена.": "No button detected in 15 seconds.",
     "Колонки по кнопке": "Columns on demand", "По нажатию": "On press", "Всегда": "Always", "Выкл.": "Off",
     "Переключить колонки таблицы": "Toggle standings columns",
     "Показать в предпросмотре": "Show in preview", "Клавиши оверлея": "Overlay shortcuts",
@@ -4559,6 +4567,95 @@ class Brand(tk.Frame):
 # ---------------------------------------------------------------------------
 # панель одной игры: слева список панелей, справа выбранная
 # ---------------------------------------------------------------------------
+def save_standings_button(pair):
+    # Independent from keyboard bindings so editing either keeps the other.
+    for game in GAMES:
+        path = profile_path(game)
+        if not os.path.isfile(path):
+            if pair is None:
+                continue
+            data = load_settings(game)
+        else:
+            with open(path, encoding="utf-8") as f:
+                try:
+                    data = json.load(f)
+                    if not isinstance(data, dict):
+                        raise ValueError
+                except ValueError as exc:
+                    raise OSError(f"{path}: {tr('Не удалось прочитать профиль')}") from exc
+        if pair is None:
+            data.pop("stand_wheel", None)
+        else:
+            data["stand_wheel"] = list(pair)
+        write_json(path, data)
+
+
+class StandingsWheel(ttk.Frame):
+    """Capture a new button edge only while the user is assigning a shortcut."""
+    def __init__(self, parent, game):
+        super().__init__(parent, style=parent.cget("style"))
+        self.game = game
+        self.timer = None
+        self.label = ttk.Label(self, style="Dim.TLabel")
+        self.label.grid(row=0, column=0, columnspan=2, sticky="w", pady=(1, 4))
+        self.assign = ttk.Button(self, command=self.capture)
+        self.assign.grid(row=1, column=0, sticky="ew", padx=(0, 6))
+        self.clear = ttk.Button(self, text=tr("Убрать"), command=lambda: self.save(None))
+        self.clear.grid(row=1, column=1, sticky="ew")
+        self.columnconfigure(0, weight=1)
+        self.bind("<Map>", self.refresh)
+        self.bind("<Unmap>", self.cancel)
+        self.bind("<Escape>", self.cancel)
+        self.refresh()
+
+    def refresh(self, event=None):
+        pair = persistent.standings_button(read_json(profile_path(self.game)))
+        title = (f"{tr('Устройство')} {pair[0]+1}  ·  {tr('Кнопка')} {pair[1]+1}"
+                 if pair else tr("Руль · кнопка не назначена"))
+        self.label.configure(text=title)
+        self.assign.configure(text=tr("Назначить с руля"), state="normal" if ETS2 else "disabled")
+        self.clear.configure(state="normal" if pair else "disabled")
+
+    def cancel(self, event=None):
+        if self.timer is not None:
+            self.after_cancel(self.timer)
+            self.timer = None
+            self.refresh()
+
+    def capture(self):
+        if self.timer is not None:
+            self.cancel()
+            return
+        self.assign.focus_set()
+        self.assign.configure(text=tr("Отменить"))
+        self.clear.configure(state="disabled")
+        self.label.configure(text=tr("Нажми кнопку на руле…"))
+        self.previous = ETS2.joy_state()
+        self.until = time.monotonic() + 15
+        self.timer = self.after(30, self.watch)
+
+    def watch(self):
+        self.timer = None
+        if time.monotonic() >= self.until:
+            self.refresh()
+            self.label.configure(text=tr("За 15 с кнопка не обнаружена."))
+            return
+        down = ETS2.joy_state()
+        pressed = down - self.previous
+        if pressed:
+            self.save(min(pressed))
+            return
+        self.previous = down
+        self.timer = self.after(30, self.watch)
+
+    def save(self, pair):
+        try:
+            save_standings_button(pair)
+        except OSError as exc:
+            mb_error("Не удалось сохранить", str(exc))
+        self.refresh()
+
+
 class ProfilePanel(ttk.Frame):
     GH = 640                                            # высота общего предпросмотра
     PW, PH = 680, 440                                   # размер предпросмотра
@@ -5470,6 +5567,7 @@ class ProfilePanel(ttk.Frame):
         r = self.nr(box)
         ttk.Label(box, text=f"{tr('Клавиши оверлея')} · {shortcut}", style="Dim.TLabel").grid(
             row=r, column=0, columnspan=3, sticky="w", pady=4)
+        StandingsWheel(box, self.game).grid(row=self.nr(box), column=0, columnspan=3, sticky="ew", pady=(0, 5))
         ttk.Checkbutton(box, text=tr("Показать в предпросмотре"), variable=self.preview_details,
                         command=self.draw_preview).grid(row=self.nr(box), column=0, columnspan=3, sticky="w", pady=3)
 
@@ -11486,8 +11584,14 @@ class SettingsPage(ttk.Frame):
             c1.bind("<<ComboboxSelected>>", lambda e: self.save_hotkeys())
             c2.bind("<<ComboboxSelected>>", lambda e: self.save_hotkeys())
         ttk.Button(box, text="Стандартные", command=self.reset_hotkeys).grid(row=len(HOTKEYS), column=0, sticky="w", pady=(6, 0))
-        self.hk_msg = ttk.Label(box, text="Применяются при следующем запуске оверлея.", style="Dim.TLabel")
+        self.hk_msg = ttk.Label(box, text="Изменения применяются на лету.", style="Dim.TLabel")
         self.hk_msg.grid(row=len(HOTKEYS) + 1, column=0, columnspan=3, sticky="w", pady=(4, 0))
+        wheel = self.settings_card(P["keys"], "Переключить колонки таблицы")
+        wheel.pack(fill="x", pady=(0, 10))
+        StandingsWheel(wheel, "lmu").grid(row=0, column=0, sticky="ew", pady=(2, 4))
+        ttk.Label(wheel, text=tr("Одна кнопка для всех игр. Выбери «По нажатию» в настройках таблицы."),
+                  style="Dim.TLabel", wraplength=480).grid(row=1, column=0, sticky="w", pady=4)
+
 
         box = self.settings_card(P["tele"], "Запись телеметрии")
         box.pack(fill="x", pady=(0, 10))
