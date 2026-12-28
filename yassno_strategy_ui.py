@@ -132,6 +132,85 @@ class StrategyView(tk.Frame):
         var.trace_add("write", self.invalidate)
         self.inputs[key] = widget
 
+    @staticmethod
+    def quick_entry(parent, title, variable):
+        label(parent, title, True).pack(side="left", padx=(8, 4))
+        ttk.Entry(parent, width=9, textvariable=variable).pack(side="left")
+
+    def switch_mode(self):
+        self.detailed = not self.detailed
+        self.show_mode()
+
+    def show_mode(self):
+        # Both views edit the same variables, including any manual corrections.
+        for var, token in self.wear_linked:
+            var.trace_remove("write", token)
+        self.wear_linked.clear()
+        for child in self.quick.winfo_children():
+            child.destroy()
+        if self.detailed:
+            self.quick.pack_forget()
+            self.expert.pack(fill="x", before=self.action)
+            self.mode_button.configure(text="Вернуться к быстрому расчёту")
+            return
+        self.expert.pack_forget()
+        self.mode_button.configure(text="Расширенные настройки")
+        self.quick.pack(fill="x", before=self.action)
+        if not self.tyres:
+            note(self.quick, "Добавь состав в расширенных настройках.")
+            return
+        for _, fields, sample in self.tyres:
+            name, pace, fade, *wear = fields
+            recorded = self.measured_row(sample) if sample and sample.name == name.get() else None
+            line = row(self.quick)
+            line.pack(fill="x", pady=3)
+            label(line, name.get() or "Без названия", font=("Segoe UI Semibold", 10)).pack(side="left", padx=(0, 12))
+
+            if recorded and pace.get() == recorded[1]:
+                label(line, clock(sample.pace), True).pack(side="left")
+            else:
+                self.quick_entry(line, "Круг, мин:с", pace)
+            if recorded and recorded[2] and fade.get() == recorded[2]:
+                label(line, f"Потеря {fade.get()} с/кр.", True).pack(side="left", padx=12)
+            else:
+                self.quick_entry(line, "Потеря, с/кр.", fade)
+                ttk.Button(line, text="Без потери", command=lambda v=fade: v.set("0")).pack(side="left", padx=5)
+            readings = [v.get() for v in wear]
+            if recorded and all(recorded[3:]) and readings == recorded[3:]:
+                label(line, "Износ до " + fmt(max(sample.wear), 3) + " п.п./кр.", True).pack(side="left", padx=10)
+            elif len(set(readings)) == 1 and not (recorded and any(recorded[3:])):
+                self.quick_entry(line, "Износ всех, п.п./кр.", wear[0])
+                token = wear[0].trace_add("write", lambda *_, vs=wear: self.set_wear(vs))
+                self.wear_linked.append((wear[0], token))
+            elif all(value.strip() for value in readings):
+                label(line, "Износ задан по колёсам", True).pack(side="left", padx=10)
+            else:
+                for wheel, v in zip(sim.WHEELS, wear):
+                    if not v.get().strip():
+                        self.quick_entry(line, wheel + ", п.п./кр.", v)
+        self.rules_note = note(self.quick, muted=True)
+        self.update_rules_note()
+
+    def update_rules_note(self):
+        if self.detailed or not self.tyres:
+            return
+        start = self.settings["start"].get().strip()
+        service = self.settings["service"].get()
+        refuel = "дозаправка разрешена" if self.refuel.get() else "без дозаправки"
+        self.rules_note.configure(text="  ·  ".join((
+            "Старт " + (start + " л" if start else "авто"), refuel, service,
+            "прогрев " + self.settings["warmup"].get() + " л",
+            "резерв " + self.settings["reserve"].get() + " л")))
+
+    def set_wear(self, fields):
+        # The first wheel already triggers invalidate. Keep the others in sync.
+        self.lock = True
+        try:
+            for field in fields[1:]:
+                field.set(fields[0].get())
+        finally:
+            self.lock = False
+
     def build(self):
         main = self.card("Условия гонки")
         bar = row(main)
@@ -161,13 +240,20 @@ class StrategyView(tk.Frame):
         fields = row(main)
         fields.pack(fill="x", pady=(4, 0))
         for i, args in enumerate((("laps", "Круги гонки"), ("burn", "Расход, л/кр."), ("capacity", "Бак, л"),
-                                  ("pit", "Потери за пит, с"), ("start", "Старт, л  ·  пусто = авто"),
-                                  ("warmup", "Прогрев, л", "0"), ("reserve", "Резерв на отрезок, л", "0"),
-                                  ("min_rubber", "Остаток шин, мин. %", "0"))):
+                                  ("pit", "Потери за пит, с"))):
             self.field(fields, i, *args)
-        self.fill_note = note(main, muted=True)
-        rule = row(main)
-        self.toggle(main, "Регламент и обслуживание", rule)
+        self.detailed = False
+        self.wear_linked = []
+        self.quick = row(main)
+        self.expert = row(main)
+        self.fill_note = note(self.expert, muted=True)
+        extra = row(self.expert)
+        extra.pack(fill="x", pady=(4, 6))
+        for i, args in enumerate((("start", "Старт, л  ·  пусто = авто"), ("warmup", "Прогрев, л", "0"),
+                                  ("reserve", "Резерв на отрезок, л", "0"), ("min_rubber", "Остаток шин, мин. %", "0"))):
+            self.field(extra, i, *args)
+        rule = row(self.expert)
+        self.toggle(self.expert, "Регламент и обслуживание", rule)
         grid_rules = row(rule)
         grid_rules.pack(fill="x")
         for i, args in enumerate((("minimum", "Минимум питов", "0"), ("maximum", "Максимум питов", "5"),
@@ -184,8 +270,9 @@ class StrategyView(tk.Frame):
         self.service_note = note(rule, muted=True)
         note(rule, "Пропуск лимита отрезка снимает ограничение. Пустой штраф за массу исключает её влияние на темп. "
                    "Резерв остаётся в баке на каждом пите и на финише. Прогрев вычитается только до старта.", muted=True)
-
-        wheels = self.card("Шины и темп")
+        wheels = row(self.expert)
+        wheels.pack(fill="x", pady=(8, 4))
+        label(wheels, "Шины и темп", font=("Segoe UI Semibold", 12)).pack(anchor="w")
         self.evidence = note(wheels, muted=True)
         self.source_note = note(wheels, muted=True)
         self.compounds = row(wheels)
@@ -204,7 +291,9 @@ class StrategyView(tk.Frame):
         ttk.Button(controls, text="Сбросить к замерам", command=self.reload_inputs).pack(side="left", padx=8)
         note(wheels, "Износ в п.п. за круг по колёсам: передние левое и правое, затем задние левое и правое. Потеря — сколько секунд прибавляется за каждый круг на комплекте. "
                      "Укажи 0 только для сценария без замедления. Добавь нужные смеси или убери запрещённые кнопкой ×.", muted=True)
-        action = row(wheels)
+        action = self.action = row(main)
+        self.mode_button = ttk.Button(main, text="Расширенные настройки", command=self.switch_mode)
+        self.mode_button.pack(anchor="w", pady=4)
         action.pack(fill="x", pady=(7, 0))
         self.run = ttk.Button(action, text="Рассчитать гонку", style="Accent.TButton", command=self.calculate)
         self.run.pack(side="left")
@@ -250,8 +339,9 @@ class StrategyView(tk.Frame):
             return
         self.edited = True
         self.service_changed()
+        self.update_rules_note()
         self.result.pack_forget()
-        self.status.configure(text="Параметры изменены. Пересчитай гонку.")
+        self.status.configure(text=self.missing() or "Можно рассчитать гонку.")
         self.plans = []
         self.generation += 1
 
@@ -436,7 +526,9 @@ class StrategyView(tk.Frame):
             self.add_compound(["Текущий", "", "", "", "", "", ""])
         self.lock = False
         self.service_changed()
+        self.show_mode()
         self.status.configure(text=self.missing() or "Можно рассчитать гонку.")
+
     @staticmethod
     def measured_row(sample):
         return [sample.name, fmt(sample.pace, 3), fmt(sample.fade, 3), *(fmt(w, 3) for w in sample.wear)]
@@ -552,6 +644,10 @@ class StrategyView(tk.Frame):
                 messages.append(f"{t.name} · введено вручную, измерений нет.")
             elif age > t.observed:
                 messages.append(f"{t.name} · экстраполяция износа до {age} кр. по серии из {t.observed} кр.")
+            if len(set(t.wear)) == 1 and not any(
+                    sample.name == t.name and all(x is not None for x in sample.wear)
+                    for sample in self.summary["tyres"]):
+                messages.append(f"{t.name} · износ всех колёс принят одинаковым: {fmt(t.wear[0], 3)} п.п./кр.")
         measured = {t.name for t in self.summary["tyres"] if t.fade is not None}
         if any(t.name not in measured for t in horizon):
             messages.append("Для потери темпа нет двух серий от 8 кругов. Применено твоё допущение.")
