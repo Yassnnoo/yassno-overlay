@@ -6,8 +6,9 @@ from pathlib import Path
 
 
 # "hide_cols" stays compatible with existing profiles and older overlays.
+# Keep "hold" and "hold_cols" as the on-disk keys for existing profiles.
 STAND_DETAILS = ("best", "last", "status")
-STAND_MODES = {"always": "Всегда", "hold": "При удержании", "off": "Выкл."}
+STAND_MODES = {"always": "Всегда", "hold": "По нажатию", "off": "Выкл."}
 STAND_HOTKEY = "Ctrl+Shift+B"
 
 

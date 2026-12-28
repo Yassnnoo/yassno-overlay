@@ -1620,7 +1620,7 @@ class StandingsOptions(unittest.TestCase):
                             self.assertEqual(len(shown), min(count, rows))
                             self.assertEqual(positions[4:], [x + 1 for x in positions[3:-1]])
 
-    def test_columns_are_momentary(self):
+    def test_columns_toggle_once_per_press(self):
         cfg = {"hide_cols": ["status", "num"]}
         modes = {k: O.settings.column_mode(cfg, k) for k, _ in O.TOGGLE_COLS}
         modes["best"] = "hold"
@@ -1632,13 +1632,18 @@ class StandingsOptions(unittest.TestCase):
         panel.cfg = dict(cfg, hotkeys={"stand_details": "F9"})
         panel.root = types.SimpleNamespace(after=lambda *args: None)
         panel._key_state = {}
-        panel.details_held = False
+        panel.details_visible = False
         events = []
-        panel.layout_columns = lambda: events.append(panel.details_held)
+        panel.layout_columns = lambda: events.append(panel.details_visible)
         with patch.object(O, "keys_down", lambda *vks: down and vks == (0x78,)):
-            for down in (False, True, True, False):
+            for down in (False, True, True, False, False):
+                panel.poll_keys()
+            self.assertEqual(events, [True])
+            self.assertTrue(panel.details_visible)
+            for down in (True, True, False):
                 panel.poll_keys()
         self.assertEqual(events, [True, False])
+        self.assertFalse(panel.details_visible)
         self.assertEqual(panel.cfg["hold_cols"], ["best"])
         self.assertIsNone(O.parse_hotkey("F9"))
 

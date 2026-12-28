@@ -97,7 +97,7 @@ def _preload_pil():
 
 threading.Thread(target=_preload_pil, daemon=True).start()
 
-APP_VERSION = "4.0.28"
+APP_VERSION = "4.0.29"
 HERE = os.path.dirname(os.path.abspath(__file__))
 OVERLAY = os.path.join(HERE, "yassno_overlay.py")
 PROFILES = os.path.join(HERE, "profiles")
@@ -595,7 +595,7 @@ def install_update_files(got):
 
 HOTKEYS = [("lock", "Режим перемещения окон"), ("reset", "Вернуть окна на экран"), ("quit", "Выйти из оверлея"),
            ("hide", "Спрятать / показать оверлей"), ("tim", "Вид тайминга"), ("map", "Вид карты"),
-           ("delta", "Вид дельты"), ("tyres", "Вид шин"), ("stand_details", "Колонки таблицы (удерживать)")]
+           ("delta", "Вид дельты"), ("tyres", "Вид шин"), ("stand_details", "Переключить колонки таблицы")]
 HOTKEY_DEFAULTS = {"lock": "Ctrl+Shift+L", "reset": "Ctrl+Shift+R", "quit": "Ctrl+Shift+Q", "hide": "Ctrl+Shift+H",
                    "tim": "Ctrl+Shift+T", "map": "Ctrl+Shift+M", "delta": "Ctrl+Shift+D", "tyres": "Ctrl+Shift+Y",
                    "stand_details": persistent.STAND_HOTKEY}
@@ -2298,9 +2298,9 @@ EN.update({
     "Номера пилотов": "Driver numbers", "Шины": "Tyres",
     "Отставание от передней": "Gap to car ahead", "Отставание от лидера": "Gap to leader", "Лучший круг": "Best lap",
     "Круг пита": "Pit lap", "Время пита": "Pit time", "Пит-стоп у фамилии": "Pit stop by driver name",
-    "Колонки по кнопке": "Columns on demand", "При удержании": "While held", "Всегда": "Always", "Выкл.": "Off",
-    "Колонки таблицы (удерживать)": "Standings columns (hold)",
-    "Удерживай для проверки": "Hold to preview", "Клавиши оверлея": "Overlay shortcuts",
+    "Колонки по кнопке": "Columns on demand", "По нажатию": "On press", "Всегда": "Always", "Выкл.": "Off",
+    "Переключить колонки таблицы": "Toggle standings columns",
+    "Показать в предпросмотре": "Show in preview", "Клавиши оверлея": "Overlay shortcuts",
     "Последний круг": "Last lap", "Энергия": "Energy", "Позиция": "Position", "Номер": "Number", "Метка PIT": "PIT tag",
     "Температура трассы": "Track temperature", "Температура воздуха": "Air temperature", "Влажность трассы": "Track wetness",
     "Осадки": "Precipitation",
@@ -4599,7 +4599,7 @@ class ProfilePanel(ttk.Frame):
                      if k not in persistent.STAND_DETAILS}
         self.detail_modes = {k: tk.StringVar(value=tr(persistent.STAND_MODES[persistent.column_mode(st, k)]))
                              for k in persistent.STAND_DETAILS}
-        self.preview_held = False
+        self.preview_details = tk.BooleanVar(value=False)
         self.relc = {k: tk.BooleanVar(value=k not in st["rel_hide"]) for k, _ in REL_COLS}
         self.wxc = {k: tk.BooleanVar(value=k not in st["wx_hide"]) for k, _ in WX_CARDS}
         self.pedc = {k: tk.BooleanVar(value=k not in st["ped_hide"]) for k, _ in PED_PARTS}
@@ -5453,11 +5453,6 @@ class ProfilePanel(ttk.Frame):
         current = self.detail_modes[key].get()
         return next((mode for mode, title in persistent.STAND_MODES.items() if tr(title) == current), "always")
 
-    def preview_details(self, held):
-        if self.preview_held != held:
-            self.preview_held = held
-            self.draw_preview()
-
     def standings_cards(self, parent):
         pit = self.card("Пит-стоп у фамилии", parent)
         self.toggles(pit, [("st_pitinfo", "Круг пита"), ("st_pittime", "Время пита")], self.v)
@@ -5475,11 +5470,8 @@ class ProfilePanel(ttk.Frame):
         r = self.nr(box)
         ttk.Label(box, text=f"{tr('Клавиши оверлея')} · {shortcut}", style="Dim.TLabel").grid(
             row=r, column=0, columnspan=3, sticky="w", pady=4)
-        test = ttk.Button(box, text=tr("Удерживай для проверки"))
-        test.grid(row=self.nr(box), column=0, columnspan=3, sticky="ew", pady=3)
-        test.bind("<ButtonPress-1>", lambda e: self.preview_details(True))
-        test.bind("<ButtonRelease-1>", lambda e: self.preview_details(False))
-        test.bind("<Destroy>", lambda e: setattr(self, "preview_held", False))
+        ttk.Checkbutton(box, text=tr("Показать в предпросмотре"), variable=self.preview_details,
+                        command=self.draw_preview).grid(row=self.nr(box), column=0, columnspan=3, sticky="w", pady=3)
 
     def toggles(self, box, items, vars_, ncols=2):
         """Сетка переключателей внутри карточки."""
@@ -7223,7 +7215,7 @@ class ProfilePanel(ttk.Frame):
                 continue                                    # в таблице iRacing топливо и энергия не показываются
             if k in self.detail_modes:
                 mode = self.detail_mode(k)
-                if mode == "always" or (mode == "hold" and self.preview_held):
+                if mode == "always" or (mode == "hold" and self.preview_details.get()):
                     out.append((k, w[k]))
             elif self.cols[k].get():
                 out.append((k, w[k]))

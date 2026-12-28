@@ -38,7 +38,7 @@ Standings Overlay (v5) — таблица результатов поверх Le
     Ctrl+Shift+Y  — вид шин (подробная / компактная / износ)
 Нужен режим игры «Окно без рамки» (Borderless) или «В окне».
 """
-APP_VERSION = "4.0.28"
+APP_VERSION = "4.0.29"
 import argparse
 import bisect
 import collections
@@ -7167,7 +7167,7 @@ class BestLapWindow(RelativeWindow):
 class Overlay:
     def __init__(self, cfg, logo_dir=None):
         self.cfg = cfg
-        self.details_held = False
+        self.details_visible = False
         for k, v in (("delta", True), ("alerts", True), ("tyres", False), ("pitplan", False), ("gaps", False), ("engine", False),
                      ("sesstime", False), ("clock", False), ("speedo", False), ("bobble", False), ("bobble_model", "pilot"), ("bobble_messages", True), ("laplog", False), ("micro", False), ("bestlap", False), ("aero", False), ("bestlap_hold", 6), ("bestlap_class", False), ("bestlap_plate", False), ("micro_n", 20), ("laplog_count", 5), ("laplog_best", True), ("laplog_delta", True),
                      ("laplog_temp", True), ("laplog_ref", "prev"), ("laplog_newest", True), ("speedo_view", "arc"), ("speedo_max", 340), ("st_session", True), ("st_timer", True), ("st_clock", True),
@@ -7479,7 +7479,7 @@ class Overlay:
 
     def layout_columns(self):
         hide = set(self.cfg.get("hide_cols", []))
-        if not self.details_held:
+        if not self.details_visible:
             hide.update(k for k in settings.STAND_DETAILS if settings.column_mode(self.cfg, k) == "hold")
         if self.game in ("rf2", "iracing"):
             hide.add("ve")                       # в rFactor 2 виртуальной энергии нет
@@ -8112,6 +8112,11 @@ class Overlay:
     def hotkey(self, name):
         """Ctrl+Shift+H/T/M/D/Y: спрятать оверлей и переключить виды панелей."""
         cf = self.cfg
+        if name == "stand_details":
+            if cf.get("hold_cols") and self.stand_mode() != "ticker":
+                self.details_visible = not self.details_visible
+                self.layout_columns()
+            return
         if name == "hide":
             self.user_hidden = not self.user_hidden
             self.hidden = self.user_hidden
@@ -8133,13 +8138,6 @@ class Overlay:
                         for name in HOTKEY_DEFAULTS}
         for name, vks in self._hk.items():
             down = keys_down(*vks)
-            if name == "stand_details":
-                # Momentary state only: never save it as part of the layout.
-                if down != self.details_held:
-                    self.details_held = down
-                    if self.cfg.get("hold_cols") and self.stand_mode() != "ticker":
-                        self.layout_columns()
-                continue
             if down and not self._key_state.get(name):
                 if name == "lock":
                     self.toggle_lock()
