@@ -219,6 +219,9 @@ def build(panel, side, wheel):
         page.show_section("strategy")
 
     row(ttk.Button(box, text="Выбрать стратегию", style="Accent.TButton", command=choose_strategy))
+    panel.spin(box, None, "Потеря на пите, с", "st_pit_loss", 0, 3600)
+    row(ttk.Label(box, text="0 — из плана или по замеру в гонке. Вручную укажи общую потерю с обслуживанием.",
+                  style="Dim.TLabel", wraplength=286))
     download = row(ttk.Button(box, command=start_install))
     state = row(ttk.Label(box, style="Dim.TLabel", wraplength=275))
     refresh()

@@ -100,7 +100,7 @@ def _preload_pil():
 
 threading.Thread(target=_preload_pil, daemon=True).start()
 
-APP_VERSION = "4.1.2"
+APP_VERSION = "4.1.3"
 HERE = os.path.dirname(os.path.abspath(__file__))
 OVERLAY = os.path.join(HERE, "yassno_overlay.py")
 PROFILES = os.path.join(HERE, "profiles")
@@ -15081,15 +15081,17 @@ class HomePage(tk.Frame):
             tk.Frame(s_, bg=UI_BORDER, height=1).pack(fill="x")
         self.b_rf2_plugin = ttk.Button(s_, text=tr("Установить плагин rF2"), style="Ghost.TButton",
                                        command=lambda: self.panel_call("setup_rf2_plugin"))
-        for i, (text, var) in enumerate((("Сам определять игру и запускать оверлей", app.auto_var),
-                                         ("Закрывать оверлей вместе с игрой", app.close_var))):
+        for i, (text, var) in enumerate((("Автозапуск оверлея с игрой", app.auto_var),
+                                         ("Закрывать вместе с игрой", app.close_var))):
             r = tk.Frame(s_, bg=UI_PANEL)
             r.pack(fill="x")
             if i == 0:
                 self._first_status_toggle = r
             Toggle(r, "", var, bg=UI_PANEL, command=app.save_cfg).pack(side="right")
-            tk.Label(r, text=tr(text), bg=UI_PANEL, fg=UI_FG, font=("Segoe UI", 10), anchor="w", justify="left", wraplength=250,
-                     pady=6).pack(side="left", fill="x")
+            label = tk.Label(r, text=tr(text), bg=UI_PANEL, fg=UI_FG, font=("Segoe UI", 10),
+                             anchor="w", justify="left", wraplength=180, pady=6)
+            label.pack(side="left", fill="x", expand=True, padx=(0, 10))
+            label.bind("<Configure>", lambda e: e.widget.configure(wraplength=max(1,e.width-6)))
             tk.Frame(s_, bg=UI_BORDER, height=1).pack(fill="x")
 
         # RaceControl — published start times, countdown calculated on the PC.

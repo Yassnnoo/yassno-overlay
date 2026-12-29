@@ -232,7 +232,7 @@ class RaceIntel:
         if len(self.history) != len(cars):
             active = {c["key"] for c in cars}
             self.history = {k: v for k, v in self.history.items() if k in active}
-        if (cfg.get("st_pit_exit") or cfg.get("live_engineer")) and frame.get("kind") == "RACE":
+        if (cfg.get("st_pit_exit") or cfg.get("live_engineer") or cfg.get("radio_enabled")) and frame.get("kind") == "RACE":
             me = next((c for c in cars if c["player"]), None)
             if me:
                 self.loss = self.pit_loss(frame, me, cfg)
@@ -350,6 +350,154 @@ def active_plan(frame, me):
         return {}
 
 
+@dataclass
+class PitContext:
+    """Snapshot of clean race pace. Positive gaps are ahead of the driver."""
+    loss: float | None = None
+    pace: float | None = None
+    scatter: float = 0.
+    cars: tuple = ()
+    blocked: bool = False
+    measured: bool = False
+
+    def traffic(self, distance, loss, out_pace):
+        # Only model the next two laps, assuming visible cars stay out.
+        if not loss or not self.pace or distance > 4 or self.blocked:
+            return 0., None
+        delay, blocker = 0., None
+        for place, gap, pace, same_class in self.cars:
+            ahead = gap + loss + distance*(self.pace-pace)
+            # Lapped cars can also cost time on the road.
+            ahead %= self.pace
+            if 0 < ahead < 4 and pace > out_pace:
+                cost = min(3., max(0., 2*(pace-out_pace)-ahead))
+                if cost > delay:
+                    delay, blocker = cost, place
+        return delay, blocker
+
+
+def pit_context(frame, me, history, override=None, observed=None):
+    ctx = PitContext(loss=loss_seconds(override) or loss_seconds(observed),
+                     measured=not loss_seconds(override) and bool(loss_seconds(observed)))
+    ctx.blocked = bool(in_lane(me) or me.get("finish") or me.get("off_track")
+                       or me.get("local_yellow") or me.get("lap_invalid")
+                       or frame.get("safety_flag") or caution(frame)
+                       or frame.get("kind") != "RACE")
+    own = history.get(me.get("key"))
+    if ctx.blocked or not own or len(own.samples)<3:
+        return ctx
+    samples = list(own.samples)[-5:]
+    ctx.pace = median(samples)
+    ctx.scatter = 1.4826*median(abs(t-ctx.pace) for t in samples)
+    cars = []
+    for car in frame.get("cars",()):
+        if (car is me or car.get("player") or not car.get("place") or car.get("finish")
+                or in_lane(car) or car.get("off_track") or car.get("local_yellow")):
+            continue
+        h = history.get(car.get("key"))
+        pace = h.mean(3) if h else None
+        if not valid(pace) or (car.get("place") or 0)<=0:
+            continue
+        gap = interval(me,car,frame.get("track_len"),ctx.pace)
+        if gap is not None:
+            cars.append((car["place"],gap,pace,car.get("cls")==me.get("cls")))
+    ctx.cars = tuple(cars)
+    return ctx
+
+
+@dataclass
+class PitOption:
+    lap: int
+    cost: float
+    loss: float | None
+    traffic: float = 0.
+    blocker: int | None = None
+    # Elapsed time until both strategies have completed their stops.
+    split: dict | None = None
+
+
+def compare_stops(options, target, at, ctx):
+    base = next((o for o in options if o.lap==target),None)
+    if not base or ctx.blocked or target-at>4 or target<=at or not ctx.pace:
+        return {}
+    best = min((o for o in options if .15<=o.lap-at<=4),key=lambda o:o.cost+o.traffic,default=base)
+    gain = base.cost+base.traffic-best.cost-best.traffic
+    threshold = max(1.5,2*ctx.scatter)
+    if gain < threshold or best.lap-at>4 or best.lap==target or min(target,best.lap)-at<.15:
+        return {}
+    # Do not recommend rejoining behind a slower car for a marginal pace gain.
+    if best.traffic>base.traffic and gain < threshold+1:
+        return {}
+    reason = "Темп после пита" if best.lap<target else "Темп до пита"
+    if base.traffic-best.traffic>=1:
+        reason = f"Обход трафика P{base.blocker}"
+    elif best.loss and base.loss and base.loss-best.loss>=1:
+        reason = "Короче обслуживание"
+    result = dict(stop=best.lap,gain=gain,reason=reason,loss=best.loss)
+    # A conditional pass, not a prediction of the opponent's actual stop.
+    # Both cars pay equal pit loss. Rival holds its recent pace and pits on target.
+    if ctx.pace and base.loss and best.loss and best.split is not None and base.split is not None:
+        horizon = max(target,best.lap)-at
+        for place,gap,pace,same in sorted(ctx.cars,key=lambda car:car[1]):
+            if not same or not 0<gap<=5:
+                continue
+            rival = horizon*pace-gap+base.loss
+            line = max(target,best.lap)
+            if best.split[line]+best.traffic+.5 < rival <= base.split[line]:
+                result["cut"] = ("Андеркат" if best.lap<target else "Оверкат")+f" P{place}"
+                result.update(rival_lap=target,rival_place=place)
+            break
+    return result
+
+
+def refine_auto(plan, accepted, frame, me, ctx):
+    """Compare equal-stop alternatives, retaining the original resource limits."""
+    if not plan or not plan["target"] or not ctx or not ctx.loss:
+        return plan
+    i = plan["visits"]
+    plan["stops"][i][1] = ctx.loss
+    plan["loss"] = ctx.loss
+    if not ctx.pace or ctx.blocked or plan["reason"] not in ("Топливо","Энергия","Шины"):
+        return plan
+    at = progress(me,frame.get("track_len"))
+    if at is None:
+        return plan
+    last = plan["target"]
+    target = last
+    if (accepted and accepted["visits"]==i and accepted["count"]==plan["count"]
+            and accepted["target"] and at<accepted["target"]<=last):
+        target = accepted["target"]
+    end = plan["stops"][i+1][0] if plan["count"]>1 else plan["laps"]
+    first = max(me["laps"]+1,last-2,end-plan["full"])
+    if first>target or last-at>4:
+        return plan
+    options = []
+    # Assume the same compound after a tyre-limited stop, never infer a
+    # fresh set from fuel consumption alone.
+    fade = plan.get("fade",0.) if plan["reason"]=="Шины" else 0.
+    age = plan.get("age",0.)
+    for stop in range(first,last+1):
+        before = stop-at
+        out = ctx.pace-fade*age
+        traffic,blocker = ctx.traffic(before,ctx.loss,out)
+        def elapsed(line):
+            after = line-stop
+            return (ctx.loss+before*(ctx.pace+fade*(before-1)/2)
+                    +after*(out+fade*(after-1)/2))
+        splits = {n:elapsed(n) for n in range(stop,last+1)}
+        options.append(PitOption(stop,elapsed(end),ctx.loss,traffic,blocker,splits))
+    benefit = compare_stops(options,target,at,ctx)
+    chosen = benefit.get("stop",target)
+    if benefit:
+        plan.update(reason=benefit["reason"],gain=benefit["gain"],previous=target)
+        if "cut" in benefit:
+            plan.update(cut=benefit["cut"],rival_lap=target,rival_place=benefit["rival_place"])
+    elif accepted and chosen==accepted.get("target"):
+        plan["reason"] = accepted["reason"]
+    plan["target"] = plan["stops"][i][0] = chosen
+    return plan
+
+
 def auto_plan(frame, me, fuel, rates):
     """Estimate reachable stops. No invented service times or compound names."""
     import math
@@ -399,14 +547,15 @@ def auto_plan(frame, me, fuel, rates):
     if not 0 <= visits <= 100:
         return {}
     stops = [[n,None] for n in range(target,end,step)]
-    return dict(auto=True, visits=visits, laps=end, reserve=reserve, capacity=cap,
+    return dict(auto=True, full=step, visits=visits, laps=end, reserve=reserve, capacity=cap,
                 history=fuel.get("history"), burn=burn,
+                fade=fuel.get("fade",0.), age=fuel.get("age",0.),
                 stops=[[0,None]]*visits+stops, changes=["—"]*(visits+len(stops)),
                 reason=reason if stops else "До финиша", target=target if stops else None,
                 count=len(stops), tyres="Шины" in limits)
 
 
-def live_values(frame, me, fuel, rates, plan, marker, advice=None):
+def live_values(frame, me, fuel, rates, plan, marker, advice=None, context=None):
     import math
     lap = int(me.get("laps") or 0)
     length = frame.get("track_len") or 0
@@ -465,6 +614,15 @@ def live_values(frame, me, fuel, rates, plan, marker, advice=None):
         values["stops"] = str(len(stops))
     elif fuel.get("stops") is not None and fuel.get("cap"):
         values["stops"] = str(fuel["stops"]) + " по топливу"
+    if stops:
+        loss = (context.loss if context and (not context.measured or plan.get("auto")) else None) or next_loss(plan,visits)
+        if loss:
+            values["loss"] = f"{loss:.1f} с"
+    if plan.get("auto") and stops and context and context.pace:
+        loss = context.loss or next_loss(plan,visits)
+        delay,blocker = context.traffic(stops[0][0]-at,loss,context.pace)
+        if blocker:
+            values["traffic"] = f"За P{blocker} · +{delay:.1f} с"
     if plan.get("auto") and not stops:
         values["pit"] = "Без остановок"
         return values
@@ -490,31 +648,49 @@ def live_values(frame, me, fuel, rates, plan, marker, advice=None):
             last_stop = plan["stops"][visits-1][0] if visits else 0
             fresh = plan["changes"][visits] != "Оставить"
             results = []
-            latest_safe = min(end-1, target+2, safe if safe is not None else target)
-            for stop in range(earliest, latest_safe+1):
+            ctx = context or PitContext(blocked=caution(frame) or in_lane(me))
+            latest_safe = min(end-1,target+2,safe if safe is not None else target+2)
+            for stop in range(earliest,latest_safe+1):
                 before, after = stop-at, end-stop
                 tank = available-before*burn
-                fill = max(0., after*burn+reserve-tank) if race.refuel else 0.
-                if tank < reserve or tank+fill > race.capacity or after <= 0:
+                fill = max(0.,after*burn+reserve-tank) if race.refuel else 0.
+                if (tank < reserve-1e-6 or tank+fill > min(fuel.get("cap") or race.capacity,race.capacity)+1e-6
+                        or after<=0 or tank+fill-after*burn < reserve-1e-6):
                     continue
-                if fresh and after > nxt.life(race.min_rubber, race.laps):
+                if race.max_stint and max(stop-last_stop,after)>race.max_stint:
                     continue
-                cost = sim.stint_time(race,current,at-last_stop,before,available)
-                if valid(fuel.get("pace")):
+                if fresh and after>nxt.life(race.min_rubber,race.laps):
+                    continue
+                if not fresh and (end-last_stop>current.life(race.min_rubber,race.laps)
+                                  or (safe is not None and end>safe and not race.refuel)):
+                    continue
+                before_cost = sim.stint_time(race,current,at-last_stop,before,available)
+                pace = ctx.pace or fuel.get("pace")
+                if valid(pace):
                     baseline = sim.stint_time(race,current,at-last_stop,1,available)
-                    cost += (fuel["pace"]-baseline)*before
-                cost += sim.stint_time(race,nxt,0 if fresh else stop-last_stop,after,tank+fill)
-                results.append((cost+race.service_time(fill,fresh),stop))
+                    before_cost += max(-3.,min(3.,pace-baseline))*before
+                service = race.service_time(fill,fresh)
+                if ctx.loss and not ctx.measured:
+                    service = ctx.loss
+                age = 0 if fresh else stop-last_stop
+                after_cost = sim.stint_time(race,nxt,age,after,tank+fill)
+                out = sim.stint_time(race,nxt,age,1,tank+fill)
+                delay,blocker = ctx.traffic(before,service,out)
+                elapsed = before_cost+service
+                split = {n:elapsed+sim.stint_time(race,nxt,age,n-stop,tank+fill)
+                         for n in range(stop,latest_safe+1)}
+                results.append(PitOption(stop,elapsed+after_cost,service,delay,blocker,split))
             if results:
-                best,optimal = min(results)
-                if advice is None:
-                    target = optimal
-                elif target == stops[0][0]:
-                    cost = next((v for v,n in results if n == target), None)
-                    if cost is not None and optimal < target and cost-best >= .5:
-                        advice.update(stop=optimal, gain=cost-best)
-                options = [n for cost,n in results if cost <= best+0.5]
-                earliest, latest = min(options + [target]), max(options + [target])
+                best = min(r.cost+r.traffic for r in results)
+                if advice is not None and target==stops[0][0]:
+                    advice.update(compare_stops(results,target,at,ctx))
+                options = [r.lap for r in results if r.cost+r.traffic<=best+.5]
+                earliest,latest = min(options+[target]),max(options+[target])
+                base = next((r for r in results if r.lap==target),None)
+                if base:
+                    values["loss"] = f"{base.loss:.1f} с"
+                    if base.blocker:
+                        values["traffic"] = f"За P{base.blocker} · +{base.traffic:.1f} с"
         except (ValueError, KeyError, TypeError, ZeroDivisionError, IndexError):
             pass
     if not stops and plan:
@@ -530,7 +706,7 @@ def live_values(frame, me, fuel, rates, plan, marker, advice=None):
             tank = max(0., available - (target-at)*burn)
             need = max(0., (end-target)*burn+reserve-tank)
             values["add"] = f"{min(need,max(0.,capacity-tank)):.1f} л"
-            if earliest > target:
+            if end-target > (capacity-reserve)/burn+1e-6:
                 values["stops"] = "Нужен ещё пит"
     delta = target-lap-1
     values["pit"] = f"через {delta} кр." if delta else "этот круг"

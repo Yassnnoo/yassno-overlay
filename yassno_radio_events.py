@@ -272,6 +272,7 @@ class PitComparison:
     """Compare the same track segment on a recent green lap and a serviced pit visit."""
     def __init__(self):
         self.trace=deque(maxlen=4000)
+        self.observed_loss=None
         self.visit=None
         self.inside=False
 
@@ -289,8 +290,7 @@ class PitComparison:
                     target=intel.loss_seconds(cfg.get("st_pit_loss")) or intel.next_loss(plan,int(me.get("pitstops") or 0))
                 except (ValueError,TypeError,KeyError,IndexError):
                     target=None
-                if target:
-                    self.visit=[t,d,target,0.,t,me.get("penalties")]
+                self.visit=[t,d,target,0.,t,me.get("penalties")]
             self.inside=True
             if self.visit:
                 dt=t-self.visit[4]
@@ -312,7 +312,9 @@ class PitComparison:
                         ref=stamp
                     if ref and abs(metres-d)<10 and 1<stamp-ref<90:
                         loss=t-start-(stamp-ref)
-                        if loss>0:
+                        if intel.loss_seconds(loss):
+                            self.observed_loss=loss
+                        if loss>0 and target:
                             return "pit.bad" if loss>target+max(2.,target*.12) else "pit.good"
         if me.get("off_track") or (me.get("speed") or 0)<3:
             self.trace.clear()

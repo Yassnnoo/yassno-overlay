@@ -262,6 +262,9 @@ def seed_history(frame, me, data, rates, history):
         return rates
     name = " / ".join(dict.fromkeys(str(t) for t in (me.get("front"),me.get("rear")) if t))
     tyre = next((t for t in history["tyres"] if t.name==name),history["tyres"][0])
+    if (tyre.name==(name or "Текущий") and real(tyre.fade,.001,1)
+            and not me.get("pitstops") and (me.get("laps") or 0)<=tyre.longest):
+        data.update(fade=tyre.fade,age=me.get("laps") or 0)
     n = data.get("n",0)
     if n < 3 and history["rate"]:
         live = data.get("avg")

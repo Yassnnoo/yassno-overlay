@@ -38,7 +38,7 @@ Standings Overlay (v5) — таблица результатов поверх Le
     Ctrl+Shift+Y  — вид шин (подробная / компактная / износ)
 Нужен режим игры «Окно без рамки» (Borderless) или «В окне».
 """
-APP_VERSION = "4.1.2"
+APP_VERSION = "4.1.3"
 import argparse
 import bisect
 import collections
@@ -5407,9 +5407,14 @@ class LiveEngineerWindow(SimpleWindow):
                 group = sorted((car for car in frame["cars"] if (car.get("place") or 0)>0),
                                key=lambda car: car["place"])
                 _, marker = m._m.intel.analyze(frame, group, me, n, True)
+            radio_state = m._m.radio
+            observed = radio_state.detector.pit_compare.observed_loss
+            context = intel.pit_context(frame,me,getattr(m._m.intel,"history",{}),
+                                        m.cfg.get("st_pit_loss"),observed)
             if advice is not None and (not plan or plan.get("auto")) and frame.get("kind")=="RACE":
-                advice["candidate"] = intel.auto_plan(frame, me, data, rates)
-            values = intel.live_values(frame, me, data, rates, plan, marker, advice)
+                candidate = intel.auto_plan(frame, me, data, rates)
+                advice["candidate"] = intel.refine_auto(candidate,radio_state.contact.auto,frame,me,context)
+            values = intel.live_values(frame, me, data, rates, plan, marker, advice, context)
         return values, data, plan
 
     def draw(self, frame):
@@ -5474,6 +5479,10 @@ class EngineerWindow(SimpleWindow):
             q.values, _, plan = m.live_engineer.snapshot(frame, advice)
             candidate = advice.pop("candidate", {})
             key = q.key(plan, me)
+            trial = (key,advice["stop"]) if advice else None
+            if candidate.get("gain"):
+                trial = ("auto",candidate["visits"],candidate["target"])
+            stable = q.stable_change(trial,now)
             q.plan = plan
             if plan and not plan.get("auto"):
                 q.auto = q.declined = None
@@ -5483,19 +5492,32 @@ class EngineerWindow(SimpleWindow):
                 can_offer = (not r.caption and not r.player.busy and not m.hid(self.ON)
                              and m.cfg.get("radio_cat_strategy", True)
                              and not (getattr(m.live_engineer,"reader",None) and m.live_engineer.reader.is_alive()))
-                q.consider_auto(candidate, now, can_offer, bound)
+                if not candidate.get("gain") or stable or q.mode=="auto":
+                    q.consider_auto(candidate,now,can_offer,bound)
             if q.mode == "offer" and (key != q.offered[0] or advice.get("stop") != q.offered[1]):
                 q.show("", now, 0)
-            if (bound and advice and not q.mode and not q.tap and q.held is None and not q.accepted
+            if (bound and stable and advice and not q.mode and not q.tap and q.held is None and not q.accepted
                     and (not q.offered or q.offered[0] != key) and not r.caption and not r.player.busy
                     and not me.get("garage") and not me.get("in_pits") and not me.get("finish")
                     and m.cfg.get("radio_cat_strategy", True) and not m.hid(self.ON)):
                 q.offered = key, advice["stop"], advice["gain"]
-                q.show("offer", now, 9, "offer")
+                q.details = advice
+                q.show("offer", now, 9, "offer" if advice["stop"]<key[2] else "status")
         if q.voice and not r.player.busy and not (r.caption and r.caption[0]>=5):
             if not (r.muted or m.cfg.get("radio_text") or frame.get("kind") == "QUALIFYING"):
                 r.player.play(m.cfg, "strategy."+q.voice)
             q.voice = ""
+
+    @staticmethod
+    def tactic_rows(data):
+        rows = []
+        if data.get("loss"):
+            rows.append(("Потеря на пите",f'≈ {data["loss"]:.1f} с'))
+        if data.get("gain"):
+            rows.append(("Прогноз выигрыша",f'≈ {data["gain"]:.1f} с'))
+        if data.get("cut"):
+            rows.append((f'Если пит P{data["rival_place"]} на {data["rival_lap"]}-м',data["cut"].split()[0]))
+        return rows
 
     def detail(self, q, frame, me):
         v = getattr(q, "values", {})
@@ -5511,13 +5533,18 @@ class EngineerWindow(SimpleWindow):
             title = {"auto":"Автостратегия","auto_yes":"План принят","estimate":"Прогноз стратегии"}[q.mode]
             rows = [("Ближайший пит",f'{p["target"]}-й круг' if p["target"] else "Без остановок"),
                     ("Остановок до финиша",str(p["count"])),("Причина" if p["target"] else "Учтено",p["reason"] if p["target"] else "Топливо и шины" if p["tyres"] else "Расход")]
+            if p.get("previous"):
+                rows[0] = ("Пит-стоп",f'{p["previous"]} → {p["target"]} кр.')
+            rows.extend(self.tactic_rows(p))
             if p.get("history"):
                 rows.append((f"История · {p['history']} кр.",f"{p['burn']:.2f} л/кр."))
             return title, tag, rows, "Удерживай 1,2 с, чтобы принять" if q.mode=="auto" else ""
         if q.mode in ("offer","accept","keep"):
             key, stop, gain = q.offered
             if q.mode == "offer":
-                return "Смена стратегии", "А → Б", [("Пит-стоп", f"{key[2]} → {stop} кр."), ("Прогноз выигрыша",f"≈ {gain:.1f} с")], "Удерживай 1,2 с, чтобы принять"
+                details = getattr(q,"details",{"gain":gain})
+                rows = [("Пит-стоп",f"{key[2]} → {stop} кр."),("Причина",details.get("reason","Темп"))]
+                return "Смена стратегии", "А → Б", rows+self.tactic_rows(details), "Удерживай 1,2 с, чтобы принять"
             ok = q.mode == "accept"
             return ("Меняем план" if ok else "Едем по плану"), tag, [("Пит-стоп",f"{stop if ok else key[2]} кр.")], ""
         if q.mode == "answer":
@@ -5534,7 +5561,10 @@ class EngineerWindow(SimpleWindow):
                         (("Дождь","rain","{:.0%}"),("Воздух","air","{:.0f}°"),("Трасса","track_temp","{:.0f}°"))]
                 return title, tag, rows, ""
             keys = (("plan","pit","window","add","exit"),("range","avg","balance","save"),("wear","life","finish","mix"))[q.index]
-        return title, tag, [(intel.LIVE_ROWS[k][0], v.get(k,"—")) for k in keys], ""
+        rows = [(intel.LIVE_ROWS[k][0],v.get(k,"—")) for k in keys]
+        if q.mode=="answer" and q.index==0:
+            rows.extend((label,v[k]) for k,label in (("loss","Потеря на пите"),("traffic","Трафик")) if k in v)
+        return title,tag,rows,""
 
     def tick(self, frame, ver):
         m = self.main._m
@@ -9585,7 +9615,7 @@ class Overlay:
                     brake_tracker.update(frame)
                     stint_tracker.update(frame)
                     lap_log.update(frame)
-                    if self.cfg.get("live_engineer") or (self.cfg.get("radio_enabled") and self.cfg.get("radio_contact")) or (self.cfg.get("standings", True) and self.stand_mode() != "ticker"
+                    if self.cfg.get("live_engineer") or self.cfg.get("radio_enabled") or (self.cfg.get("standings", True) and self.stand_mode() != "ticker"
                             and (self.cfg.get("st_pit_exit") or any(settings.column_mode(self.cfg, k) != "off"
                                                                   for k in settings.PACE_COLUMNS))):
                         self.intel.update(frame, self.cfg)

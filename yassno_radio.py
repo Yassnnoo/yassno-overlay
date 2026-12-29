@@ -170,11 +170,20 @@ class Contact:
         self.held = self.accepted = self.offered = None
         self.ready = False
         self.auto = self.proposal = self.declined = None
+        self.trial = None
+        self.trial_since = 0.
         self.plan = None
 
     def show(self, mode, now, duration, voice=""):
         self.mode, self.deadline = mode, now + duration
         self.tap, self.held, self.voice = 0, None, voice
+
+    def stable_change(self, key, now):
+        """Require two independent snapshots before a discretionary call."""
+        if key != self.trial:
+            self.trial, self.trial_since = key, now
+            return False
+        return key is not None and now-self.trial_since>=1.5
 
     def consider_auto(self, candidate, now, available, bound):
         if self.mode == "auto":
@@ -186,7 +195,10 @@ class Contact:
         for old in (self.auto, self.declined):
             if not old:
                 continue
-            if self.signature(candidate) == self.signature(old):
+            if (self.signature(candidate) == self.signature(old) or
+                    (old.get("gain") and candidate["target"]==old["target"]
+                     and candidate["count"]==old["count"]
+                     and candidate["reason"] in ("Топливо","Энергия","Шины"))):
                 return
             if (candidate["target"] and old["target"] and candidate["count"] == old["count"]
                     and candidate["reason"] == old["reason"]
@@ -267,7 +279,8 @@ class Contact:
         if self.accepted and self.accepted[0] == self.key(plan, me):
             stops = list(plan["stops"])
             i = self.accepted[0][1]
-            stops[i] = [self.accepted[1], *stops[i][1:]]
+            loss = getattr(self,"details",{}).get("loss")
+            stops[i] = [self.accepted[1],loss or stops[i][1]]
             return dict(plan, stops=stops)
         return plan
 
