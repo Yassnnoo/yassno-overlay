@@ -38,7 +38,7 @@ Standings Overlay (v5) — таблица результатов поверх Le
     Ctrl+Shift+Y  — вид шин (подробная / компактная / износ)
 Нужен режим игры «Окно без рамки» (Borderless) или «В окне».
 """
-APP_VERSION = "4.1.1"
+APP_VERSION = "4.1.2"
 import argparse
 import bisect
 import collections
@@ -913,9 +913,12 @@ class FuelCalc:
 
     def update(self, frame):
         me = next((c for c in frame["cars"] if c["player"]), None) if frame else None
-        if not me or not me.get("has_tel") or not me["fuel"] > 0:
+        if not me:
             return
-        key = (frame.get("session_start"), frame.get("track"), frame.get("kind"))
+        key = (intel.session_key(frame), me.get("key"), me.get("model"), me.get("vehicle"))
+        if not me.get("has_tel") or not me.get("fuel") or me["fuel"] < 0:
+            self.dirty = True
+            return
         if key != self.key or (self.cur_lap is not None and me["laps"] < self.cur_lap):
             self.reset(key)
         fuel, lap = me["fuel"], me["laps"]
@@ -927,7 +930,7 @@ class FuelCalc:
             self.dirty = True                              # энергию восполнили в боксах
         self.prev_ve = ve
         self.prev_fuel = fuel
-        if in_pit:
+        if in_pit or me.get("lap_invalid") or intel.caution(frame):
             self.dirty = True
         if self.cur_lap is None:
             self.cur_lap, self.start_fuel, self.start_ve, self.dirty = lap, fuel, ve, True      # вошли посреди круга
@@ -941,11 +944,16 @@ class FuelCalc:
                     self.ve_laps.append(vused)
             self.cur_lap, self.start_fuel, self.start_ve, self.dirty = lap, fuel, ve, in_pit
 
-    def compute(self, frame, reserve=0.0, keep=None, ve_reserve=None):
+    def compute(self, frame, reserve=0.0, keep=None, ve_reserve=None, *, clean=False):
         me = next((c for c in frame["cars"] if c["player"]), None) if frame else None
         if not me or not me["fuel"] > 0:
             return None
         recent = list(self.laps)[-max(1, int(keep or self.KEEP)):]
+        if clean and len(recent) >= 3:
+            typical = intel.median(u for u, _ in recent)
+            pace = intel.median(t for _, t in recent if t > 0) if any(t > 0 for _, t in recent) else 0
+            recent = [(u,t) for u,t in recent if .6*typical <= u <= 1.4*typical
+                      and (not t or not pace or .8*pace <= t <= 1.25*pace)]
         avg = sum(u for u, _ in recent) / len(recent) if recent else None
         times = [t for _, t in recent if t > 0]
         tlap = sum(times) / len(times) if times else (me["last"] or me["best"] or None)
@@ -967,6 +975,8 @@ class FuelCalc:
                 left = 1.0 - p
             else:
                 left = (1.0 - p) + math.ceil((rem - rest) / tlap)
+        if clean:
+            out["pace"] = tlap if len(times)>=2 else None
         out["left"] = left
         out["ve"] = None
         if me.get("ve", 0.0) > 0 and frame.get("game", "lmu") not in ("rf2", "iracing"):
@@ -1489,10 +1499,10 @@ DEFAULT_THEME = {"accent": "#f2b705", "text": "#eef1f5", "dim": "#8791a0", "pane
                  "background": "#0b0e13", "border": "#2a3140", "me": "#4da3ff",
                  "throttle": "#2ee26d", "brake": "#ff3b30", "clutch": "#4a90ff"}
 ELEMENTS = ("standings", "relative", "pedals", "shiftlight", "trackmap", "radar", "weather", "lights", "limiter", "fuel",
-            "delta", "alerts", "tyres", "pitplan", "gaps", "engine", "sesstime", "clock", "speedo", "radio_enabled", "bobble", "laplog", "micro", "bestlap", "aero")
+            "delta", "alerts", "tyres", "pitplan", "gaps", "engine", "sesstime", "clock", "speedo", "live_engineer", "radio_enabled", "bobble", "laplog", "micro", "bestlap", "aero")
 LAYOUT_POS = ("x", "y", "rel_x", "rel_y", "ped_x", "ped_y", "map_x", "map_y", "radar_x", "radar_y", "wx_x", "wx_y",
               "lights_x", "lights_y", "lim_x", "lim_y", "fuel_x", "fuel_y", "delta_x", "delta_y", "alerts_x", "alerts_y",
-              "tyres_x", "tyres_y", "pitplan_x", "pitplan_y", "gaps_x", "gaps_y", "engine_x", "engine_y", "sesstime_x", "sesstime_y", "clock_x", "clock_y", "speedo_x", "speedo_y", "radio_x", "radio_y", "bobble_x", "bobble_y", "laplog_x", "laplog_y", "micro_x", "micro_y", "bestlap_x", "bestlap_y", "aero_x", "aero_y")
+              "tyres_x", "tyres_y", "pitplan_x", "pitplan_y", "gaps_x", "gaps_y", "engine_x", "engine_y", "sesstime_x", "sesstime_y", "clock_x", "clock_y", "speedo_x", "speedo_y", "live_x", "live_y", "radio_x", "radio_y", "bobble_x", "bobble_y", "laplog_x", "laplog_y", "micro_x", "micro_y", "bestlap_x", "bestlap_y", "aero_x", "aero_y")
 LAYOUT_SCALE = tuple("scale_" + e for e in ELEMENTS) + ("map_scale", "fuel_scale") + tuple("sx_" + e for e in ELEMENTS) + tuple("sy_" + e for e in ELEMENTS)
 LAYOUT_KEYS = ELEMENTS + ("stand_mode", "map_mode", "delta_view", "delta_theme", "tyres_view", "engine_view", "speedo_view", "bobble_model", "bobble_messages", "speedo_max", "laplog_count", "laplog_best", "laplog_delta", "laplog_temp", "laplog_ref", "laplog_newest") + LAYOUT_POS + LAYOUT_SCALE
 SCREEN_KEYS = LAYOUT_POS + tuple("sx_" + e for e in ELEMENTS) + tuple("sy_" + e for e in ELEMENTS)
@@ -2023,7 +2033,7 @@ SCALE_SPEC = {"trackmap": ("map_scale", 0.5, 3.0, 1.0), "radar": ("radar_scale",
 OVERLAY_NAMES = {"standings": "Таблица", "relative": "Релатив", "pedals": "Ввод", "trackmap": "Карта", "radar": "Радар",
                  "weather": "Погода", "lights": "Огни", "limiter": "Лимитер", "fuel": "Топливо", "delta": "Дельта",
                  "alerts": "Предупреждения", "tyres": "Шины", "pitplan": "План пит-стопа", "gaps": "Отрывы",
-                 "engine": "Двигатель", "sesstime": "Время сессии", "clock": "Часы", "radio_enabled": "Голосовой инженер", "bobble": "Болванчик на приборке", "speedo": "Спидометр", "laplog": "Журнал кругов", "micro": "Микро-сектора", "bestlap": "Лучший круг", "aero": "Прижим"}
+                 "engine": "Двигатель", "sesstime": "Время сессии", "clock": "Часы", "live_engineer": "Постоянная телеметрия", "radio_enabled": "Гоночный инженер", "bobble": "Болванчик на приборке", "speedo": "Спидометр", "laplog": "Журнал кругов", "micro": "Микро-сектора", "bestlap": "Лучший круг", "aero": "Прижим"}
 
 
 EDGE = 9                                                        # ширина полосы у края окна, за которую его растягивают
@@ -5037,7 +5047,7 @@ class AlertEngine:
 
 class WearTracker:
     """Износ каждого колеса за круг: разница остатка протектора между началом и концом круга."""
-    KEEP = 8
+    KEEP = 10
 
     def __init__(self):
         self.reset(None)
@@ -5047,22 +5057,27 @@ class WearTracker:
 
     def update(self, frame):
         me = next((c for c in frame["cars"] if c["player"]), None) if frame else None
-        wh = me.get("wheels") if me else None
-        if not wh:
+        if not me:
             return
-        key = (frame.get("session_start"), frame.get("track"), frame.get("kind"))
-        if key != self.key:
+        key = (intel.session_key(frame), me.get("key"), me.get("model"), me.get("vehicle"))
+        wh = me.get("wheels") or []
+        w = [x.get("wear") if x.get("wear_known",True) else None for x in wh] or me.get("tyre_wear") or []
+        if len(w)!=4 or not all(isinstance(v,(float,int)) and 0<=v<=1 for v in w):
+            self.reset(None)
+            return
+        lap = me["laps"]
+        if key != self.key or (self.lap is not None and (lap < self.lap or any(b>a+.01 for a,b in zip(self.start,w)))):
             self.reset(key)
-        w = [x["wear"] for x in wh]
-        if self.lap is None:
-            self.lap, self.start = me["laps"], w
-            return
-        if me["laps"] != self.lap:
-            loss = [abs(a - b) * 100.0 for a, b in zip(self.start, w)]
-            if me["laps"] == self.lap + 1 and max(loss) < 8.0 and not me["in_pits"]:      # скачок = смена шин, круг пропускаем
-                self.hist.append(loss)
-                self.hist = self.hist[-self.KEEP:]
-            self.lap, self.start = me["laps"], w
+        dirty = intel.in_lane(me) or me.get("lap_invalid") or intel.caution(frame)
+        if self.lap is None or lap != self.lap:
+            if self.lap is not None and lap==self.lap+1 and not (self.dirty or dirty):
+                loss = [(a-b)*100 for a,b in zip(self.start,w)]
+                if min(loss)>=0 and max(loss)<8:
+                    self.hist = (self.hist+[loss])[-self.KEEP:]
+            self.dirty = self.lap is None or dirty
+            self.lap, self.start = lap, tuple(w)
+        elif dirty:
+            self.dirty = True
 
     def per_lap(self, n=3):
         """Средний износ за круг по четырём колёсам (последние n кругов) или None."""
@@ -5318,30 +5333,270 @@ class SimpleWindow(RelativeWindow):
         return next((c for c in frame["cars"] if c["player"]), None) if frame else None
 
 
+class LiveEngineerWindow(SimpleWindow):
+    POS, ON = ("live_x", "live_y"), "live_engineer"
+    HZ = 2
+    VIEW_KEY = "live_view"
+
+    def view(self):
+        return tuple(intel.live_rows(self.main.cfg))
+
+    def dims(self, view):
+        return 42, 1.8 + max(1, len(view))
+
+    def plan_for(self, frame, me):
+        if frame.get("kind") != "RACE":
+            self.plan_key = None
+            return {}
+        key = (intel.session_key(frame), intel.identity(frame, me), frame.get("max_laps"))
+        now = time.monotonic()
+        if getattr(self, "plan_key", None) != key:
+            self.plan_key, self.next_check, self.active = key, 0, {}
+            self.history = None
+        if now >= self.next_check and not (getattr(self, "reader", None) and self.reader.is_alive()):
+            self.next_check = now + 5
+            def load():
+                plan = intel.active_plan(frame, me)
+                if self.plan_key == key:
+                    self.active = plan
+                    if not plan and self.history is None and all(key[1]) and frame.get("track_len"):
+                        import yassno_strategy as strategy
+                        try:
+                            history = strategy.race_history(STATS_DIR,key[1])
+                        except (OSError,ValueError,TypeError,KeyError,ArithmeticError,AttributeError) as exc:
+                            print("Race history:",exc)
+                            history = {}
+                        if self.plan_key == key:
+                            self.history = history
+            self.reader = threading.Thread(target=load, daemon=True)
+            self.reader.start()
+        return self.active
+
+    def snapshot(self, frame, advice=None):
+        m = self.main
+        data, plan = {}, {}
+        me = self.me(frame)
+        values = {}
+        if me:
+            plan = self.plan_for(frame, me)
+            if m.cfg.get("radio_enabled") and radio.button(m.cfg.get("radio_contact")):
+                contact = m._m.radio.contact
+                if not plan and contact.auto and contact.auto["visits"] == (me.get("pitstops") or 0):
+                    plan = contact.auto
+                else:
+                    plan = contact.apply(plan, me)
+                if advice is None:
+                    advice = {}
+            n = m.cfg.get("live_samples", 5)
+            if n not in intel.WINDOWS:
+                n = 5
+            d = fuel_calc.compute(frame, 0., n, clean=True) if me.get("has_tel") and me.get("fuel") else None
+            data = dict(d or {})
+            rates = wear_tracker.per_lap(n) if len(wear_tracker.hist)>=2 else None
+            if (not plan or plan.get("auto")) and getattr(self,"history",None):
+                import yassno_strategy as strategy
+                rates = strategy.seed_history(frame,me,data,rates,self.history)
+            if data.get("n", 0) < 2 and not data.get("history"):
+                data["avg"] = data["stops"] = None
+            if data.get("left") is not None and m.cfg.get("live_extra") and frame.get("end_et") and not 0 < (frame.get("max_laps") or 0) < 100000:
+                data["left"] += 1
+                if data.get("avg") and data.get("cap"):
+                    data["stops"] = max(0, math.ceil((data["left"]*data["avg"] - data["fuel"])/data["cap"]))
+            marker = None
+            if frame.get("kind") == "RACE" and (advice is not None or "exit" in self._view):
+                group = sorted((car for car in frame["cars"] if (car.get("place") or 0)>0),
+                               key=lambda car: car["place"])
+                _, marker = m._m.intel.analyze(frame, group, me, n, True)
+            if advice is not None and (not plan or plan.get("auto")) and frame.get("kind")=="RACE":
+                advice["candidate"] = intel.auto_plan(frame, me, data, rates)
+            values = intel.live_values(frame, me, data, rates, plan, marker, advice)
+        return values, data, plan
+
+    def draw(self, frame):
+        m = self.main
+        c, cy = _card(self, "ТЕЛЕМЕТРИЯ")
+        me = self.me(frame)
+        values, data, _ = self.snapshot(frame)
+        if not me or not self._view:
+            c.create_text(14, self.rh*1.95, anchor="w", fill=DIM, font=m.small,
+                          text="Жду телеметрию" if not me else "Выберите показатели")
+            return
+        for i,k in enumerate(self._view):
+            y = int((1.95+i)*self.rh)
+            text = values.get(k, "—")
+            alert = (k == "balance" and text.startswith("-")) or (k == "pit" and text=="этот круг")
+            color = "#ff735e" if alert else ACCENT if k in ("pit","exit","balance","lap") else FG
+            label = intel.LIVE_ROWS[k][0]
+            if k=="avg":
+                label += " · история" if data.get("history") else f" · {data.get('n') or 0} кр."
+            while len(text)>2 and m.bold.measure(text) > self.width*.51:
+                text = text[:-2]+"…"
+            c.create_text(14,y,text=label,fill=DIM,font=m.small,anchor="w")
+            c.create_text(self.width-14,y,text=text,fill=color,font=m.bold,anchor="e")
+
+
 class EngineerWindow(SimpleWindow):
     POS, ON = ("radio_x", "radio_y"), "radio_enabled"
-    WIDTH, HEIGHT = 36, 4.5
+    WIDTH, HEIGHT = 40, 4.5
     OWN_ALPHA = True
+
+    def update_contact(self, frame, now):
+        m = self.main._m
+        r = m.radio
+        q = r.contact
+        me = self.me(frame)
+        bound = bool(radio.button(m.cfg.get("radio_contact")))
+        if not me or not r.session:
+            return
+        if not bound:
+            q.poll(now, False)
+            if frame.get("kind") != "RACE" or not m.cfg.get("radio_cat_strategy", True):
+                return
+        visits = me.get("pitstops") or 0
+        if any(p and p["visits"] != visits for p in (q.auto, q.declined, q.proposal)):
+            q.auto = q.proposal = q.declined = None
+            q.plan, q.auto_after, q.refresh = {}, 0, 0
+            if q.mode.startswith("auto") or q.mode == "estimate":
+                q.show("",now,0)
+        if q.auto and q.auto["target"] and (me.get("laps") or 0) >= q.auto["target"] and not intel.in_lane(me):
+            q.auto, q.plan, q.refresh, q.auto_after = None, {}, 0, 0
+        if q.mode == "auto" and (intel.in_lane(me) or me.get("finish")
+                or (q.proposal["target"] or q.proposal["laps"]) <= (me.get("laps") or 0)):
+            q.show("",now,0)
+        if q.accepted and (me.get("pitstops") or 0) != q.accepted[0][1]:
+            q.accepted = None
+        if q.mode == "offer" and (me.get("in_pits") or me.get("garage") or me.get("finish")
+                or (me.get("laps") or 0) >= q.offered[1] or (me.get("pitstops") or 0) != q.offered[0][1]):
+            q.show("", now, 0)
+        if now >= getattr(q, "refresh", 0) and (q.mode or frame.get("kind") == "RACE"):
+            q.refresh = now + (.5 if q.mode else 2.)
+            advice = {}
+            q.values, _, plan = m.live_engineer.snapshot(frame, advice)
+            candidate = advice.pop("candidate", {})
+            key = q.key(plan, me)
+            q.plan = plan
+            if plan and not plan.get("auto"):
+                q.auto = q.declined = None
+                if q.mode in ("auto","estimate"):
+                    q.show("",now,0)
+            elif frame.get("kind") == "RACE":
+                can_offer = (not r.caption and not r.player.busy and not m.hid(self.ON)
+                             and m.cfg.get("radio_cat_strategy", True)
+                             and not (getattr(m.live_engineer,"reader",None) and m.live_engineer.reader.is_alive()))
+                q.consider_auto(candidate, now, can_offer, bound)
+            if q.mode == "offer" and (key != q.offered[0] or advice.get("stop") != q.offered[1]):
+                q.show("", now, 0)
+            if (bound and advice and not q.mode and not q.tap and q.held is None and not q.accepted
+                    and (not q.offered or q.offered[0] != key) and not r.caption and not r.player.busy
+                    and not me.get("garage") and not me.get("in_pits") and not me.get("finish")
+                    and m.cfg.get("radio_cat_strategy", True) and not m.hid(self.ON)):
+                q.offered = key, advice["stop"], advice["gain"]
+                q.show("offer", now, 9, "offer")
+        if q.voice and not r.player.busy and not (r.caption and r.caption[0]>=5):
+            if not (r.muted or m.cfg.get("radio_text") or frame.get("kind") == "QUALIFYING"):
+                r.player.play(m.cfg, "strategy."+q.voice)
+            q.voice = ""
+
+    def detail(self, q, frame, me):
+        v = getattr(q, "values", {})
+        title = "Сводка"
+        tag = "КРУГ " + v.get("lap", "—")
+        keys = ("pit","range","wear","exit")
+        if q.mode == "menu":
+            return "Запрос инженеру", f"{q.index+1:02} / 06", [(t,"") for t in radio.TOPICS], "Нажми для выбора  ·  Удерживай для ответа"
+        if q.mode in ("auto","auto_yes","auto_no","estimate"):
+            p = q.proposal
+            if q.mode == "auto_no":
+                return "План оставлен" if q.auto else "Предложение пропущено", tag, [("Стратегия","Без изменений")], ""
+            title = {"auto":"Автостратегия","auto_yes":"План принят","estimate":"Прогноз стратегии"}[q.mode]
+            rows = [("Ближайший пит",f'{p["target"]}-й круг' if p["target"] else "Без остановок"),
+                    ("Остановок до финиша",str(p["count"])),("Причина" if p["target"] else "Учтено",p["reason"] if p["target"] else "Топливо и шины" if p["tyres"] else "Расход")]
+            if p.get("history"):
+                rows.append((f"История · {p['history']} кр.",f"{p['burn']:.2f} л/кр."))
+            return title, tag, rows, "Удерживай 1,2 с, чтобы принять" if q.mode=="auto" else ""
+        if q.mode in ("offer","accept","keep"):
+            key, stop, gain = q.offered
+            if q.mode == "offer":
+                return "Смена стратегии", "А → Б", [("Пит-стоп", f"{key[2]} → {stop} кр."), ("Прогноз выигрыша",f"≈ {gain:.1f} с")], "Удерживай 1,2 с, чтобы принять"
+            ok = q.mode == "accept"
+            return ("Меняем план" if ok else "Едем по плану"), tag, [("Пит-стоп",f"{stop if ok else key[2]} кр.")], ""
+        if q.mode == "answer":
+            title = radio.TOPICS[q.index]
+            if q.index in (3,4):
+                place = (me.get("place") or 0) + (-1 if q.index == 3 else 1)
+                other = next((c for c in frame["cars"] if c.get("place")==place and place>0), None)
+                if not other or not me.get("place"):
+                    return title, tag, [("Соперник","—")], ""
+                gap = intel.interval(me, other, frame.get("track_len") or 0, me.get("last") or me.get("best"))
+                return title, f"P{place}", [("Пилот",other.get("driver") or "—"),("Интервал", f"{abs(gap):.2f} с" if gap is not None else "—")], ""
+            if q.index == 5:
+                rows = [(label, fmt.format(frame[k]) if frame.get(k) is not None else "—") for label,k,fmt in
+                        (("Дождь","rain","{:.0%}"),("Воздух","air","{:.0f}°"),("Трасса","track_temp","{:.0f}°"))]
+                return title, tag, rows, ""
+            keys = (("plan","pit","window","add","exit"),("range","avg","balance","save"),("wear","life","finish","mix"))[q.index]
+        return title, tag, [(intel.LIVE_ROWS[k][0], v.get(k,"—")) for k in keys], ""
 
     def tick(self, frame, ver):
         m = self.main._m
-        message = m.radio.caption
-        text = message[2] if message else ""
+        r, q = m.radio, m.radio.contact
+        msg = r.caption
+        text = msg[2] if msg else ""
         if not m.locked:
             text = text or "Через два круга в боксы"
-        hidden = m.hid(self.ON) or (m.locked and
+        active = q.mode if frame and r.session and not (msg and msg[0]>=5) else ""
+        hidden = m.hid(self.ON) or (not active and m.locked and
                   (not text or not (m.cfg.get("radio_captions", True) or m.cfg.get("radio_text"))))
-        signature = (text, hidden, m.locked, m.radio.muted, m.op(self.ON, .94))
-        if self._sig == signature:
+        title, tag, rows, hint = ("Командная связь", "ТЕКСТ" if r.muted or m.cfg.get("radio_text") else "", [], "")
+        if active and not hidden:
+            title, tag, rows, hint = self.detail(q, frame, self.me(frame) or {})
+        bar = 0
+        if active in ("offer","auto","menu") and q.held is not None:
+            bar = min(1., round((time.monotonic()-q.held)/(1.2 if active in ("offer","auto") else .65),2))
+        kat = m.cfg.get("radio_pack")=="katya"
+        sig = (hidden,kat,title,tag,rows,hint,text,active,q.index,bar,m.op(self.ON,.94))
+        if self._sig == sig:
             return
-        self._sig = signature
-        m.apply_op(self.top, self.canvas, hidden, signature[-1])
+        self._sig = sig
+        m.apply_op(self.top, self.canvas, hidden, sig[-1])
         if hidden:
             return
-        sub = "ТЕКСТ" if m.cfg.get("radio_text") or m.radio.muted else "TEAM RADIO"
-        c, cy = _card(self, "КАТЯ" if m.cfg.get("radio_pack")=="katya" else "ПИЗДАБОЛ", sub)
-        c.create_text(14, (self.height + 2*cy)//2, anchor="w", width=max(40,self.width-28),
-                      text=text, fill=FG, font=self.main.bold)
+        c, h, w, f = self.canvas, self.rh, self.width, self.main
+        height = int(h*(2.5+len(rows)*1.12+bool(hint)*1.2 if rows else 4.7))
+        if self.height != height:
+            self.height = height
+            c.config(height=height)
+        c.delete("all")
+        accent = "#ffc265" if active in ("offer","auto") else "#d7fa74"
+        draw_rrect(c,0,0,w-1,height-1,max(1,self.R),fill=HDR_BG,outline=BORDER)
+        x = 14
+        try:
+            from yassno_radio_ui import portrait
+            size = int(h*1.52)
+            c.create_image(x,h*1.08,image=portrait(self,2 if kat else 0,size,circle=True),anchor="w")
+            x += size+10
+        except (ImportError,OSError,tk.TclError):
+            pass
+        def label(x,y,t,font,color=FG,anchor="w",**kw):
+            c.create_text(x,y,text=t,font=font,fill=color,anchor=anchor,**kw)
+        label(x,.65*h,("КАТЯ" if kat else "ПИЗДАБОЛ")+"  ·  TEAM RADIO",f.small,accent)
+        label(x,1.48*h,title,f.bold)
+        label(w-14,.65*h,tag,f.small,DIM,"e")
+        c.create_line(14,h*2.08,w-14,h*2.08,fill=BORDER)
+        if not rows:
+            label(14,h*3.32,text,f.bold,width=w-28)
+        for i,(name,val) in enumerate(rows):
+            y = h*(2.81+i*1.12)
+            selected = active=="menu" and q.index==i
+            if selected:
+                draw_rrect(c,8,y-h*.54,w-8,y+h*.54,5,fill=accent,outline="")
+            label(16,y,name,f.bold if selected else f.small,HDR_BG if selected else DIM)
+            while len(val)>2 and f.bold.measure(val)>w-44-f.small.measure(name):
+                val = val[:-2]+"…"
+            label(w-16,y,"›" if selected else val,f.bold,HDR_BG if selected else accent if i==0 else FG,"e")
+        if hint:
+            label(14,height-h*.77,hint,f.small,accent)
+        if bar:
+            c.create_rectangle(10,height-5,10+(w-20)*bar,height-2,fill=accent,outline="")
 
 
 class BobbleWindow(RelativeWindow):
@@ -7202,7 +7457,7 @@ class Overlay:
         self.intel = intel.RaceIntel()
         self.radio = radio.TeamRadio()
         for k, v in (("delta", True), ("alerts", True), ("tyres", False), ("pitplan", False), ("gaps", False), ("engine", False),
-                     ("sesstime", False), ("clock", False), ("speedo", False), ("radio_enabled", False), ("bobble", False), ("bobble_model", "pilot"), ("bobble_messages", True), ("laplog", False), ("micro", False), ("bestlap", False), ("aero", False), ("bestlap_hold", 6), ("bestlap_class", False), ("bestlap_plate", False), ("micro_n", 20), ("laplog_count", 5), ("laplog_best", True), ("laplog_delta", True),
+                     ("sesstime", False), ("clock", False), ("speedo", False), ("live_engineer", False), ("radio_enabled", False), ("bobble", False), ("bobble_model", "pilot"), ("bobble_messages", True), ("laplog", False), ("micro", False), ("bestlap", False), ("aero", False), ("bestlap_hold", 6), ("bestlap_class", False), ("bestlap_plate", False), ("micro_n", 20), ("laplog_count", 5), ("laplog_best", True), ("laplog_delta", True),
                      ("laplog_temp", True), ("laplog_ref", "prev"), ("laplog_newest", True), ("speedo_view", "arc"), ("speedo_max", 340), ("st_session", True), ("st_timer", True), ("st_clock", True),
                      ("lmu_menu_hide", True), ("map_pit", True), ("map_turns", True), ("map_brake", True), ("st_poscol", True), ("st_battle", True), ("st_pitinfo", True), ("st_radio", True),
                      ("delta_show_session", True), ("delta_show_mine", True), ("delta_show_pred", True)):
@@ -7236,7 +7491,7 @@ class Overlay:
         self.canvas.pack()
         self._h = 0
         self.rel = self.ped = self.map = self.radar = self.weather = self.lights = self.limiter = self.fuel = None
-        self.delta = self.alerts = self.tyres = self.pitplan = self.gaps = self.engine = self.sesstime = self.clock = self.speedo = self.radio_enabled = self.bobble = self.laplog = self.micro = self.bestlap = None
+        self.delta = self.alerts = self.tyres = self.pitplan = self.gaps = self.engine = self.sesstime = self.clock = self.speedo = self.live_engineer = self.radio_enabled = self.bobble = self.laplog = self.micro = self.bestlap = None
         self.subs = []                                   # дополнительные окна: релатив, ввод
         self.rebuild()
         cfg.setdefault("rel_x", cfg["x"] + self.width + 24)      # по умолчанию — справа от таблицы
@@ -7315,7 +7570,7 @@ class Overlay:
         self.new_vars = {}
         for key, label in (("delta", "Дельта к лучшему кругу"), ("alerts", "Предупреждения"),
                            ("tyres", "Шины и тормоза"), ("pitplan", "Пит-стоп и стинт"), ("gaps", "Соперники: гэпы и тренд"),
-                           ("engine", "Двигатель и расход"), ("sesstime", "Таймер сессии"), ("clock", "Локальное время"), ("radio_enabled", "Голосовой инженер"), ("bobble", "Болванчик на приборке"), ("speedo", "Спидометр"), ("laplog", "Журнал кругов"), ("micro", "Микро-сектора"), ("bestlap", "Лучший круг гонки"), ("aero", "Потеря прижима")):
+                           ("engine", "Двигатель и расход"), ("sesstime", "Таймер сессии"), ("clock", "Локальное время"), ("live_engineer", "Постоянная телеметрия"), ("radio_enabled", "Гоночный инженер"), ("bobble", "Болванчик на приборке"), ("speedo", "Спидометр"), ("laplog", "Журнал кругов"), ("micro", "Микро-сектора"), ("bestlap", "Лучший круг гонки"), ("aero", "Потеря прижима")):
             self.new_vars[key] = tk.BooleanVar(value=bool(cfg.get(key)))
             self.menu.add_checkbutton(label=label, variable=self.new_vars[key],
                                       command=lambda k=key: self._toggle_sub(getattr(self, k), self.new_vars[k]))
@@ -7448,6 +7703,10 @@ class Overlay:
         self.speedo.fit_on_screen()
         cfg.setdefault("bobble_x", max(0, r.winfo_screenwidth() // 2 - bobble.SIZE // 2))
         cfg.setdefault("bobble_y", max(0, r.winfo_screenheight() - bobble.SIZE - 72))
+        cfg.setdefault("live_x", max(0, r.winfo_screenwidth()-440))
+        cfg.setdefault("live_y", 170)
+        self.live_engineer = LiveEngineerWindow(self)
+        self.live_engineer.fit_on_screen()
         cfg.setdefault("radio_x", max(0, r.winfo_screenwidth() // 2 - 160))
         cfg.setdefault("radio_y", 90)
         self.radio_enabled = EngineerWindow(self)
@@ -7471,7 +7730,7 @@ class Overlay:
         self.aero = AeroWindow(self)
         self.aero.fit_on_screen()
         self.subs = [self.rel, self.ped, self.map, self.radar, self.weather, self.lights, self.limiter, self.fuel,
-                     self.delta, self.alerts, self.tyres, self.pitplan, self.gaps, self.engine, self.sesstime, self.clock, self.speedo, self.radio_enabled, self.bobble, self.laplog, self.micro, self.bestlap, self.aero]
+                     self.delta, self.alerts, self.tyres, self.pitplan, self.gaps, self.engine, self.sesstime, self.clock, self.speedo, self.live_engineer, self.radio_enabled, self.bobble, self.laplog, self.micro, self.bestlap, self.aero]
         self.perf = None
         if PROFILE:
             self.perf = PerfProbe(PROFILE_GAME)
@@ -7887,6 +8146,7 @@ class Overlay:
                         sesstime_x=self.cfg["x"], sesstime_y=max(0, self.cfg["y"] - 90),
                         clock_x=self.cfg["x"] + self.sesstime.width + 16, clock_y=max(0, self.cfg["y"] - 90),
                         speedo_x=self.cfg["x"], speedo_y=max(0, self.cfg["y"] - 330),
+                        live_x=max(0,self.root.winfo_screenwidth()-440), live_y=170,
                         radio_x=max(0,self.root.winfo_screenwidth()//2-self.radio_enabled.width//2), radio_y=90,
                         bobble_x=max(0, self.root.winfo_screenwidth() // 2 - self.bobble.width // 2),
                         bobble_y=max(0, self.root.winfo_screenheight() - self.bobble.height - 72),
@@ -8179,7 +8439,7 @@ class Overlay:
     def poll_keys(self):
         if getattr(self, "_hk", None) is None:
             self._radio_buttons = {key: radio.button(self.cfg.get("radio_" + key))
-                                   for key in ("mute", "repeat")} if self.cfg.get("radio_enabled") else {}
+                                   for key in ("mute", "repeat", "contact")} if self.cfg.get("radio_enabled") else {}
             self._radio_buttons = {k:v for k,v in self._radio_buttons.items() if v}
             self._radio_down = set(self._radio_buttons.values())
             self._wheel = settings.standings_button(self.cfg)
@@ -8208,7 +8468,10 @@ class Overlay:
         if self._radio_buttons:
             pressed = joy_state(tuple({d for d, _ in self._radio_buttons.values()}))
             for action, pair in self._radio_buttons.items():
-                if pair in pressed and pair not in self._radio_down:
+                if action == "contact":
+                    if self.radio.session:
+                        self.radio.contact.poll(time.monotonic(), pair in pressed)
+                elif pair in pressed and pair not in self._radio_down:
                     self.radio.control(action)
             self._radio_down = pressed
         self.root.after(35 if self._wheel or self._radio_buttons else 80, self.poll_keys)
@@ -8636,7 +8899,7 @@ class Overlay:
                 mode = settings.column_mode(cf, k)
                 var.set(mode if k in settings.STAND_DETAILS else mode != "off")
         if any(k.startswith("radio_") for k in ks):
-            if ks & {"radio_pack", "radio_explicit", "radio_text", "radio_enabled", "radio_captions"}:
+            if ks & {"radio_pack", "radio_explicit", "radio_text", "radio_enabled", "radio_captions", "radio_contact"}:
                 self.radio.reset()
             self._hk = None
         if ks & {"hotkeys", "stand_wheel"}:
@@ -9307,6 +9570,8 @@ class Overlay:
                 try:
                     valid = frame if ok_ and time.time() - ts_ < 1.5 else None
                     self.radio.tick(self.cfg, valid, fuel_calc, time.monotonic())
+                    if self.cfg.get("radio_enabled") and valid:
+                        self.radio_enabled.update_contact(valid, time.monotonic())
                 except Exception as exc:
                     if not getattr(self, "_radio_error", False):
                         self._radio_error = True
@@ -9320,7 +9585,7 @@ class Overlay:
                     brake_tracker.update(frame)
                     stint_tracker.update(frame)
                     lap_log.update(frame)
-                    if (self.cfg.get("standings", True) and self.stand_mode() != "ticker"
+                    if self.cfg.get("live_engineer") or (self.cfg.get("radio_enabled") and self.cfg.get("radio_contact")) or (self.cfg.get("standings", True) and self.stand_mode() != "ticker"
                             and (self.cfg.get("st_pit_exit") or any(settings.column_mode(self.cfg, k) != "off"
                                                                   for k in settings.PACE_COLUMNS))):
                         self.intel.update(frame, self.cfg)

@@ -12,7 +12,7 @@ DEFAULTS = {
     "radio_enabled": False, "radio_pack": "pizdabol", "radio_mode": 1,
     "radio_volume": 80, "radio_device": "", "radio_fx": False, "radio_strength": 65,
     "radio_frequency": 50, "radio_explicit": False, "radio_captions": True,
-    "radio_text": False, "radio_mute": "", "radio_repeat": "",
+    "radio_text": False, "radio_mute": "", "radio_repeat": "", "radio_contact": "",
     **{"radio_cat_" + group: True for group in CATEGORIES}
 }
 
@@ -159,6 +159,119 @@ class SessionCalls:
         return result
 
 
+TOPICS = ("Стратегия", "Топливо", "Шины", "Соперник впереди", "Соперник сзади", "Погода")
+
+
+class Contact:
+    """One wheel button. A hold always starts after the prompt appears."""
+    def __init__(self):
+        self.mode = self.voice = ""
+        self.index = self.deadline = self.tap = 0
+        self.held = self.accepted = self.offered = None
+        self.ready = False
+        self.auto = self.proposal = self.declined = None
+        self.plan = None
+
+    def show(self, mode, now, duration, voice=""):
+        self.mode, self.deadline = mode, now + duration
+        self.tap, self.held, self.voice = 0, None, voice
+
+    def consider_auto(self, candidate, now, available, bound):
+        if self.mode == "auto":
+            if not candidate or self.signature(candidate) != self.signature(self.proposal):
+                self.show("", now, 0)
+            return
+        if not candidate or self.mode or self.tap or self.held is not None or not available:
+            return
+        for old in (self.auto, self.declined):
+            if not old:
+                continue
+            if self.signature(candidate) == self.signature(old):
+                return
+            if (candidate["target"] and old["target"] and candidate["count"] == old["count"]
+                    and candidate["reason"] == old["reason"]
+                    and 0 < candidate["target"]-old["target"] < 2):
+                return
+        if now < getattr(self, "auto_after", 0) and candidate["reason"] not in ("Прокол","Повреждение"):
+            return
+        self.auto_after = now+45
+        self.proposal = candidate
+        self.refresh = now+.5
+        if bound:
+            self.show("auto",now,9,"status")
+        else:
+            self.declined = candidate
+            self.show("estimate",now,9,"status")
+
+    @staticmethod
+    def signature(plan):
+        return plan["visits"], plan["target"], plan["count"], plan["reason"]
+
+    def auto_decision(self, now, accept):
+        if accept:
+            self.plan = self.auto = self.proposal
+            self.refresh = 0
+        else:
+            self.declined = self.proposal
+        self.show("auto_yes" if accept else "auto_no", now, 3,
+                  "accept" if accept else "keep" if self.auto else "")
+
+    def poll(self, now, down):
+        if self.mode and now >= self.deadline:
+            if self.mode == "auto":
+                self.auto_decision(now, False)
+            elif self.mode == "offer":
+                self.show("keep", now, 3, "keep")
+            else:
+                self.show("", now, 0)
+        if self.tap and now >= self.tap and self.held is None:
+            self.show("brief", now, 4.5, "brief")
+        if down:
+            if self.ready:
+                self.ready, self.held = False, now
+            if self.held is not None:
+                if self.mode == "auto" and now-self.held >= 1.2:
+                    self.auto_decision(now, True)
+                elif self.mode == "offer" and now-self.held >= 1.2:
+                    self.accepted = self.offered
+                    self.refresh = 0
+                    self.show("accept", now, 3, "accept")
+                elif self.mode == "menu" and now-self.held >= .65:
+                    self.show("answer", now, 4.5, "status" if self.index == 0 else "brief")
+            return
+        self.ready = True
+        if self.held is None:
+            return
+        self.held = None
+        if self.mode == "menu":
+            self.index = (self.index+1) % len(TOPICS)
+            self.deadline = now+6
+        elif self.mode == "auto":
+            self.auto_decision(now, False)
+        elif self.mode == "offer":
+            self.show("keep", now, 3, "keep")
+        elif self.tap:
+            self.index = 0
+            self.show("menu", now, 6)
+        else:
+            self.tap = now+.31
+
+    @staticmethod
+    def key(plan, me):
+        i = int(me.get("pitstops") or 0)
+        stops = plan.get("stops") or []
+        if 0 <= i < len(stops):
+            return plan.get("number", 1), i, stops[i][0]
+
+    def apply(self, plan, me):
+        if self.accepted and self.accepted[0] == self.key(plan, me):
+            stops = list(plan["stops"])
+            i = self.accepted[0][1]
+            stops[i] = [self.accepted[1], *stops[i][1:]]
+            return dict(plan, stops=stops)
+        return plan
+
+
 class TeamRadio:
     def __init__(self):
         self.player = Player()
@@ -182,6 +295,7 @@ class TeamRadio:
         self.session = None
         self.elapsed = -1
         self.plan = PlanSource()
+        self.contact = Contact()
 
     def control(self, action):
         if action == "mute":
@@ -297,7 +411,11 @@ class TeamRadio:
         if not self.player.busy and now >= self.until:
             self.caption = self.current = None
         fuel = fuel_calc.compute(frame, 0., cfg.get("fuel_avg", 5)) if cfg.get("radio_cat_fuel",True) else None
-        events = self.detector.detect(frame, me, cfg, now, fuel, self.plan)
+        source = self.plan
+        if self.contact.plan is not None or self.contact.accepted:
+            from types import SimpleNamespace
+            source = SimpleNamespace(plan=self.contact.apply(self.contact.plan if self.contact.plan is not None else source.plan, me))
+        events = self.detector.detect(frame, me, cfg, now, fuel, source)
         if kind in PRACTICE:
             events = self.calls.practice(events, cue)
             if intel.in_lane(me) or self.calls.ended:

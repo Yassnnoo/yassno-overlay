@@ -100,7 +100,7 @@ def _preload_pil():
 
 threading.Thread(target=_preload_pil, daemon=True).start()
 
-APP_VERSION = "4.1.1"
+APP_VERSION = "4.1.2"
 HERE = os.path.dirname(os.path.abspath(__file__))
 OVERLAY = os.path.join(HERE, "yassno_overlay.py")
 PROFILES = os.path.join(HERE, "profiles")
@@ -118,7 +118,7 @@ ELEMENTS = [("standings", "Таблица (стендинг)"), ("relative", "Р
             ("weather", "Погода"), ("lights", "Стартовые огни"), ("limiter", "Пит-лимитер"),
             ("fuel", "Топливный калькулятор"), ("delta", "Дельта к лучшему кругу"), ("alerts", "Предупреждения"),
             ("tyres", "Шины и тормоза"), ("pitplan", "Пит-стоп и стинт"), ("gaps", "Соперники: гэпы и тренд"),
-            ("engine", "Двигатель и расход"), ("aero", "Потеря прижима"), ("sesstime", "Таймер сессии"), ("clock", "Локальное время"), ("radio_enabled", "Голосовой инженер"), ("bobble", "Болванчик на приборке"), ("speedo", "Спидометр"), ("laplog", "Журнал кругов"), ("micro", "Микро-сектора дельты"), ("bestlap", "Лучший круг гонки")]
+            ("engine", "Двигатель и расход"), ("aero", "Потеря прижима"), ("sesstime", "Таймер сессии"), ("clock", "Локальное время"), ("live_engineer", "Постоянная телеметрия"), ("radio_enabled", "Гоночный инженер"), ("bobble", "Болванчик на приборке"), ("speedo", "Спидометр"), ("laplog", "Журнал кругов"), ("micro", "Микро-сектора дельты"), ("bestlap", "Лучший круг гонки")]
 PRESETS = [("Эндуро", ("standings", "relative", "trackmap", "weather", "fuel", "delta", "alerts", "tyres", "pitplan", "gaps", "engine", "sesstime", "limiter", "laplog", "bestlap")),
            ("Спринт", ("standings", "relative", "pedals", "shiftlight", "trackmap", "radar", "lights", "limiter", "fuel", "delta", "alerts", "tyres", "laplog", "bestlap")),
            ("Для стрима", ("standings", "pedals", "trackmap", "weather", "delta", "alerts", "sesstime", "clock", "speedo", "bestlap")),
@@ -129,11 +129,11 @@ PAGES = [("general", "Раскладка и вид", None), ("standings", "Та�
          ("weather", "Погода", "weather"), ("lights", "Стартовые огни", "lights"), ("limiter", "Пит-лимитер", "limiter"),
          ("fuel", "Топливо", "fuel"), ("delta", "Дельта", "delta"), ("alerts", "Предупреждения", "alerts"),
          ("tyres", "Шины и тормоза", "tyres"), ("pitplan", "Пит-стоп и стинт", "pitplan"), ("gaps", "Соперники", "gaps"), ("engine", "Двигатель и расход", "engine"), ("aero", "Потеря прижима", "aero"),
-         ("laplog", "Журнал кругов", "laplog"), ("micro", "Микро-сектора", "micro"), ("bestlap", "Лучший круг гонки", "bestlap"), ("sesstime", "Таймер сессии", "sesstime"), ("clock", "Локальное время", "clock"), ("radio_enabled", "Голосовой инженер", "radio_enabled"), ("bobble", "Болванчик на приборке", "bobble"), ("speedo", "Спидометр", "speedo"),
+         ("laplog", "Журнал кругов", "laplog"), ("micro", "Микро-сектора", "micro"), ("bestlap", "Лучший круг гонки", "bestlap"), ("sesstime", "Таймер сессии", "sesstime"), ("clock", "Локальное время", "clock"), ("live_engineer", "Постоянная телеметрия", "live_engineer"), ("radio_enabled", "Гоночный инженер", "radio_enabled"), ("bobble", "Болванчик на приборке", "bobble"), ("speedo", "Спидометр", "speedo"),
          ("apps", "Доп. программы", None)]
 PAGE_GROUPS = [("", ("general",)), ("Таблицы", ("standings", "relative", "gaps")),
                ("Машина", ("pedals", "speedo", "bobble", "delta", "micro", "fuel", "tyres", "engine", "aero", "limiter", "pitplan")),
-               ("Трасса", ("trackmap", "radar", "weather", "lights")), ("Информация", ("laplog", "radio_enabled", "bestlap", "alerts", "sesstime", "clock"))]
+               ("Трасса", ("trackmap", "radar", "weather", "lights")), ("Информация", ("laplog", "live_engineer", "radio_enabled", "bestlap", "alerts", "sesstime", "clock"))]
 PAGE_WORDS = {"general": "шрифт цвета тема светлая тёмная стиль окон раскладки наборы пресеты эндуро спринт стрим минимум прозрачность",
               "standings": "тайминг стендинг позиции колонки шины ирейтинг лидер круг", "relative": "релатив соседи впереди сзади гэпы",
               "pedals": "руль педали газ тормоз сцепление передача шифт лайт обороты", "trackmap": "карта трасса ветер направление",
@@ -141,7 +141,7 @@ PAGE_WORDS = {"general": "шрифт цвета тема светлая тёмн
               "lights": "старт огни светофор", "limiter": "пит лимитер скорость пит-лейн", "fuel": "топливо бензин расход круги хватит",
               "delta": "дельта лучший круг сектора прогноз", "alerts": "флаги штраф предупреждения жёлтый синий", "tyres": "шины тормоза износ температура",
               "pitplan": "пит-стоп стинт заправка замена", "gaps": "соперники гэпы тренд отрыв", "engine": "двигатель расход энергия температура масла", "aero": "аэродинамика прижим повреждения крылья",
-              "radio_enabled": "голос инженер рация радио team radio пиздабол", "bobble": "игрушка фигурка голова болванчик пилот механик кот пёс робот утка лис космонавт подсказки",
+              "live_engineer": "стратегия топливо шины износ пит", "radio_enabled": "гоночный голосовой инженер рация радио team radio пиздабол", "bobble": "игрушка фигурка голова болванчик пилот механик кот пёс робот утка лис космонавт подсказки",
               "sesstime": "таймер сессии до финиша осталось", "clock": "время часы локальное", "speedo": "спидометр скорость циферблат стрелка тахометр дуга", "laplog": "журнал кругов время круга лучший дельта температура лап лог", "bestlap": "лучший круг гонки рекорд быстрый круг фиолетовый всплывает", "micro": "микро сектора плашки куски круга фиолетовый зелёный жёлтый"}
 STEAM_IDS = {"lmu": "2399420", "rf2": "365960", "iracing": "266410"}           # запуск игр через Steam, если путь к игре не задан
 COMPANIONS = [("racelab", "RaceLab"), ("simhub", "SimHub"), ("crewchief", "Crew Chief"), ("tradingpaints", "Trading Paints")]
@@ -193,7 +193,7 @@ PAGE_COLORS = {"general": list(THEME_NAMES), "standings": ["accent", "text", "di
                "trackmap": ["panel", "border", "text"], "radar": ["accent"], "weather": ["panel", "text", "dim"],
                "lights": [], "limiter": [], "fuel": ["panel", "text", "dim"], "apps": [],
                "delta": ["panel", "text"], "alerts": [], "tyres": ["panel", "text", "dim"], "pitplan": ["panel", "text", "dim"],
-                "radio_enabled": [], "bobble": [],
+                "live_engineer": ["panel", "text", "dim"], "radio_enabled": [], "bobble": [],
                "gaps": ["panel", "text", "dim"], "engine": ["panel", "text", "dim"], "aero": ["panel", "text", "dim"], "sesstime": ["panel", "text", "dim"], "clock": ["panel", "text", "dim"], "speedo": ["panel", "text", "dim", "accent"], "laplog": ["panel", "text", "dim", "accent", "background"], "micro": ["panel", "dim"], "bestlap": ["text", "dim"]}
 PAGE_NOTES = {
     "apps": "Программы, которые запускаются вместе с оверлеем этой игры (например, RaceLab, SimHub, Crew Chief). Для каждой игры свой набор.",
@@ -216,7 +216,7 @@ PAGE_NOTES = {
     "bestlap": "Прозрачная надпись без подложки. Появляется на несколько секунд, когда в гонке кто-то (или ты) обновляет лучший круг: время, пилот, номер, класс и на сколько быстрее прежнего рекорда. Потом плавно исчезает. Работает только в гонке.",
     "micro": "Круг режется на равные куски (по умолчанию 20). Цвета как в F1: фиолетовый — лучший кусок среди всех машин твоего класса, зелёный — твой личный лучший, жёлтый — хуже твоего лучшего. Куски, которых ещё не проехали, показывают результат прошлого круга бледнее. Круги с заездом в боксы не считаются.",
     "laplog": "Таблица последних кругов: номер, время, разница с прошлым (или лучшим) кругом и температура трассы, внизу — лучший круг сессии. Количество кругов, колонки и порядок настраиваются ниже.",
-    "radio_enabled": "Нажми на портрет, чтобы узнать об инженере. Доступны Пиздабол и Катя.",
+    "live_engineer": "Запас топлива, ресурс шин и план остановок.", "radio_enabled": "Нажми на портрет, чтобы узнать об инженере. Доступны Пиздабол и Катя.",
     "bobble": "Выбери фигурку. В демо она проходит поворот, тормозит и заезжает на поребрик. В игре подсказки появляются по телеметрии.",
     "speedo": "Скорость, передача и обороты. Виды: дуга оборотов, круглый циферблат со стрелкой, тахометр, лента светодиодов, цифровой и минимальный. Выбор вида ниже.",
     "clock": "Реальное время на вашем компьютере крупными цифрами. Удобно, чтобы не терять счёт времени в длинной гонке.",
@@ -246,6 +246,8 @@ MODES = {"stand_mode": [("table", "Таблица"), ("compact", "Компакт
                        ("accent", "Акцент: метка и рамка цвета акцента")],
          "map_style": [("classic", "Минимализм: тёмная лента"), ("black", "Чёрная, как в RaceLab"),
                        ("white", "Белая трасса")],
+         "live_view": [("full","Полный"),("compact","Компактный"),("minimal","Минимальный")],
+         "live_samples": [(3,"3 круга"),(5,"5 кругов"),(10,"10 кругов")],
          "radio_mode": list(enumerate(radio.MODES)),
          "bobble_model": bobble.FIGURES,
          "speedo_view": [("arc", "Дуга оборотов и скорость"), ("dial", "Круглый циферблат со стрелкой"),
@@ -619,13 +621,13 @@ REL_COLS = [("pos", "Позиция"), ("num", "Номер"), ("tag", "Метк�
 WX_CARDS = [("track", "Температура трассы"), ("air", "Температура воздуха"), ("wet", "Влажность трассы"), ("rain", "Осадки")]
 OP_DEFAULT = {"standings": 0.94, "relative": 0.94, "pedals": 0.94, "trackmap": 0.6, "radar": 1.0,
               "weather": 0.94, "lights": 1.0, "limiter": 1.0, "fuel": 0.94, "delta": 0.94, "alerts": 1.0,
-              "tyres": 0.94, "pitplan": 0.94, "gaps": 0.94, "engine": 0.94, "aero": 0.94, "sesstime": 0.94, "clock": 0.94, "radio_enabled": 0.94, "bobble": 1.0, "speedo": 0.94, "laplog": 0.94, "micro": 0.94, "bestlap": 1.0}
+              "tyres": 0.94, "pitplan": 0.94, "gaps": 0.94, "engine": 0.94, "aero": 0.94, "sesstime": 0.94, "clock": 0.94, "live_engineer": 0.94, "radio_enabled": 0.94, "bobble": 1.0, "speedo": 0.94, "laplog": 0.94, "micro": 0.94, "bestlap": 1.0}
 SCALE_KEYS = {"standings": "scale_standings", "relative": "scale_relative", "pedals": "scale_pedals", "weather": "scale_weather", "lights": "scale_lights",
               "limiter": "scale_limiter", "trackmap": "map_scale", "radar": "radar_scale", "fuel": "fuel_scale",
-              "delta": "scale_delta", "alerts": "scale_alerts", "tyres": "scale_tyres", "pitplan": "scale_pitplan", "gaps": "scale_gaps", "engine": "scale_engine", "aero": "scale_aero", "sesstime": "scale_sesstime", "clock": "scale_clock", "radio_enabled": "scale_radio_enabled", "bobble": "scale_bobble", "speedo": "scale_speedo", "laplog": "scale_laplog", "micro": "scale_micro", "bestlap": "scale_bestlap"}
+              "delta": "scale_delta", "alerts": "scale_alerts", "tyres": "scale_tyres", "pitplan": "scale_pitplan", "gaps": "scale_gaps", "engine": "scale_engine", "aero": "scale_aero", "sesstime": "scale_sesstime", "clock": "scale_clock", "live_engineer": "scale_live_engineer", "radio_enabled": "scale_radio_enabled", "bobble": "scale_bobble", "speedo": "scale_speedo", "laplog": "scale_laplog", "micro": "scale_micro", "bestlap": "scale_bestlap"}
 SCALE_DEFAULT = {"scale_standings": 1.0, "scale_relative": 1.0, "scale_pedals": 1.0, "scale_weather": 1.0, "scale_lights": 1.0, "scale_limiter": 1.0,
                  "map_scale": 1.0, "radar_scale": 1.0, "fuel_scale": 0.8, "scale_delta": 1.0, "scale_alerts": 1.0,
-                 "scale_tyres": 1.0, "scale_pitplan": 1.0, "scale_gaps": 1.0, "scale_engine": 1.0, "scale_aero": 1.0, "scale_sesstime": 1.0, "scale_clock": 1.0, "scale_radio_enabled": 1.0, "scale_bobble": 1.0, "scale_speedo": 1.0, "scale_laplog": 1.0, "scale_micro": 1.0, "scale_bestlap": 1.0}
+                 "scale_tyres": 1.0, "scale_pitplan": 1.0, "scale_gaps": 1.0, "scale_engine": 1.0, "scale_aero": 1.0, "scale_sesstime": 1.0, "scale_clock": 1.0, "scale_live_engineer": 1.0, "scale_radio_enabled": 1.0, "scale_bobble": 1.0, "scale_speedo": 1.0, "scale_laplog": 1.0, "scale_micro": 1.0, "scale_bestlap": 1.0}
 DEFAULTS = {**{k: True for k, _ in ELEMENTS}, "font": 13, "family": "", "rows": 12,
             "hide_garage": True, "class_only": False, **SCALE_DEFAULT, **{"op_" + k: v for k, v in OP_DEFAULT.items()},
             "radar_range": 40, "fuel_reserve": 0.0, "ve_reserve": 0.0, "fuel_pit_laps": 1.0, "fuel_avg": 5,
@@ -640,6 +642,8 @@ DEFAULTS.update({"panel_renderer": "rust", "map_ir_svg": True, "weather_view": "
                  **{"hg_" + k: True for k, _ in ELEMENTS if k not in ("standings", "shiftlight")},
                  **{"ht_" + k: True for k, _ in ELEMENTS if k != "shiftlight"}})
 DEFAULTS.update(radio.DEFAULTS)
+DEFAULTS.update(live_engineer=False, live_view="full", live_samples=5, live_extra=False)
+DEFAULTS.update({"live_"+k: True for k in intel.LIVE_ROWS})
 DEFAULTS.update({"st_pit_exit": False, "st_pit_loss": 0.0, "st_pace_n": 5, "st_intel_configured": False})
 DEFAULTS.update({"tyres": False, "pitplan": False, "gaps": False, "engine": False, "aero": False, "engine_view": "table", "delta_sec_bar": True,
                  "sesstime": False, "clock": False, "speedo": False, "bobble": False, "bobble_model": "pilot", "bobble_messages": True, "laplog": False, "micro": False, "bestlap": False, "bestlap_hold": 6, "bestlap_class": False, "bestlap_plate": False, "micro_n": 20, "laplog_count": 5, "laplog_best": True, "laplog_delta": True, "laplog_temp": True,
@@ -647,7 +651,7 @@ DEFAULTS.update({"tyres": False, "pitplan": False, "gaps": False, "engine": Fals
                  "win_style": "classic", "theme_mode": "dark", "opacity_mode": "background", "op_all": 0.94, "lmu_menu_hide": True})        # эти панели по умолчанию выключены
 POS_KEYS = ["x", "y", "rel_x", "rel_y", "ped_x", "ped_y", "map_x", "map_y", "radar_x", "radar_y",
             "wx_x", "wx_y", "lights_x", "lights_y", "lim_x", "lim_y", "fuel_x", "fuel_y",
-            "delta_x", "delta_y", "alerts_x", "alerts_y", "tyres_x", "tyres_y", "pitplan_x", "pitplan_y", "gaps_x", "gaps_y", "engine_x", "engine_y", "sesstime_x", "sesstime_y", "clock_x", "clock_y", "speedo_x", "speedo_y", "radio_x", "radio_y", "bobble_x", "bobble_y", "laplog_x", "laplog_y", "micro_x", "micro_y", "bestlap_x", "bestlap_y", "aero_x", "aero_y"]
+            "delta_x", "delta_y", "alerts_x", "alerts_y", "tyres_x", "tyres_y", "pitplan_x", "pitplan_y", "gaps_x", "gaps_y", "engine_x", "engine_y", "sesstime_x", "sesstime_y", "clock_x", "clock_y", "speedo_x", "speedo_y", "live_x", "live_y", "radio_x", "radio_y", "bobble_x", "bobble_y", "laplog_x", "laplog_y", "micro_x", "micro_y", "bestlap_x", "bestlap_y", "aero_x", "aero_y"]
 RADAR_RANGES = [15, 20, 30, 40, 60, 80, 120]
 RESERVES = ["0", "0.5", "1", "2"]
 
@@ -2897,7 +2901,7 @@ TIPS = {
     "Сравнивать": "С каким кругом сравнивается текущий: лучшим или предыдущим.",
     "Зелёный горит, секунд": "Сколько секунд после старта горят зелёные огни.",
 }
-NAV_ICONS = {"general": "⚙", "standings": "≡", "relative": "⇅", "gaps": "⚔", "pedals": "◔", "radio_enabled": "◉", "bobble": "♟", "speedo": "◎", "delta": "Δ",
+NAV_ICONS = {"general": "⚙", "standings": "≡", "relative": "⇅", "gaps": "⚔", "pedals": "◔", "live_engineer": "◈", "radio_enabled": "◉", "bobble": "♟", "speedo": "◎", "delta": "Δ",
              "micro": "▦", "bestlap": "★", "fuel": "◍", "tyres": "◐", "engine": "✦", "aero": "⇩", "limiter": "⚑", "pitplan": "⏱", "trackmap": "⌖",
              "radar": "◉", "weather": "☁", "lights": "●", "laplog": "☰", "alerts": "⚠", "sesstime": "◷", "clock": "◷"}
 NAV_TIPS = {
@@ -2909,7 +2913,7 @@ NAV_TIPS = {
     "delta": "Разница времени с лучшим кругом по ходу круга.", "alerts": "Флаги, штрафы и последний круг.",
     "tyres": "Износ и температура шин и тормозов.", "pitplan": "План пит-стопа и темп стинта.",
     "gaps": "Отрыв до соперников спереди и сзади и тренд.", "engine": "Температуры двигателя и расход.", "aero": "Оценка потерь аэродинамики.",
-    "radio_enabled": "Командная радиосвязь и подсказки во время заезда.",
+    "live_engineer": "Расход, прогноз износа и окно пит-стопа.", "radio_enabled": "Командная радиосвязь и подсказки во время заезда.",
     "bobble": "Восемь фигурок с подвижной головой и подсказками на трассе.",
     "bestlap": "Всплывающий лучший круг гонки: время и кто проехал.", "sesstime": "Сколько осталось до конца сессии.", "clock": "Локальное время ПК.", "speedo": "Спидометр: шесть видов приборов.", "laplog": "Последние круги с дельтой и температурой, плюс лучший круг.",
 }
@@ -3511,6 +3515,61 @@ class StatusChip(tk.Canvas):
             self.itemconfigure("dot", fill=mix(col, "#ffffff", 0.35 * (1.0 - ph) ** 2))
         except tk.TclError:
             pass
+
+
+class PanelSlider(tk.Canvas):
+    """The scroll mirror copies the same three canvas shapes as the live control."""
+    def __init__(self,parent,var,lo,hi,command):
+        super().__init__(parent,width=104,height=18,bg=UI_PANEL,bd=0,highlightthickness=0,
+                         cursor="hand2",takefocus=True)
+        self.var,self.lo,self.hi,self.command = var,lo,hi,command
+        self.bind("<Button-1>",self.drag)
+        self.bind("<B1-Motion>",self.drag)
+        for key in ("Left","Right","Up","Down","Home","End"):
+            self.bind("<"+key+">",self.key)
+        for event in ("<Configure>","<FocusIn>","<FocusOut>"):
+            self.bind(event,self.draw)
+        self.trace_id = var.trace_add("write",self.draw)
+        self.bind("<Destroy>",lambda e: var.trace_remove("write",self.trace_id))
+        ACCENT_DRAWN.add(self)
+        self.draw()
+
+    def set_value(self,value):
+        value = max(self.lo,min(self.hi,value))
+        if isinstance(self.var,tk.IntVar):
+            value = round(value)
+        self.var.set(value)
+        if self.command:
+            self.command(str(value))
+
+    def drag(self,event):
+        if event.type == tk.EventType.ButtonPress:
+            self.focus_set()
+        self.set_value(self.lo+(self.hi-self.lo)*(event.x-4)/max(1,self.winfo_width()-8))
+        return "break"
+
+    def key(self,event):
+        step = 1 if self.hi-self.lo>10 else .01
+        if event.keysym in ("Home","End"):
+            self.set_value(self.lo if event.keysym=="Home" else self.hi)
+        else:
+            self.set_value(self.value+step*(1 if event.keysym in ("Right","Up") else -1))
+        return "break"
+
+    def draw(self,*_):
+        try:
+            self.value = max(self.lo,min(self.hi,float(self.var.get())))
+        except (ValueError,tk.TclError):
+            return
+        w = self.winfo_width()
+        if w<9:
+            w = 104
+        x = 4+round((w-8)*(self.value-self.lo)/(self.hi-self.lo))
+        self.delete("all")
+        self.create_rectangle(1,5,w-1,13,fill=UI_FIELD,outline=UI_BORDER)
+        self.create_rectangle(1,5,x,13,fill=UI_ACCENT,outline="")
+        self.create_rectangle(x-4,2,x+4,16,fill=UI_ACCENT,
+                              outline=UI_FG if self.focus_get() is self else UI_BORDER)
 
 
 class Toggle(tk.Canvas):
@@ -5411,7 +5470,7 @@ class ProfilePanel(ttk.Frame):
 
     def slider(self, parent, r, label, var, lo, hi, fmt, cmd=None):
         r = self.lab(parent, r, label)
-        sc = ttk.Scale(parent, from_=lo, to=hi, variable=var, length=104, **({"command": cmd} if cmd else {}))
+        sc = PanelSlider(parent,var,lo,hi,cmd)
         sc.grid(row=r, column=1, sticky="w", pady=2)
         try:
             is_size = fmt(1.5).endswith("×")
@@ -5859,11 +5918,19 @@ class ProfilePanel(ttk.Frame):
             _vis()
             f._r = r_sb + 4
             self.slider(f, None, "Шкала, секунд (±)", self.v["delta_range"], 0.3, 3.0, lambda x: f"{x:.1f} с")
-        elif key in ("alerts", "tyres", "pitplan", "gaps", "engine", "sesstime", "clock", "speedo", "radio_enabled", "bobble", "laplog", "micro", "bestlap", "aero"):
+        elif key in ("alerts", "tyres", "pitplan", "gaps", "engine", "sesstime", "clock", "speedo", "live_engineer", "radio_enabled", "bobble", "laplog", "micro", "bestlap", "aero"):
             f = main_card()
             self.slider(f, None, "Размер", self.v["scale_" + key], 0.5, 2.5, mult)
             if key == "radio_enabled":
+                self.tg(f, None, "Постоянная телеметрия", self.v["live_engineer"])
                 radio_ui.build(self, L, StandingsWheel)
+            if key == "live_engineer":
+                self.mcombo(f, "Вид", "live_view", width=16)
+                self.mcombo(f, "Среднее за", "live_samples", width=16)
+                self.tg(f, None, "Доп. круг в гонке на время", self.v["live_extra"])
+                fields = self.card("Показатели", R)
+                for field, (title, _, level) in intel.LIVE_ROWS.items():
+                    self.tg(fields, None, title, self.v["live_"+field])
             if key == "bobble":
                 self.mcombo(f, "Фигурка", "bobble_model")
                 self.tg(f, None, "Подсказки пилоту", self.v["bobble_messages"])
@@ -6757,7 +6824,7 @@ class ProfilePanel(ttk.Frame):
                 "limiter": ("lim_x", "lim_y"), "fuel": ("fuel_x", "fuel_y"), "delta": ("delta_x", "delta_y"),
                 "alerts": ("alerts_x", "alerts_y"), "tyres": ("tyres_x", "tyres_y"), "pitplan": ("pitplan_x", "pitplan_y"),
                 "gaps": ("gaps_x", "gaps_y"), "engine": ("engine_x", "engine_y"), "sesstime": ("sesstime_x", "sesstime_y"),
-                "clock": ("clock_x", "clock_y"), "radio_enabled": ("radio_x", "radio_y"), "bobble": ("bobble_x", "bobble_y"), "speedo": ("speedo_x", "speedo_y"), "laplog": ("laplog_x", "laplog_y"),
+                "clock": ("clock_x", "clock_y"), "live_engineer": ("live_x", "live_y"), "radio_enabled": ("radio_x", "radio_y"), "bobble": ("bobble_x", "bobble_y"), "speedo": ("speedo_x", "speedo_y"), "laplog": ("laplog_x", "laplog_y"),
                 "micro": ("micro_x", "micro_y"), "bestlap": ("bestlap_x", "bestlap_y"), "aero": ("aero_x", "aero_y")}
     SCALE_KEY = {"trackmap": "map_scale", "radar": "radar_scale", "fuel": "fuel_scale"}
 
@@ -6772,13 +6839,13 @@ class ProfilePanel(ttk.Frame):
         nat = {"standings": (330, 52 + n * 20), "relative": (220, 30 + (ra + 1 + rb) * 16), "pedals": (260, 66),
                "trackmap": (190, 190), "radar": (150, 150), "weather": (180, 150), "lights": (220, 54), "limiter": (170, 40),
                "fuel": (140, 200), "delta": (230, 100), "micro": (230, 26), "bestlap": (310, 76), "alerts": (240, 120),
-               "aero": (230, 114), "tyres": self.tyres_size(), "pitplan": (260, 168),
+               "aero": (230, 114), "tyres": self.tyres_size(), "live_engineer": self.live_size(), "pitplan": (260, 168),
                "gaps": (270, 130), "engine": {"compact": (360, 34), "gauges": (170, 200)}.get(self.mode_val("engine_view"), (230, 200)),
                "sesstime": (190, 52), "clock": (170, 52), "radio_enabled": (310, 72), "bobble": (bobble.SIZE, bobble.SIZE), "speedo": self.speedo_size(), "laplog": self.laplog_size(True)}
         fns = {"standings": self.d_standings, "relative": self.d_relative, "pedals": self.d_pedals, "trackmap": self.d_map,
                "radar": self.d_radar, "weather": self.d_weather, "lights": self.d_lights, "limiter": self.d_limiter,
                "fuel": self.d_fuel, "delta": self.d_delta, "micro": self.d_micro, "bestlap": self.d_bestlap, "alerts": self.d_alerts, "tyres": self.d_tyres,
-               "pitplan": self.d_pitplan, "gaps": self.d_gaps, "engine": self.d_engine, "aero": self.d_aero, "sesstime": self.d_sesstime,
+               "live_engineer": self.d_live, "pitplan": self.d_pitplan, "gaps": self.d_gaps, "engine": self.d_engine, "aero": self.d_aero, "sesstime": self.d_sesstime,
                "clock": self.d_clock, "radio_enabled": self.d_engineer, "bobble": self.d_bobble, "speedo": self.d_speedo, "laplog": self.d_laplog_compact}
         names = {e: t for _, t, e in self.pages() if e}
         out = []
@@ -7429,10 +7496,10 @@ class ProfilePanel(ttk.Frame):
             self.hits.append((key, x, y, x + w, y + h))
         # нижние ряды: остальные панели рисуются в натуральную величину и уменьшаются целиком
         yb = max(t[3] + t[5] for t in layout) + 12
-        nat = {"aero": (230, 114), "tyres": self.tyres_size(), "pitplan": (260, 168),
+        nat = {"aero": (230, 114), "tyres": self.tyres_size(), "live_engineer": self.live_size(), "pitplan": (260, 168),
                "gaps": (270, 130), "engine": {"compact": (360, 34), "gauges": (170, 200)}.get(self.mode_val("engine_view"), (230, 200)),
                "alerts": (240, 120), "sesstime": (190, 52), "clock": (170, 52), "speedo": self.speedo_size(), "laplog": self.laplog_size(True)}
-        fns = {"tyres": self.d_tyres, "pitplan": self.d_pitplan, "gaps": self.d_gaps, "engine": self.d_engine, "aero": self.d_aero, "alerts": self.d_alerts,
+        fns = {"tyres": self.d_tyres, "live_engineer": self.d_live, "pitplan": self.d_pitplan, "gaps": self.d_gaps, "engine": self.d_engine, "aero": self.d_aero, "alerts": self.d_alerts,
                "sesstime": self.d_sesstime, "clock": self.d_clock, "speedo": self.d_speedo, "laplog": self.d_laplog_compact}
         rows = [(("tyres", "pitplan", "gaps", "engine"), 0.656), (("alerts", "sesstime", "clock", "speedo", "laplog"), 0.52)]
         if self.game in ("lmu", "rf2"):
@@ -7488,7 +7555,7 @@ class ProfilePanel(ttk.Frame):
         mmode = self.mode_val("map_mode")
         map_size = {"full": (180, 190), "linear": (320, 150), "local": (190, 200)}[mmode]
         sizes = {"delta": ((190, self.delta_th_h()) if self.mode_val("delta_theme") not in ("full", "bar", "sectors") else {"bar": (190, 38), "sectors": (190, 152 if self.v["delta_sec_bar"].get() else 112)}.get(self.mode_val("delta_theme"), (190, 124))), "alerts": (240, 120),
-                 "aero": (230, 114), "tyres": self.tyres_size(), "pitplan": (260, 168), "gaps": (270, 130), "sesstime": (190, 52), "clock": (170, 52), "speedo": self.speedo_size(), "laplog": self.laplog_size(), "micro": (260, 30), "bestlap": (310, 76),
+                 "aero": (230, 114), "tyres": self.tyres_size(), "live_engineer": self.live_size(), "pitplan": (260, 168), "gaps": (270, 130), "sesstime": (190, 52), "clock": (170, 52), "speedo": self.speedo_size(), "laplog": self.laplog_size(), "micro": (260, 30), "bestlap": (310, 76),
                  "engine": {"compact": (360, 34), "gauges": (170, 200)}.get(self.mode_val("engine_view"), (230, 200)),
                  "standings": stand_size, "relative": (176 + (84 if self.game == "iracing" and self.relc["irat"].get() else 0), 26 + count * 18), "pedals": (290, 76),
                  "trackmap": map_size, "radar": (130, 130), "weather": ((70 * ncards + 10, 56) if self.mode_val("weather_view") == "compact" else (180, 6 + ncards * 46)),
@@ -7498,7 +7565,7 @@ class ProfilePanel(ttk.Frame):
         fn = {"apps": self.d_apps, "standings": self.d_standings, "relative": self.d_relative, "pedals": self.d_pedals,
               "trackmap": self.d_map, "radar": self.d_radar, "weather": self.d_weather, "lights": self.d_lights,
               "limiter": self.d_limiter, "fuel": self.d_fuel, "delta": self.d_delta, "alerts": self.d_alerts,
-              "tyres": self.d_tyres, "pitplan": self.d_pitplan, "gaps": self.d_gaps, "engine": self.d_engine, "aero": self.d_aero,
+              "tyres": self.d_tyres, "live_engineer": self.d_live, "pitplan": self.d_pitplan, "gaps": self.d_gaps, "engine": self.d_engine, "aero": self.d_aero,
               "sesstime": self.d_sesstime, "clock": self.d_clock, "speedo": self.d_speedo, "laplog": self.d_laplog, "micro": self.d_micro, "bestlap": self.d_bestlap}[key]
         dw, dh = sizes[key]
         user = 1.0
@@ -8644,6 +8711,24 @@ class ProfilePanel(ttk.Frame):
         sh(x + 14, y + h * 0.47, f"{int(t // 60)}:{t - 60 * int(t // 60):06.3f}", "#c77dff", self.f_big)
         sh(x + 14, y + h * 0.82, "#50  A. FUOCO", th["text"], self.f_t)
         sh(x + w - 6, y + h * 0.82, "HYPERCAR · круг 12", th["dim"], self.f_t, "e")
+
+    def live_fields(self):
+        return intel.live_rows({"live_view":self.mode_val("live_view"),
+                                **{"live_"+k:self.v["live_"+k].get() for k in intel.LIVE_ROWS}})
+
+    def live_size(self):
+        return 320, 38 + 21*max(1,len(self.live_fields()))
+
+    def d_live(self, x, y, w, h):
+        self.panel(x,y,w,h)
+        self.mark(self.canvas,x+7,y+6,x+10,y+19)
+        self.canvas.create_text(x+16,y+13,text="ТЕЛЕМЕТРИЯ",fill=self.th["text"],anchor="w",font=self.f_t)
+        for i,k in enumerate(self.live_fields()):
+            title,value,_ = intel.LIVE_ROWS[k]
+            if k=="avg":
+                title += f" · {self.mode_val('live_samples')} кр."
+            self.canvas.create_text(x+12,y+39+i*21,text=title,fill=self.th["dim"],anchor="w",font=self.f_t)
+            self.canvas.create_text(x+w-12,y+39+i*21,text=value,fill=self.th["text"],anchor="e",font=self.f_b)
 
     def d_engineer(self, x, y, w, h):
         self.panel(x,y,w,h)

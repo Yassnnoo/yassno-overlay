@@ -314,6 +314,9 @@ class StrategyView(tk.Frame):
         self.detail.pack(fill="x", pady=(0, 12))
         self.plan_note = note(self.detail)
         self.pit_exit_note = note(self.detail, muted=True)
+        ttk.Button(self.detail, text="Использовать в гонке", command=self.activate_plan,
+                   style="Accent.TButton").pack(anchor="w", pady=5)
+        ttk.Button(self.detail, text="Вернуть автостратегию", command=self.use_auto).pack(anchor="w", pady=2)
         self.legs = grid(self.detail, (("laps", "Круги", 75), ("mix", "Состав", 114), ("fuel", "Выезд, л", 83),
                         ("left", "До пита, л", 81), ("add", "Долив, л", 80), ("after", "Бак после, л", 98),
                         ("tyres", "На пите", 132), ("cost", "Пит, с", 66)), 4)
@@ -418,10 +421,10 @@ class StrategyView(tk.Frame):
         self.result.pack_forget()
         self.plans = []
         self.status.configure(text="Читаю записи…")
-        self.origin.configure(text="Записи лаунчера и сохранённые выезды LTS")
+        self.origin.configure(text="Записи лаунчера, iRacing IBT и выезды LTS")
         folder, live = self.host.client.path, self.host.data
         load = self.ui.load_sessions
-        self.submit(lambda: sim.catalog(load(), folder, live), self.populated)
+        self.submit(lambda: sim.catalog(sim.with_ibt(load()), folder, live), self.populated)
 
     def populated(self, table):
         self.table = table
@@ -665,6 +668,37 @@ class StrategyView(tk.Frame):
             messages.append("Для смеси с нулевой потерей темпа старение ограничивает длину отрезка, но не замедляет машину.")
         return "  ".join(messages)
 
+
+    def use_auto(self):
+        if not self.choice:
+            return
+        try:
+            path = intel.plan_file(self.choice).with_suffix(".active.json")
+            if path.exists():
+                path.replace(path.with_suffix(".bak"))
+            self.pit_exit_note.configure(text="Автостратегия · по истории или трём чистым кругам")
+        except OSError as exc:
+            self.pit_exit_note.configure(text=f"Не удалось переключить стратегию · {exc}")
+
+    def activate_plan(self):
+        sel = self.plans_box.selection()
+        if not sel or not self.plans or int(sel[0]) >= len(self.plans):
+            self.pit_exit_note.configure(text="Сначала рассчитайте и выберите стратегию.")
+            return
+        i = int(sel[0])
+        game = self.choice[0]
+        try:
+            intel.activate(self.choice, self.race, self.plans[i], i+1)
+            panel = self.host.app.panels.get(game)
+            cfg = self.ui.load_settings(game)
+            if not (cfg.get("radio_enabled") and cfg.get("radio_contact")):
+                if panel:
+                    panel.v["live_engineer"].set(True)
+                self.ui.save_settings(game, {"live_engineer": True, "theme": cfg["theme"]})
+        except (ValueError, OSError) as exc:
+            self.pit_exit_note.configure(text=f"Не удалось включить план · {exc}")
+            return
+        self.pit_exit_note.configure(text=f"План №{i+1} активен · {self.choice[2]} · {self.race.laps} кр.")
 
     def show_detail(self, _=None):
         sel = self.plans_box.selection()

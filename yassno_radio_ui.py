@@ -19,21 +19,26 @@ CREW = (
 )
 
 
-def portrait(panel, index, size):
+def portrait(panel, index, size, circle=False):
     from PIL import Image, ImageTk
     if not hasattr(panel, "_crew_sheet"):
         panel._crew_sheet = Image.open(Path(__file__).with_name("yassno_engineers.png"))
         panel._crew_cache = {}
     cache = panel._crew_cache
-    if (index, size) not in cache:
+    if (index, size, circle) not in cache:
         sheet = panel._crew_sheet
         w, h = sheet.width / 4, sheet.height / 2
         x, y = index % 4 * w, index // 4 * h
         face = sheet.crop((round(x)+2, round(y)+2, round(x+w)-2, round(y+h)-2))
         if len(cache) > 24:
             cache.clear()
-        cache[index, size] = ImageTk.PhotoImage(face.resize((size,size), Image.Resampling.LANCZOS), master=panel.canvas)
-    return cache[index, size]
+        if circle:
+            from PIL import ImageDraw
+            mask = Image.new("L", face.size)
+            ImageDraw.Draw(mask).ellipse((0,0,face.width-1,face.height-1), fill=255)
+            face.putalpha(mask)
+        cache[index, size, circle] = ImageTk.PhotoImage(face.resize((size,size), Image.Resampling.LANCZOS), master=panel.canvas)
+    return cache[index, size, circle]
 
 
 def preview_crew(panel, fg, dim, accent):
@@ -118,7 +123,7 @@ def preview_crew(panel, fg, dim, accent):
 
 def build(panel, side, wheel):
     v = panel.v
-    box = panel.card("Голосовой инженер", side)
+    box = panel.card("Гоночный инженер", side)
 
     def row(widget):
         widget.grid(row=panel.nr(box), column=0, columnspan=3, sticky="ew", pady=3)
@@ -201,6 +206,19 @@ def build(panel, side, wheel):
     panel.inspect_engineer = select
     engineers = choice("Инженер", [name if i in (0, 2) else name+" · скоро" for i,(_,name,_) in enumerate(CREW)], select)
     engineers.current(panel._crew_index)
+    def choose_strategy():
+        app = panel.app
+        if not app.lts_available():
+            return
+        app.show_lts()
+        page = app.lts_page
+        view = page.race_view
+        if view.GAMES.get(view.game.get()) != app.selected:
+            view.game.set(next(name for name, key in view.GAMES.items() if key == app.selected))
+            view.game_changed()
+        page.show_section("strategy")
+
+    row(ttk.Button(box, text="Выбрать стратегию", style="Accent.TButton", command=choose_strategy))
     download = row(ttk.Button(box, command=start_install))
     state = row(ttk.Label(box, style="Dim.TLabel", wraplength=275))
     refresh()
@@ -245,16 +263,17 @@ def build(panel, side, wheel):
 
         def save(self, pair):
             binding = f"{pair[0]}:{pair[1]}" if pair else ""
-            other = "radio_repeat" if self.var is v["radio_mute"] else "radio_mute"
+            others = [v[k] for k in ("radio_contact","radio_mute","radio_repeat") if v[k] is not self.var]
             self.refresh()
-            if binding and binding == v[other].get():
+            if binding and any(binding == var.get() for var in others):
                 self.label.configure(text="Эта кнопка уже занята в Team Radio")
                 return
             self.var.set(binding)
             self.refresh()
 
     box = panel.card("Кнопки руля · Team Radio", side)
-    for name, key in (("Включить / выключить голос","radio_mute"), ("Повторить сообщение","radio_repeat")):
+    row(ttk.Label(box, text="Автоплан по истории машины и трассы. Без истории — после трёх чистых кругов.\nНажатие — сводка   ·   Двойное — меню\nВ меню нажимай для выбора, удерживай для ответа.\nНовый план — удерживай 1,2 с. Без ответа едем по старому.", wraplength=355))
+    for name, key in (("Связь с инженером","radio_contact"), ("Включить / выключить голос","radio_mute"), ("Повторить сообщение","radio_repeat")):
         row(ttk.Label(box, text=name))
         row(Binding(box, key))
 

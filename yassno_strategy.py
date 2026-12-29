@@ -1,6 +1,7 @@
 """Lap-based race strategy. Fuel in litres, time in seconds, wear in percentage points."""
 from dataclasses import dataclass
 from datetime import datetime
+from functools import lru_cache
 import json
 import math
 from pathlib import Path
@@ -130,6 +131,177 @@ def lts_session(run):
     stamp = run.get("stamp")
     when = datetime.fromtimestamp(stamp/1000).strftime("%d.%m.%Y %H:%M") if real(stamp, 1e11, 4e12) else ""
     return Session(f"{when}  ·  DAM  ·  {Path(str(run.get('file') or '')).stem}", samples)
+
+
+def ibt_record(path, choice=None):
+    """Read completed line-to-line laps from the disk SDK buffer, never the live map."""
+    import mmap
+    import struct
+    import yassno_readers as sdk
+    path = Path(path)
+    st = path.stat()
+    if st.st_size < 144:
+        return None
+    with path.open("rb") as f, mmap.mmap(f.fileno(),0,access=mmap.ACCESS_READ) as buf:
+        _,_,hz,_,size,start,n,table,_,stride = struct.unpack_from("<10i",buf)
+        base = struct.unpack_from("<i",buf,52)[0]
+        count = struct.unpack_from("<i",buf,140)[0]
+        if not (1<=hz<=1000 and 1<=n<=4000 and 144<=table<=base-n*144
+                and 0<size<=8_000_000 and 144<=start<=base-size and 32<=stride<=1000000
+                and 1<=count<=(len(buf)-base)//stride):
+            return None
+        info = sdk.parse_ir_session(buf[start:start+size].split(b"\0")[0].decode("cp1252","replace"))
+        driver = info["drivers"][info["me"]]
+        if choice and (choice[1] != (driver["short"] or driver["car"]) or
+                       choice[2] != f'{info["track"]} · {round(info["track_len"])} м'):
+            return None
+        fields = {}
+        for i in range(table,table+144*n,144):
+            t,offset,num = struct.unpack_from("<iii",buf,i)
+            if t not in sdk.IR_TYPES or num!=1:
+                continue
+            code,width = sdk.IR_TYPES[t]
+            if 0<=offset<=stride-width:
+                fields[buf[i+16:i+48].split(b"\0")[0].decode("ascii","replace")] = (struct.Struct("<"+code).unpack_from,offset)
+        if not {"SessionTime","Lap","LapDistPct","FuelLevel","OnPitRoad"} <= fields.keys():
+            return None
+        def get(name,default=0):
+            if name not in fields:
+                return default
+            read, offset = fields[name]
+            return read(buf,i+offset)[0]
+        laps = []
+        prev = first = None
+        dirty = True
+        # Sample at 10 Hz. Interpolate time and fuel at the timing line.
+        for i in range(base,base+count*stride,stride*max(1,hz//10)):
+            lap, pos, tm, fuel = get("Lap"),get("LapDistPct"),get("SessionTime"),get("FuelLevel")
+            incident = get("PlayerCarMyIncidentCount")
+            bad = bool(get("OnPitRoad") or get("PlayerTrackSurface",3)!=3 or get("IsInGarage")
+                       or not real(pos,0,1) or not real(fuel,.001,1500) or not real(tm,0,1e8))
+            if prev:
+                old,p,t,l = prev
+                broken = not 0<tm-t<.5 or fuel>l+.05
+                if lap==old+1 and p>.9 and pos<.1 and not broken and pos+1>p:
+                    fraction = (1-p)/(1+pos-p)
+                    line, level = t+(tm-t)*fraction, l+(fuel-l)*fraction
+                    if first:
+                        pace, used = line-first[0], first[1]-level
+                        if real(pace,5,3600) and real(used,.005,110):
+                            laps.append(dict(lap=old,time=pace,fuel_left=level,fuel_used=used,
+                                             invalid=bool(dirty or bad or incident!=first[2])))
+                    first,dirty = (line,level,incident),bad
+                elif broken or lap!=old or abs(pos-p)>.1:
+                    first,dirty = None,True
+            dirty |= bad
+            prev = lap,pos,tm,fuel
+        if not laps:
+            return None
+        stamp = re.search(r"(\d{4}-\d\d-\d\d) (\d\d)-(\d\d)-(\d\d)$",path.stem)
+        date = stamp[1]+" "+":".join(stamp.groups()[1:]) if stamp else datetime.fromtimestamp(st.st_mtime).isoformat(" ")
+        return dict(game="iracing",track=info["track"],track_len=info["track_len"],
+                    model=driver["short"] or driver["car"],started=date,label="iRacing · IBT",laps=laps)
+
+
+@lru_cache(maxsize=256)
+def _ibt_cached(path, size, modified, choice):
+    return ibt_record(path,choice)
+
+
+def with_ibt(records, folder=None, choice=None):
+    """Merge matching laps without changing the saved statistics."""
+    records = list(records)
+    folder = Path(folder) if folder else Path.home()/"Documents"/"iRacing"/"telemetry"
+    def key(data,lap):
+        return (data.get("model"),data.get("track"),round(data.get("track_len") or 0),
+                str(data.get("started"))[:10],lap.get("lap"))
+    seen = {}
+    for j,(path,data) in enumerate(records):
+        if not isinstance(data,dict) or data.get("game")!="iracing" or not real(data.get("track_len")):
+            continue
+        for k,row in enumerate(data.get("laps") or []):
+            if isinstance(row,dict) and real(row.get("time"),5,3600):
+                seen.setdefault(key(data,row),[]).append((j,k,row))
+    try:
+        paths = sorted(folder.glob("*.ibt"),reverse=True)
+    except OSError:
+        paths = []
+    for path in paths:
+        try:
+            st = path.stat()
+            data = _ibt_cached(path,st.st_size,st.st_mtime_ns,choice)
+        except (OSError,ValueError,TypeError,KeyError,IndexError,OverflowError):
+            continue
+        if not data:
+            continue
+        fresh = []
+        for row in data["laps"]:
+            group = seen.setdefault(key(data,row),[])
+            match = next(((j,k) for j,k,r in group if abs(r["time"]-row["time"])<.02
+                          and (not real(r.get("fuel_left")) or abs(r["fuel_left"]-row["fuel_left"])<.25)),None)
+            if match:
+                j,k = match
+                origin,record = records[j]
+                laps = list(record["laps"])
+                if row["invalid"]:
+                    laps[k] = dict(laps[k],invalid=True)
+                elif not laps[k].get("fuel_used"):
+                    laps[k] = dict(laps[k],fuel_used=row["fuel_used"])
+                records[j] = origin,dict(record,laps=laps)
+            elif not row["invalid"]:
+                group.append((len(records),len(fresh),row))
+                fresh.append(row)
+        if fresh:
+            records.append((path,dict(data,laps=fresh)))
+    return records
+
+
+def seed_history(frame, me, data, rates, history):
+    """Use prior laps only as a starting estimate. Never mix them into live counters."""
+    if not history or not data or frame.get("kind") != "RACE":
+        return rates
+    name = " / ".join(dict.fromkeys(str(t) for t in (me.get("front"),me.get("rear")) if t))
+    tyre = next((t for t in history["tyres"] if t.name==name),history["tyres"][0])
+    n = data.get("n",0)
+    if n < 3 and history["rate"]:
+        live = data.get("avg")
+        data["avg"] = (history["rate"]*(3-n)+live*n)/3 if live and n else history["rate"]
+        data["history"] = history["burns"]
+        if not data.get("pace"):
+            data["pace"] = tyre.pace
+        if data.get("left") is None:
+            laps = frame.get("max_laps") or 0
+            length = frame.get("track_len") or 0
+            progress = min(1.,max(0.,(me.get("lap_dist") or 0)/length)) if length else 0
+            if 0 < laps < 100000:
+                data["left"] = max(0,laps-(me.get("laps") or 0)-progress)
+            elif 0 < (frame.get("end_et") or 0) < 1e7 and frame.get("elapsed") is not None:
+                remaining = frame["end_et"]-frame["elapsed"]
+                if remaining > 0:
+                    data["left"] = math.ceil(remaining/data["pace"]+progress)-progress
+        if data.get("left") and data.get("cap"):
+            data["stops"] = max(0,math.ceil((data["left"]*data["avg"]-data["fuel"])/data["cap"]))
+    if (not rates and tyre.name==(name or "Текущий") and tyre.count>=3
+            and all(real(x,.001,8) for x in tyre.wear)):
+        return list(tyre.wear)
+    return rates
+
+
+def race_history(stats_dir, choice, ibt_dir=None):
+    """One background lookup per race, scoped to the same sim, car and layout."""
+    records = []
+    for path in Path(stats_dir).glob("*.json"):
+        try:
+            data = json.loads(path.read_bytes())
+            if isinstance(data,dict) and data.get("game")==choice[0] and isinstance(data.get("laps"),list):
+                records.append((path,data))
+        except (ValueError,OSError):
+            continue
+    if choice[0]=="iracing":
+        records = with_ibt(records,ibt_dir,choice)
+    sessions = [s for s in catalog(records).get(choice,[]) if s.laps]
+    result = estimate(sorted(sessions,key=lambda s:s.title,reverse=True)[:12])
+    return result if result["burns"]>=3 and result["tyres"] else {}
 
 
 def catalog(records, engine_dir=None, live=None):
