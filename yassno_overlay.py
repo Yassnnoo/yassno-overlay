@@ -38,7 +38,7 @@ Standings Overlay (v5) — таблица результатов поверх Le
     Ctrl+Shift+Y  — вид шин (подробная / компактная / износ)
 Нужен режим игры «Окно без рамки» (Borderless) или «В окне».
 """
-APP_VERSION = "4.0.30"
+APP_VERSION = "4.1.0"
 import argparse
 import bisect
 import collections
@@ -57,6 +57,8 @@ import tkinter as tk
 import tkinter.font as tkfont
 import yassno_bobble as bobble
 import yassno_settings as settings
+import yassno_intel as intel
+import yassno_radio as radio
 from yassno_ets2 import joy_state
 from yassno_driver_tags import driver_identity, tag_badge, tag_kind
 from yassno_tyre_panel import DEMO_WEAR, brake_color, draw_tyre_wear, draw_tyre_zones
@@ -1422,9 +1424,11 @@ COLS = [("pos", "ПОЗ", 3.6, "e"), ("delta", "", 2.8, "w"), ("logo", "", 2.8, 
         ("num", "№", 3.8, "e"), ("tyre", "ШИНЫ", 3.8, "w"), ("name", "ПИЛОТ", 17, "w"), ("irat", "ЛИЦЕНЗИЯ / iR / ПРОГНОЗ", 17.5, "e"),
         ("ahead", "ВПЕРЕДИ", 7.5, "e"), ("lead", "ЛИДЕР", 7.5, "e"),
         ("best", "ЛУЧШИЙ", 8.6, "e"), ("last", "ПОСЛЕД.", 8.6, "e"),
+        ("pace", "ТЕМП", 9.0, "e"), ("pace_delta", "Δ ТЕМП", 7.2, "e"), ("catch", "ДОГОН", 7.4, "e"),
         ("fuel", "ТОПЛ.", 5.6, "e"), ("ve", "ЭНЕРГИЯ", 14.0, "w"), ("status", "СТАТУС", 7.8, "e")]
 TOGGLE_COLS = [("logo", "Логотип марки"), ("num", "Номера пилотов"), ("tyre", "Шины"), ("ahead", "Отставание от передней"),
                ("lead", "Отставание от лидера"), ("best", "Лучший круг"), ("last", "Последний круг"),
+               ("pace", "Средний темп"), ("pace_delta", "Разница со мной"), ("catch", "До сближения"),
                ("fuel", "Топливо"), ("ve", "Энергия"), ("delta", "Позиции ▲▼"), ("status", "Статус"), ("irat", "iRating и лицензия")]
 
 
@@ -1485,10 +1489,10 @@ DEFAULT_THEME = {"accent": "#f2b705", "text": "#eef1f5", "dim": "#8791a0", "pane
                  "background": "#0b0e13", "border": "#2a3140", "me": "#4da3ff",
                  "throttle": "#2ee26d", "brake": "#ff3b30", "clutch": "#4a90ff"}
 ELEMENTS = ("standings", "relative", "pedals", "shiftlight", "trackmap", "radar", "weather", "lights", "limiter", "fuel",
-            "delta", "alerts", "tyres", "pitplan", "gaps", "engine", "sesstime", "clock", "speedo", "bobble", "laplog", "micro", "bestlap", "aero")
+            "delta", "alerts", "tyres", "pitplan", "gaps", "engine", "sesstime", "clock", "speedo", "radio_enabled", "bobble", "laplog", "micro", "bestlap", "aero")
 LAYOUT_POS = ("x", "y", "rel_x", "rel_y", "ped_x", "ped_y", "map_x", "map_y", "radar_x", "radar_y", "wx_x", "wx_y",
               "lights_x", "lights_y", "lim_x", "lim_y", "fuel_x", "fuel_y", "delta_x", "delta_y", "alerts_x", "alerts_y",
-              "tyres_x", "tyres_y", "pitplan_x", "pitplan_y", "gaps_x", "gaps_y", "engine_x", "engine_y", "sesstime_x", "sesstime_y", "clock_x", "clock_y", "speedo_x", "speedo_y", "bobble_x", "bobble_y", "laplog_x", "laplog_y", "micro_x", "micro_y", "bestlap_x", "bestlap_y", "aero_x", "aero_y")
+              "tyres_x", "tyres_y", "pitplan_x", "pitplan_y", "gaps_x", "gaps_y", "engine_x", "engine_y", "sesstime_x", "sesstime_y", "clock_x", "clock_y", "speedo_x", "speedo_y", "radio_x", "radio_y", "bobble_x", "bobble_y", "laplog_x", "laplog_y", "micro_x", "micro_y", "bestlap_x", "bestlap_y", "aero_x", "aero_y")
 LAYOUT_SCALE = tuple("scale_" + e for e in ELEMENTS) + ("map_scale", "fuel_scale") + tuple("sx_" + e for e in ELEMENTS) + tuple("sy_" + e for e in ELEMENTS)
 LAYOUT_KEYS = ELEMENTS + ("stand_mode", "map_mode", "delta_view", "delta_theme", "tyres_view", "engine_view", "speedo_view", "bobble_model", "bobble_messages", "speedo_max", "laplog_count", "laplog_best", "laplog_delta", "laplog_temp", "laplog_ref", "laplog_newest") + LAYOUT_POS + LAYOUT_SCALE
 SCREEN_KEYS = LAYOUT_POS + tuple("sx_" + e for e in ELEMENTS) + tuple("sy_" + e for e in ELEMENTS)
@@ -2019,7 +2023,7 @@ SCALE_SPEC = {"trackmap": ("map_scale", 0.5, 3.0, 1.0), "radar": ("radar_scale",
 OVERLAY_NAMES = {"standings": "Таблица", "relative": "Релатив", "pedals": "Ввод", "trackmap": "Карта", "radar": "Радар",
                  "weather": "Погода", "lights": "Огни", "limiter": "Лимитер", "fuel": "Топливо", "delta": "Дельта",
                  "alerts": "Предупреждения", "tyres": "Шины", "pitplan": "План пит-стопа", "gaps": "Отрывы",
-                 "engine": "Двигатель", "sesstime": "Время сессии", "clock": "Часы", "bobble": "Болванчик на приборке", "speedo": "Спидометр", "laplog": "Журнал кругов", "micro": "Микро-сектора", "bestlap": "Лучший круг", "aero": "Прижим"}
+                 "engine": "Двигатель", "sesstime": "Время сессии", "clock": "Часы", "radio_enabled": "Голосовой инженер", "bobble": "Болванчик на приборке", "speedo": "Спидометр", "laplog": "Журнал кругов", "micro": "Микро-сектора", "bestlap": "Лучший круг", "aero": "Прижим"}
 
 
 EDGE = 9                                                        # ширина полосы у края окна, за которую его растягивают
@@ -5314,6 +5318,32 @@ class SimpleWindow(RelativeWindow):
         return next((c for c in frame["cars"] if c["player"]), None) if frame else None
 
 
+class EngineerWindow(SimpleWindow):
+    POS, ON = ("radio_x", "radio_y"), "radio_enabled"
+    WIDTH, HEIGHT = 36, 4.5
+    OWN_ALPHA = True
+
+    def tick(self, frame, ver):
+        m = self.main._m
+        message = m.radio.caption
+        text = message[2] if message else ""
+        if not m.locked:
+            text = text or "Через два круга в боксы"
+        hidden = m.hid(self.ON) or (m.locked and
+                  (not text or not (m.cfg.get("radio_captions", True) or m.cfg.get("radio_text"))))
+        signature = (text, hidden, m.locked, m.radio.muted, m.op(self.ON, .94))
+        if self._sig == signature:
+            return
+        self._sig = signature
+        m.apply_op(self.top, self.canvas, hidden, signature[-1])
+        if hidden:
+            return
+        sub = "ТЕКСТ" if m.cfg.get("radio_text") or m.radio.muted else "TEAM RADIO"
+        c, cy = _card(self, "КАТЯ" if m.cfg.get("radio_pack")=="katya" else "ПИЗДАБОЛ", sub)
+        c.create_text(14, (self.height + 2*cy)//2, anchor="w", width=max(40,self.width-28),
+                      text=text, fill=FG, font=self.main.bold)
+
+
 class BobbleWindow(RelativeWindow):
     """The figure uses the normal drag/lock hooks. The plaque never changes its hit box."""
     POS, ON = ("bobble_x", "bobble_y"), "bobble"
@@ -7169,8 +7199,10 @@ class Overlay:
     def __init__(self, cfg, logo_dir=None):
         self.cfg = cfg
         self.details_visible = False
+        self.intel = intel.RaceIntel()
+        self.radio = radio.TeamRadio()
         for k, v in (("delta", True), ("alerts", True), ("tyres", False), ("pitplan", False), ("gaps", False), ("engine", False),
-                     ("sesstime", False), ("clock", False), ("speedo", False), ("bobble", False), ("bobble_model", "pilot"), ("bobble_messages", True), ("laplog", False), ("micro", False), ("bestlap", False), ("aero", False), ("bestlap_hold", 6), ("bestlap_class", False), ("bestlap_plate", False), ("micro_n", 20), ("laplog_count", 5), ("laplog_best", True), ("laplog_delta", True),
+                     ("sesstime", False), ("clock", False), ("speedo", False), ("radio_enabled", False), ("bobble", False), ("bobble_model", "pilot"), ("bobble_messages", True), ("laplog", False), ("micro", False), ("bestlap", False), ("aero", False), ("bestlap_hold", 6), ("bestlap_class", False), ("bestlap_plate", False), ("micro_n", 20), ("laplog_count", 5), ("laplog_best", True), ("laplog_delta", True),
                      ("laplog_temp", True), ("laplog_ref", "prev"), ("laplog_newest", True), ("speedo_view", "arc"), ("speedo_max", 340), ("st_session", True), ("st_timer", True), ("st_clock", True),
                      ("lmu_menu_hide", True), ("map_pit", True), ("map_turns", True), ("map_brake", True), ("st_poscol", True), ("st_battle", True), ("st_pitinfo", True), ("st_radio", True),
                      ("delta_show_session", True), ("delta_show_mine", True), ("delta_show_pred", True)):
@@ -7204,7 +7236,7 @@ class Overlay:
         self.canvas.pack()
         self._h = 0
         self.rel = self.ped = self.map = self.radar = self.weather = self.lights = self.limiter = self.fuel = None
-        self.delta = self.alerts = self.tyres = self.pitplan = self.gaps = self.engine = self.sesstime = self.clock = self.speedo = self.bobble = self.laplog = self.micro = self.bestlap = None
+        self.delta = self.alerts = self.tyres = self.pitplan = self.gaps = self.engine = self.sesstime = self.clock = self.speedo = self.radio_enabled = self.bobble = self.laplog = self.micro = self.bestlap = None
         self.subs = []                                   # дополнительные окна: релатив, ввод
         self.rebuild()
         cfg.setdefault("rel_x", cfg["x"] + self.width + 24)      # по умолчанию — справа от таблицы
@@ -7283,7 +7315,7 @@ class Overlay:
         self.new_vars = {}
         for key, label in (("delta", "Дельта к лучшему кругу"), ("alerts", "Предупреждения"),
                            ("tyres", "Шины и тормоза"), ("pitplan", "Пит-стоп и стинт"), ("gaps", "Соперники: гэпы и тренд"),
-                           ("engine", "Двигатель и расход"), ("sesstime", "Таймер сессии"), ("clock", "Локальное время"), ("bobble", "Болванчик на приборке"), ("speedo", "Спидометр"), ("laplog", "Журнал кругов"), ("micro", "Микро-сектора"), ("bestlap", "Лучший круг гонки"), ("aero", "Потеря прижима")):
+                           ("engine", "Двигатель и расход"), ("sesstime", "Таймер сессии"), ("clock", "Локальное время"), ("radio_enabled", "Голосовой инженер"), ("bobble", "Болванчик на приборке"), ("speedo", "Спидометр"), ("laplog", "Журнал кругов"), ("micro", "Микро-сектора"), ("bestlap", "Лучший круг гонки"), ("aero", "Потеря прижима")):
             self.new_vars[key] = tk.BooleanVar(value=bool(cfg.get(key)))
             self.menu.add_checkbutton(label=label, variable=self.new_vars[key],
                                       command=lambda k=key: self._toggle_sub(getattr(self, k), self.new_vars[k]))
@@ -7416,6 +7448,10 @@ class Overlay:
         self.speedo.fit_on_screen()
         cfg.setdefault("bobble_x", max(0, r.winfo_screenwidth() // 2 - bobble.SIZE // 2))
         cfg.setdefault("bobble_y", max(0, r.winfo_screenheight() - bobble.SIZE - 72))
+        cfg.setdefault("radio_x", max(0, r.winfo_screenwidth() // 2 - 160))
+        cfg.setdefault("radio_y", 90)
+        self.radio_enabled = EngineerWindow(self)
+        self.radio_enabled.fit_on_screen()
         self.bobble = BobbleWindow(self)
         self.bobble.fit_on_screen()
         cfg.setdefault("laplog_x", cfg["x"] + 260)
@@ -7435,7 +7471,7 @@ class Overlay:
         self.aero = AeroWindow(self)
         self.aero.fit_on_screen()
         self.subs = [self.rel, self.ped, self.map, self.radar, self.weather, self.lights, self.limiter, self.fuel,
-                     self.delta, self.alerts, self.tyres, self.pitplan, self.gaps, self.engine, self.sesstime, self.clock, self.speedo, self.bobble, self.laplog, self.micro, self.bestlap, self.aero]
+                     self.delta, self.alerts, self.tyres, self.pitplan, self.gaps, self.engine, self.sesstime, self.clock, self.speedo, self.radio_enabled, self.bobble, self.laplog, self.micro, self.bestlap, self.aero]
         self.perf = None
         if PROFILE:
             self.perf = PerfProbe(PROFILE_GAME)
@@ -7480,6 +7516,7 @@ class Overlay:
 
     def layout_columns(self):
         hide = set(self.cfg.get("hide_cols", []))
+        hide.update(k for k in settings.PACE_COLUMNS if settings.column_mode(self.cfg, k) == "off")
         if not self.details_visible:
             hide.update(k for k in settings.STAND_DETAILS if settings.column_mode(self.cfg, k) == "hold")
         if self.game in ("rf2", "iracing"):
@@ -7488,7 +7525,11 @@ class Overlay:
             hide.add("fuel")                     # в таблице iRacing топливо и энергия не нужны
         if self.game != "iracing":
             hide.add("irat")                     # iRating и лицензия есть только в iRacing
-        self.cols = [c for c in COLS if c[0] not in hide]
+        self.pace_n = self.cfg.get("st_pace_n", 5)
+        if self.pace_n not in intel.WINDOWS:
+            self.pace_n = 5
+        self.cols = [(k, f"ТЕМП {self.pace_n}" if k == "pace" else title, width, anchor)
+                     for k, title, width, anchor in COLS if k not in hide]
         self.x_of, self.w_of, x = {}, {}, 14
         lap, duration = settings.pit_fields(self.cfg)
         for key, title, w, _ in self.cols:
@@ -7497,6 +7538,8 @@ class Overlay:
             width = int(w * self.cw)
             if key == "tyre":
                 width = max(width, self.small.measure(title) + 3, self.small.measure("W/M") + 16)
+            if key in settings.PACE_COLUMNS:
+                width = max(width, self.small.measure(title) + 8)
             self.x_of[key], self.w_of[key] = x, width
             x += width + int(self.cw * 0.9)
         self.width = max(x + 6, 520)
@@ -7844,6 +7887,7 @@ class Overlay:
                         sesstime_x=self.cfg["x"], sesstime_y=max(0, self.cfg["y"] - 90),
                         clock_x=self.cfg["x"] + self.sesstime.width + 16, clock_y=max(0, self.cfg["y"] - 90),
                         speedo_x=self.cfg["x"], speedo_y=max(0, self.cfg["y"] - 330),
+                        radio_x=max(0,self.root.winfo_screenwidth()//2-self.radio_enabled.width//2), radio_y=90,
                         bobble_x=max(0, self.root.winfo_screenwidth() // 2 - self.bobble.width // 2),
                         bobble_y=max(0, self.root.winfo_screenheight() - self.bobble.height - 72),
                         laplog_x=self.cfg["x"] + 260, laplog_y=max(0, self.cfg["y"] - 330),
@@ -8134,6 +8178,10 @@ class Overlay:
 
     def poll_keys(self):
         if getattr(self, "_hk", None) is None:
+            self._radio_buttons = {key: radio.button(self.cfg.get("radio_" + key))
+                                   for key in ("mute", "repeat")} if self.cfg.get("radio_enabled") else {}
+            self._radio_buttons = {k:v for k,v in self._radio_buttons.items() if v}
+            self._radio_down = set(self._radio_buttons.values())
             self._wheel = settings.standings_button(self.cfg)
             self._wheel_ready = False
             self._hk = {name: parse_hotkey(self.hk_text(name), allow_single=name == "stand_details")
@@ -8157,7 +8205,13 @@ class Overlay:
                 else:
                     self.hotkey(name)
             self._key_state[name] = down
-        self.root.after(35 if self._wheel else 80, self.poll_keys)
+        if self._radio_buttons:
+            pressed = joy_state(tuple({d for d, _ in self._radio_buttons.values()}))
+            for action, pair in self._radio_buttons.items():
+                if pair in pressed and pair not in self._radio_down:
+                    self.radio.control(action)
+            self._radio_down = pressed
+        self.root.after(35 if self._wheel or self._radio_buttons else 80, self.poll_keys)
 
     def keep_on_top(self):
         try:
@@ -8581,6 +8635,10 @@ class Overlay:
             for k, var in self.col_vars.items():
                 mode = settings.column_mode(cf, k)
                 var.set(mode if k in settings.STAND_DETAILS else mode != "off")
+        if any(k.startswith("radio_") for k in ks):
+            if ks & {"radio_pack", "radio_explicit", "radio_text", "radio_enabled", "radio_captions"}:
+                self.radio.reset()
+            self._hk = None
         if ks & {"hotkeys", "stand_wheel"}:
             self._hk = None
         self.rebuild()                                       # шрифты, колонки, размеры и содержимое всех окон
@@ -8629,6 +8687,7 @@ class Overlay:
             pass
 
     def close(self):
+        self.radio.player.stop()
         self.save()
         native = getattr(self.map, "_native", None)
         if native is not None:
@@ -8868,7 +8927,21 @@ class Overlay:
         all_best = [x["best"] for x in cars if x["best"] > 0]
         best_all = min(all_best) if all_best else None
 
-        H = self.h_title + self.h_sub + self.ch + self.h_group + rh * len(vis) + self.h_foot + 4
+        pace_rows, marker = {}, None
+        slot, marker_h, exit_text = -1, 0, ""
+        show_exit = self.cfg.get("st_pit_exit", False)
+        if frame and ok and (show_exit or any(k in self.x_of for k in settings.PACE_COLUMNS)):
+            pace_rows, marker = self.intel.analyze(frame, group, me, self.pace_n, show_exit)
+            if marker:
+                slot = intel.marker_slot(marker[0], vis, cpos)
+                exit_text = intel.pit_caption(*marker)
+            elif show_exit and me and frame.get("kind") == "RACE" and not intel.in_lane(me) and not me.get("finish"):
+                slot = len(vis)
+                exit_text = ("PIT EXIT   ·   нет плана или ручной потери" if not self.intel.loss
+                           else "PIT EXIT   ·   ожидание данных")
+            if exit_text:
+                marker_h = max(self.small.metrics("linespace") + 6, int(rh * .78))
+        H = self.h_title + self.h_sub + self.ch + self.h_group + rh * len(vis) + self.h_foot + 4 + marker_h
         if H != self._h:
             c.config(height=H)
             self._h = H
@@ -8952,6 +9025,9 @@ class Overlay:
 
         # ---------- строки ----------
         for i, car in enumerate(vis):
+            if i == slot:
+                intel.draw_marker(c, 1, y, W - 2, marker_h, exit_text, self.small, ACCENT, BG)
+                y += marker_h
             cy = y + rh // 2
             is_me = car["player"]
             c.create_rectangle(0, y, W, y + rh, fill=ME_BG if is_me else (ROW_A if i % 2 == 0 else ROW_B), outline="")
@@ -9061,6 +9137,10 @@ class Overlay:
                 elif key == "best":
                     top = best_all is not None and car["best"] > 0 and abs(car["best"] - best_all) < 1e-6
                     self.text("best", cy, fmt_lap(car["best"]), PURPLE if top else FG, self.bold if top else self.font)
+                elif key in settings.PACE_COLUMNS:
+                    label, edge = intel.pace_text(key, pace_rows.get(car["key"], (None, None, None)))
+                    tint = GREEN if edge > 0 else RED if edge < 0 else DIM if label == "—" else FG
+                    self.text(key, cy, label, tint, self.bold if edge else self.font)
                 elif key == "last":
                     pb = car["best"] > 0 and car["last"] > 0 and abs(car["last"] - car["best"]) < 5e-4
                     self.text("last", cy, fmt_lap(car["last"]), GREEN if pb else FG)
@@ -9087,10 +9167,13 @@ class Overlay:
                     elif car["pitstops"] > 0:
                         self.text("status", cy, f"{car['pitstops']} ПИТ", DIM, self.small)
             y += rh
-            if i == 0 and len(vis) > 1 and group.index(vis[1]) > 1:
+            if i + 1 < len(vis) and cpos[vis[i + 1]["key"]] > pos + 1 and slot != i + 1:
                 c.create_line(0, y, W, y, fill=ACCENT, dash=(3, 4))
 
         # ---------- подвал ----------
+        if slot == len(vis):
+            intel.draw_marker(c, 1, y, W - 2, marker_h, exit_text, self.small, ACCENT, BG)
+            y += marker_h
         fy = y + self.h_foot // 2
         self.panel_part(y, H - 1, HDR_BG, bottom=True)                 # подложка футера до самой рамки (раньше не доходила на 4 px)
         with lock:
@@ -9220,6 +9303,14 @@ class Overlay:
                 ver, frame = state["ver"], state["frame"]
                 ok_, ts_ = state["ok"], state["frame_ts"]
             self.update_visibility(None if (frame is None or (not ok_ and time.time() - ts_ > 6.0)) else frame)   # скрытие/появление проверяем на каждом тике
+            if self.cfg.get("radio_enabled") or self.radio.session is not None:
+                try:
+                    valid = frame if ok_ and time.time() - ts_ < 1.5 else None
+                    self.radio.tick(self.cfg, valid, fuel_calc, time.monotonic())
+                except Exception as exc:
+                    if not getattr(self, "_radio_error", False):
+                        self._radio_error = True
+                        print("Team Radio:", repr(exc))
             if frame:
                 fuel_calc.update(frame)
                 try:
@@ -9229,6 +9320,10 @@ class Overlay:
                     brake_tracker.update(frame)
                     stint_tracker.update(frame)
                     lap_log.update(frame)
+                    if (self.cfg.get("standings", True) and self.stand_mode() != "ticker"
+                            and (self.cfg.get("st_pit_exit") or any(settings.column_mode(self.cfg, k) != "off"
+                                                                  for k in settings.PACE_COLUMNS))):
+                        self.intel.update(frame, self.cfg)
                     pit_log.update(frame)
                     wear_tracker.update(frame)
                     gap_tracker.update(frame)

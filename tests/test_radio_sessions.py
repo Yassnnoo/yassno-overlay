@@ -1,0 +1,87 @@
+import unittest
+from unittest.mock import Mock
+import yassno_radio as radio
+
+
+class SessionTests(unittest.TestCase):
+    def setUp(self):
+        self.me = dict(player=True, key=1, driver="A", in_pits=True, speed=0, laps=0)
+        self.frame = dict(game="rf2", track="test", session_start=1, kind="QUALIFYING",
+                          elapsed=1, cars=[self.me], game_phase=5)
+        self.cfg = dict(radio.DEFAULTS, radio_enabled=True, radio_mode=4)
+        self.r = radio.TeamRadio()
+        self.r.player.play = Mock()
+
+    def tick(self, t):
+        self.r.tick(self.cfg, self.frame, Mock(), t)
+
+    def test_quali(self):
+        for pack in ("pizdabol", "katya"):
+            self.cfg["radio_pack"] = pack
+            self.r = radio.TeamRadio()
+            self.r.player.play = Mock()
+            self.me.update(in_pits=True, speed=0, finish=0)
+            self.frame["in_realtime"] = False
+            self.tick(1)
+            self.assertEqual(self.r.player.play.call_args.args[1], "qual.start")
+            self.frame["in_realtime"] = True
+            self.me.update(in_pits=False, speed=20)
+            self.tick(2)
+            self.me.update(off_track=True, local_yellow=True, in_pits=True)
+            self.tick(7)
+            self.frame["in_realtime"] = False
+            self.tick(8)
+            self.frame["in_realtime"] = True
+            self.me.update(in_pits=False)
+            self.tick(10)
+            self.frame["in_realtime"] = False
+            self.me.update(finish=1)
+            self.tick(20)
+            self.tick(25)
+            self.assertEqual([a.args[1] for a in self.r.player.play.call_args_list],
+                             ["qual.start", "qual.end"])
+
+    def test_practice(self):
+        c = self.r.calls
+        self.frame["kind"] = "PRACTICE"
+        def detect(*events):
+            return c.practice(events, c.update(self.frame, self.me))
+        self.assertEqual(detect("reactions.hello"), [])
+        self.me.update(in_pits=False, speed=30)
+        self.assertEqual(detect("pit.exit"), ["practice.hello"])
+        for i in range(1, 7):
+            for key in ("damage.collision", "damage.off", "damage.spin", "tyres.lock"):
+                self.assertEqual(detect(key), [key] if i % 3 == 0 else [])
+            self.me["in_pits"] = True
+            detect()
+            self.r.reset()
+            self.me["in_pits"] = False
+            self.assertEqual(detect("pit.exit", "reactions.hello", "jokes.straight"), [])
+        self.frame["session_start"] += 1
+        self.assertEqual(detect(), ["practice.hello"])
+        self.assertFalse(c.counts)
+
+    def test_practice_greets_once_in_pit_box(self):
+        for pack in ("katya", "pizdabol"):
+            self.r = radio.TeamRadio()
+            self.r.player.play = Mock()
+            self.cfg.update(radio_pack=pack, radio_cat_fuel=False)
+            self.me.update(garage=True, pit_state=4, in_pits=True, speed=0)
+            self.frame.update(kind="PRACTICE", in_realtime=False)
+            self.tick(1)
+            self.r.player.play.assert_not_called()
+            for t in (2, 10):
+                self.frame.update(in_realtime=True)
+                self.tick(t)
+                self.frame.update(in_realtime=False)
+                self.tick(t+1)
+            self.assertEqual([a.args[1] for a in self.r.player.play.call_args_list], ["practice.hello"])
+
+    def test_gate_and_urgent(self):
+        self.r.enqueue(["lap.personal_best"], self.cfg, 1)
+        self.r.dispatch(self.cfg, 1)
+        self.assertEqual(self.r.gate, 13)
+        self.r.enqueue(["flags.red"], self.cfg, 2)
+        self.r.dispatch(self.cfg, 2)
+        self.assertEqual(self.r.current, "flags.red")
+        self.assertEqual(self.r.gate, 13)

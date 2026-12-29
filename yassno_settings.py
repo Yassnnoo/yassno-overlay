@@ -7,7 +7,8 @@ from pathlib import Path
 
 # "hide_cols" stays compatible with existing profiles and older overlays.
 # Keep "hold" and "hold_cols" as the on-disk keys for existing profiles.
-STAND_DETAILS = ("best", "last", "status")
+PACE_COLUMNS = ("pace", "pace_delta", "catch")
+STAND_DETAILS = ("best", "last", "status") + PACE_COLUMNS
 STAND_MODES = {"always": "Всегда", "hold": "По нажатию", "off": "Выкл."}
 STAND_HOTKEY = "Ctrl+Shift+B"
 
@@ -27,10 +28,13 @@ def column_mode(cfg, key):
         return "off"
     if key in STAND_DETAILS and key in (cfg.get("hold_cols") or []):
         return "hold"
+    if key in PACE_COLUMNS and not cfg.get("st_intel_configured"):
+        return "off"
     return "always"
 
 
 def save_column_modes(cfg, modes):
+    cfg["st_intel_configured"] = True
     cfg["hide_cols"] = [key for key, mode in modes.items() if mode == "off"]
     cfg["hold_cols"] = [key for key in STAND_DETAILS if modes.get(key) == "hold"]
 

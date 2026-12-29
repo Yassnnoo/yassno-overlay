@@ -573,6 +573,37 @@ class LTSPublicBundleTests(unittest.TestCase):
         self.assertEqual(box, {"fill": overlay.KEY, "outline": ""})
         self.assertEqual(overlay.BgCanvas._mirror(canvas, "create_oval", (), {"fill":"#fc0000"})["fill"], "#fc0000")
 
+    def test_dam_disable_restore_without_reinstall(self):
+        import yassno_lts as lts
+        with tempfile.TemporaryDirectory() as root:
+            dll, cfg, ini = lts.dam_files(root)
+            dll.parent.mkdir(parents=True)
+            (Path(root) / "Bin64/rFactor2.exe").touch()
+            dll.write_bytes(b"original")
+            cfg.parent.mkdir(parents=True)
+            cfg.write_bytes(b"broken config")
+            ini.write_bytes(b"settings")
+            def running():
+                raise RuntimeError("game running")
+            with self.assertRaises(RuntimeError):
+                lts.move_dam(root, running, disable=True)
+            lts.move_dam(root, lambda: None, disable=True)
+            self.assertFalse(dll.exists())
+            self.assertEqual(lts.dam_status(root), "Вернуть DAMPlugin")
+            with patch.object(lts.urllib.request, "urlopen") as download:
+                with self.assertRaises(ValueError):
+                    lts.install_dam(root, lambda: None)
+                download.assert_not_called()
+            dll.write_bytes(b"new")
+            with self.assertRaises(FileExistsError):
+                lts.move_dam(root, lambda: None, disable=False)
+            self.assertEqual(dll.read_bytes(), b"new")
+            dll.unlink()
+            lts.move_dam(root, lambda: None, disable=False)
+            self.assertEqual(dll.read_bytes(), b"original")
+            self.assertEqual(cfg.read_bytes(), b"broken config")
+            self.assertEqual(ini.read_bytes(), b"settings")
+
     def test_dam_preserves_existing_dll_and_other_settings(self):
         import yassno_lts as lts
         with tempfile.TemporaryDirectory() as root:
@@ -753,6 +784,196 @@ assert.deepEqual(summary().wear,[1,null,.5,1.5])
             self.assertNotEqual(a,b)
             self.assertEqual(a.read_bytes(),body)
             self.assertEqual(b.read_bytes(),body)
+
+
+class RaceIntelligenceTests(unittest.TestCase):
+    def setUp(self):
+        import yassno_intel as intel
+        self.i = intel
+        self.engine = intel.RaceIntel()
+        self.me = self.car(1, 13, 30)
+        self.ahead = self.car(2, 13, 140)
+        self.behind = self.car(3, 12, 4930)
+        self.field = [self.ahead, self.me, self.behind]
+        self.cfg = {"st_pit_exit": True, "st_pit_loss": 25}
+        self.frame = {"game": "rf2", "track": "Spa", "track_len": 5000, "kind": "RACE",
+                      "session_start": 1001, "cars": self.field, "elapsed": 0.0}
+
+    def car(self, key, laps, dist):
+        return dict(key=key, laps=laps, lap_dist=dist, best=99., last=100., driver=str(key),
+                    model="GT", cls="GT", pitstops=0, player=key == 1, finish=0)
+
+    def advance(self, seconds=100):
+        self.frame["elapsed"] += seconds
+        self.engine.update(self.frame, self.cfg)
+
+    def lap(self, seconds=100., invalid=False):
+        for car in self.field:
+            car["laps"] += 1
+            car["last"] = seconds + (1 if car is self.ahead else -1 if car is self.behind else 0)
+            car["lap_invalid"] = invalid
+        self.advance(seconds)
+
+    def query(self, n=3):
+        return self.engine.analyze(self.frame, self.field, self.me, n, True)
+
+    def test_pit_position_full_field_wrap_and_class(self):
+        for game in ("rf2", "lmu", "iracing"):
+            self.frame["game"] = game
+            self.field[:] = [self.ahead, self.me, self.behind, self.car(4, 12, 3940), self.car(5, 11, 4930)]
+            self.advance()
+            self.assertEqual(self.query()[1], (4, 25))
+            # The next car is 2s behind across the start line. The final car is a full lap down.
+            self.assertAlmostEqual(self.i.interval(self.me, self.behind, 5000, 100), -2)
+            self.assertAlmostEqual(self.i.interval(self.me, self.field[-1], 5000, 100), -102)
+            own = [self.me, self.behind, self.field[-1]]
+            self.assertEqual(self.engine.analyze(self.frame, own, self.me, 5, True)[1], (2, 25))
+            self.cfg["st_pit_loss"] = "1,5"
+            self.advance()
+            self.assertEqual(self.query()[1], (2, 1.5))
+            self.cfg["st_pit_loss"] = 25
+
+    def test_discontinuous_visible_rows(self):
+        cars = [self.car(i, 2, 100) for i in range(1, 16)]
+        vis = cars[:3]+cars[8:12]
+        pos = {c["key"]: i for i,c in enumerate(cars, 1)}
+        for rank, slot in ((1,1), (3,3), (6,7), (9,4), (10,5), (14,7), (15,7)):
+            self.assertEqual(self.i.marker_slot(rank, vis, pos), slot)
+
+    def test_competing_cars_require_a_clear_advantage(self):
+        for car in self.field:
+            car["in_pits"] = False
+        self.advance()
+        self.lap()
+        for i in range(3):
+            self.lap(100.1 + i*.1)
+        self.ahead["laps"] += 1
+        self.ahead["lap_dist"] = 400
+        rows, _ = self.query()
+        self.assertGreater(rows[2][2], 100)
+        self.behind["finish"] = 3
+        self.assertIsNone(self.query()[0][3][2])
+        self.assertEqual(self.i.pace_text("pace_delta", (90, None, None)), ("—", 0))
+        self.assertEqual(self.i.pace_text("pace_delta", (90, .10, None)), ("+0.10", 1))
+
+    def test_each_pace_column_can_be_hidden_or_momentary(self):
+        import yassno_settings as prefs
+        cfg = {"hide_cols": ["status"], "hold_cols": ["best"]}
+        modes = {k: prefs.column_mode(cfg, k) for k, _ in O.TOGGLE_COLS}
+        for k in prefs.PACE_COLUMNS:
+            self.assertEqual(modes[k], "off")
+        modes.update(pace="always", pace_delta="hold", catch="off")
+        prefs.save_column_modes(cfg, modes)
+        self.assertEqual([prefs.column_mode(cfg, k) for k in prefs.PACE_COLUMNS], ["always","hold","off"])
+        self.assertEqual(prefs.column_mode(cfg, "best"), "hold")
+        self.assertEqual(prefs.column_mode(cfg, "status"), "off")
+
+    def test_manual_loss_or_scoped_engineer_plan(self):
+        import yassno_strategy as sim
+        race = sim.Race(69, 3.63, 90, 3, 25, minimum=2, maximum=3, weight=.15)
+        rubber = sim.Compound("Soft", 77, (2.5, 2.2, 1.7, 1.5), .04)
+        plan = sim.strategies(race, [rubber])[0]
+        self.cfg["st_pit_loss"] = 0
+        with tempfile.TemporaryDirectory() as td, patch.object(self.i.profiles, "settings_dir", return_value=Path(td)):
+            for game in ("rf2", "lmu", "iracing"):
+                self.frame["game"] = game
+                key = self.i.identity(self.frame, self.me)
+                self.i.save_plan(key, race, plan)
+                engine = self.i.RaceIntel()
+                engine.update(self.frame, self.cfg)
+                self.assertEqual(engine.loss, plan.legs[0].cost)
+                self.assertNotEqual(engine.loss, plan.service)
+                self.assertEqual(engine.pit_loss(self.frame, self.me, {"st_pit_loss": "22,4"}), 22.4)
+                for other in ({"track":"Imola"}, {"track_len":5500}):
+                    wrong = self.i.RaceIntel()
+                    wrong.update(dict(self.frame, **other), self.cfg)
+                    self.assertIsNone(wrong.loss)
+                me = dict(self.me, model="Other")
+                self.assertIsNone(self.i.RaceIntel().pit_loss(self.frame, me, {}))
+                self.assertIsNone(self.i.next_loss({"stops": []}, 0))
+                self.assertEqual(self.i.next_loss({"stops": [[21, 21.3], [40, 31.7]]}, 1), 31.7)
+
+    def test_directions_windows_and_minimum_evidence(self):
+        self.advance()
+        self.lap()
+        for i in range(10):
+            self.lap(100 + .1*i)
+            self.advance(1.2)
+            values = self.query()[0]
+            if i < 2:
+                self.assertEqual(values[2], (None,None,None))
+        for window in (3,5,10):
+            results, marker = self.query(window)
+            self.assertAlmostEqual(results[1][0], 100 + (19 - window)*.05)
+            self.assertEqual(results[1][1:], (None, None))
+            self.assertAlmostEqual(results[2][1], 1)
+            self.assertAlmostEqual(results[2][2], .022 * results[2][0])
+            self.assertAlmostEqual(results[3][1], -1)
+            self.assertAlmostEqual(results[3][2], .02 * results[3][0])
+            self.assertIn("↑", self.i.pace_text("catch", results[2])[0])
+            self.assertIn("↓", self.i.pace_text("catch", results[3])[0])
+        for gap, delta in ((-3, 1), (2, -1), (2, 0), (2, .001), (None, 1)):
+            self.assertIsNone(self.i.catch_laps(gap, delta))
+        self.assertAlmostEqual(self.i.catch_laps(6, .5), 12)
+
+    def test_pit_outliers_invalid_and_session_reset(self):
+        self.advance()
+        self.lap()
+        self.lap(100.1)
+        self.lap(168)
+        self.me["in_pits"] = True
+        self.advance(12)
+        self.lap(101.)
+        self.me["in_pits"] = False
+        self.advance(5)
+        self.lap(102.)
+        self.frame["yellow"] = 1
+        self.advance(17)
+        self.frame["yellow"] = 0
+        self.lap(100.4)
+        self.lap(100.8, True)
+        self.lap(101.3)
+        self.lap(100.5)
+        self.lap(100.6)
+        self.assertEqual(list(self.engine.history[1].samples), [100.1,100.5,100.6])
+        self.assertAlmostEqual(self.query()[0][1][0], 100.4)
+        self.frame["session_start"] += 1
+        self.advance()
+        self.assertIsNone(self.query()[0][1][0])
+        self.frame["kind"]="QUALIFYING"
+        self.advance()
+        self.assertIsNone(self.query()[1])
+
+    def test_delay_and_repeated_lap(self):
+        self.advance()
+        self.lap()
+        self.lap()
+        self.assertEqual(len(self.engine.history[1].samples),0)
+        self.me["last"] = 101.
+        self.advance(.25)
+        self.advance(.25)
+        self.assertEqual(list(self.engine.history[1].samples),[101.])
+        self.lap(101.)
+        self.advance(1.1)
+        self.assertEqual(list(self.engine.history[1].samples),[101.,101.])
+        self.me["laps"] -= 2
+        self.advance()
+        self.assertFalse(self.engine.history[1].samples)
+
+    def test_no_guess_during_pit_yellow_or_disconnect(self):
+        self.advance()
+        self.assertIsNotNone(self.query()[1])
+        self.frame["yellow"]=1
+        self.assertIsNone(self.query()[1])
+        self.frame["yellow"]=0
+        self.me["in_pits"]=True
+        self.assertIsNone(self.query()[1])
+        self.me["in_pits"]=False
+        self.behind["missing_position"]=True
+        self.assertIsNone(self.query()[1])
+        self.behind["finish"]=5
+        self.assertEqual(self.query()[1],(2,25))
+        self.assertIsNone(self.engine.analyze(self.frame,self.field,None,3,True)[1])
 
 
 class RaceStrategyTests(unittest.TestCase):
@@ -1626,7 +1847,7 @@ class StandingsOptions(unittest.TestCase):
         modes["best"] = "hold"
         O.settings.save_column_modes(cfg, modes)
         self.assertEqual(cfg["hold_cols"], ["best"])
-        self.assertEqual(set(cfg["hide_cols"]), {"status", "num"})
+        self.assertEqual(set(cfg["hide_cols"]), {"status", "num"} | set(O.settings.PACE_COLUMNS))
         self.assertEqual(O.settings.column_mode(cfg, "last"), "always")
         panel = O.Overlay.__new__(O.Overlay)
         panel.cfg = dict(cfg, hotkeys={"stand_details": "F9"})

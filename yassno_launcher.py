@@ -37,6 +37,9 @@ import yassno_lmu_schedule as lmu_schedule
 import yassno_ir_schedule as ir_schedule
 import yassno_lts as lts
 import yassno_settings as persistent
+import yassno_intel as intel
+import yassno_radio as radio
+import yassno_radio_ui as radio_ui
 from yassno_readers import read_ir_profile, read_ir_setup_session
 import tkinter as tk
 import tkinter.font as tkfont
@@ -97,7 +100,7 @@ def _preload_pil():
 
 threading.Thread(target=_preload_pil, daemon=True).start()
 
-APP_VERSION = "4.0.30"
+APP_VERSION = "4.1.0"
 HERE = os.path.dirname(os.path.abspath(__file__))
 OVERLAY = os.path.join(HERE, "yassno_overlay.py")
 PROFILES = os.path.join(HERE, "profiles")
@@ -115,7 +118,7 @@ ELEMENTS = [("standings", "Таблица (стендинг)"), ("relative", "Р
             ("weather", "Погода"), ("lights", "Стартовые огни"), ("limiter", "Пит-лимитер"),
             ("fuel", "Топливный калькулятор"), ("delta", "Дельта к лучшему кругу"), ("alerts", "Предупреждения"),
             ("tyres", "Шины и тормоза"), ("pitplan", "Пит-стоп и стинт"), ("gaps", "Соперники: гэпы и тренд"),
-            ("engine", "Двигатель и расход"), ("aero", "Потеря прижима"), ("sesstime", "Таймер сессии"), ("clock", "Локальное время"), ("bobble", "Болванчик на приборке"), ("speedo", "Спидометр"), ("laplog", "Журнал кругов"), ("micro", "Микро-сектора дельты"), ("bestlap", "Лучший круг гонки")]
+            ("engine", "Двигатель и расход"), ("aero", "Потеря прижима"), ("sesstime", "Таймер сессии"), ("clock", "Локальное время"), ("radio_enabled", "Голосовой инженер"), ("bobble", "Болванчик на приборке"), ("speedo", "Спидометр"), ("laplog", "Журнал кругов"), ("micro", "Микро-сектора дельты"), ("bestlap", "Лучший круг гонки")]
 PRESETS = [("Эндуро", ("standings", "relative", "trackmap", "weather", "fuel", "delta", "alerts", "tyres", "pitplan", "gaps", "engine", "sesstime", "limiter", "laplog", "bestlap")),
            ("Спринт", ("standings", "relative", "pedals", "shiftlight", "trackmap", "radar", "lights", "limiter", "fuel", "delta", "alerts", "tyres", "laplog", "bestlap")),
            ("Для стрима", ("standings", "pedals", "trackmap", "weather", "delta", "alerts", "sesstime", "clock", "speedo", "bestlap")),
@@ -126,11 +129,11 @@ PAGES = [("general", "Раскладка и вид", None), ("standings", "Та�
          ("weather", "Погода", "weather"), ("lights", "Стартовые огни", "lights"), ("limiter", "Пит-лимитер", "limiter"),
          ("fuel", "Топливо", "fuel"), ("delta", "Дельта", "delta"), ("alerts", "Предупреждения", "alerts"),
          ("tyres", "Шины и тормоза", "tyres"), ("pitplan", "Пит-стоп и стинт", "pitplan"), ("gaps", "Соперники", "gaps"), ("engine", "Двигатель и расход", "engine"), ("aero", "Потеря прижима", "aero"),
-         ("laplog", "Журнал кругов", "laplog"), ("micro", "Микро-сектора", "micro"), ("bestlap", "Лучший круг гонки", "bestlap"), ("sesstime", "Таймер сессии", "sesstime"), ("clock", "Локальное время", "clock"), ("bobble", "Болванчик на приборке", "bobble"), ("speedo", "Спидометр", "speedo"),
+         ("laplog", "Журнал кругов", "laplog"), ("micro", "Микро-сектора", "micro"), ("bestlap", "Лучший круг гонки", "bestlap"), ("sesstime", "Таймер сессии", "sesstime"), ("clock", "Локальное время", "clock"), ("radio_enabled", "Голосовой инженер", "radio_enabled"), ("bobble", "Болванчик на приборке", "bobble"), ("speedo", "Спидометр", "speedo"),
          ("apps", "Доп. программы", None)]
 PAGE_GROUPS = [("", ("general",)), ("Таблицы", ("standings", "relative", "gaps")),
                ("Машина", ("pedals", "speedo", "bobble", "delta", "micro", "fuel", "tyres", "engine", "aero", "limiter", "pitplan")),
-               ("Трасса", ("trackmap", "radar", "weather", "lights")), ("Информация", ("laplog", "bestlap", "alerts", "sesstime", "clock"))]
+               ("Трасса", ("trackmap", "radar", "weather", "lights")), ("Информация", ("laplog", "radio_enabled", "bestlap", "alerts", "sesstime", "clock"))]
 PAGE_WORDS = {"general": "шрифт цвета тема светлая тёмная стиль окон раскладки наборы пресеты эндуро спринт стрим минимум прозрачность",
               "standings": "тайминг стендинг позиции колонки шины ирейтинг лидер круг", "relative": "релатив соседи впереди сзади гэпы",
               "pedals": "руль педали газ тормоз сцепление передача шифт лайт обороты", "trackmap": "карта трасса ветер направление",
@@ -138,7 +141,7 @@ PAGE_WORDS = {"general": "шрифт цвета тема светлая тёмн
               "lights": "старт огни светофор", "limiter": "пит лимитер скорость пит-лейн", "fuel": "топливо бензин расход круги хватит",
               "delta": "дельта лучший круг сектора прогноз", "alerts": "флаги штраф предупреждения жёлтый синий", "tyres": "шины тормоза износ температура",
               "pitplan": "пит-стоп стинт заправка замена", "gaps": "соперники гэпы тренд отрыв", "engine": "двигатель расход энергия температура масла", "aero": "аэродинамика прижим повреждения крылья",
-              "bobble": "игрушка фигурка голова болванчик пилот механик кот пёс робот утка лис космонавт подсказки",
+              "radio_enabled": "голос инженер рация радио team radio пиздабол", "bobble": "игрушка фигурка голова болванчик пилот механик кот пёс робот утка лис космонавт подсказки",
               "sesstime": "таймер сессии до финиша осталось", "clock": "время часы локальное", "speedo": "спидометр скорость циферблат стрелка тахометр дуга", "laplog": "журнал кругов время круга лучший дельта температура лап лог", "bestlap": "лучший круг гонки рекорд быстрый круг фиолетовый всплывает", "micro": "микро сектора плашки куски круга фиолетовый зелёный жёлтый"}
 STEAM_IDS = {"lmu": "2399420", "rf2": "365960", "iracing": "266410"}           # запуск игр через Steam, если путь к игре не задан
 COMPANIONS = [("racelab", "RaceLab"), ("simhub", "SimHub"), ("crewchief", "Crew Chief"), ("tradingpaints", "Trading Paints")]
@@ -190,7 +193,7 @@ PAGE_COLORS = {"general": list(THEME_NAMES), "standings": ["accent", "text", "di
                "trackmap": ["panel", "border", "text"], "radar": ["accent"], "weather": ["panel", "text", "dim"],
                "lights": [], "limiter": [], "fuel": ["panel", "text", "dim"], "apps": [],
                "delta": ["panel", "text"], "alerts": [], "tyres": ["panel", "text", "dim"], "pitplan": ["panel", "text", "dim"],
-                "bobble": [],
+                "radio_enabled": [], "bobble": [],
                "gaps": ["panel", "text", "dim"], "engine": ["panel", "text", "dim"], "aero": ["panel", "text", "dim"], "sesstime": ["panel", "text", "dim"], "clock": ["panel", "text", "dim"], "speedo": ["panel", "text", "dim", "accent"], "laplog": ["panel", "text", "dim", "accent", "background"], "micro": ["panel", "dim"], "bestlap": ["text", "dim"]}
 PAGE_NOTES = {
     "apps": "Программы, которые запускаются вместе с оверлеем этой игры (например, RaceLab, SimHub, Crew Chief). Для каждой игры свой набор.",
@@ -213,6 +216,7 @@ PAGE_NOTES = {
     "bestlap": "Прозрачная надпись без подложки. Появляется на несколько секунд, когда в гонке кто-то (или ты) обновляет лучший круг: время, пилот, номер, класс и на сколько быстрее прежнего рекорда. Потом плавно исчезает. Работает только в гонке.",
     "micro": "Круг режется на равные куски (по умолчанию 20). Цвета как в F1: фиолетовый — лучший кусок среди всех машин твоего класса, зелёный — твой личный лучший, жёлтый — хуже твоего лучшего. Куски, которых ещё не проехали, показывают результат прошлого круга бледнее. Круги с заездом в боксы не считаются.",
     "laplog": "Таблица последних кругов: номер, время, разница с прошлым (или лучшим) кругом и температура трассы, внизу — лучший круг сессии. Количество кругов, колонки и порядок настраиваются ниже.",
+    "radio_enabled": "Нажми на портрет, чтобы узнать об инженере. Доступны Пиздабол и Катя.",
     "bobble": "Выбери фигурку. В демо она проходит поворот, тормозит и заезжает на поребрик. В игре подсказки появляются по телеметрии.",
     "speedo": "Скорость, передача и обороты. Виды: дуга оборотов, круглый циферблат со стрелкой, тахометр, лента светодиодов, цифровой и минимальный. Выбор вида ниже.",
     "clock": "Реальное время на вашем компьютере крупными цифрами. Удобно, чтобы не терять счёт времени в длинной гонке.",
@@ -242,6 +246,7 @@ MODES = {"stand_mode": [("table", "Таблица"), ("compact", "Компакт
                        ("accent", "Акцент: метка и рамка цвета акцента")],
          "map_style": [("classic", "Минимализм: тёмная лента"), ("black", "Чёрная, как в RaceLab"),
                        ("white", "Белая трасса")],
+         "radio_mode": list(enumerate(radio.MODES)),
          "bobble_model": bobble.FIGURES,
          "speedo_view": [("arc", "Дуга оборотов и скорость"), ("dial", "Круглый циферблат со стрелкой"),
                          ("tacho", "Тахометр со стрелкой"), ("led", "Лента светодиодов и передача"),
@@ -251,7 +256,7 @@ MODES = {"stand_mode": [("table", "Таблица"), ("compact", "Компакт
                        ("wear", "Износ: остаток и за круг"), ("zones", "Три зоны: температура и остаток")]}
 MAP_RADII = [200, 300, 500, 800, 1200]
 UPDATE_FILES = ("yassno_settings.py", "yassno-start.cmd", "run-launcher.cmd", "run.cmd", "run-launcher-debug.cmd", "diagnose.cmd",
-                "run-demo-lmu.cmd", "run-demo-rf2.cmd", "yassno_lts.py", "lts_engine_bundle.txt", "yassno_ir_setups.py", "iracing_setup_catalog.txt", "yassno_setup_sources.py", "yassno_setups.py", "yassno_move.py", "yassno_strategy.py", "yassno_strategy_ui.py", "yassno_bobble.py", "yassno_bobble.png", "yassno_overlay.py", "yassno_launcher.py", "yassno_svgmap.py", "yassno_readers.py", "yassno_driver_tags.py", "yassno_tyre_panel.py", "yassno_native_map.py", "yassno-map-rust.exe", "yassno_ets2.py", "yassno_ets2_save.py", "yassno_ets2_stats.py", "yassno_route.py", "ets2_roads.txt", "ets2_cities.txt", "README.txt")
+                "run-demo-lmu.cmd", "run-demo-rf2.cmd", "yassno_lts.py", "lts_engine_bundle.txt", "yassno_ir_setups.py", "iracing_setup_catalog.txt", "yassno_setup_sources.py", "yassno_setups.py", "yassno_move.py", "yassno_strategy.py", "yassno_strategy_ui.py", "yassno_radio.py", "yassno_radio_audio.py", "yassno_radio_events.py", "yassno_radio_packs.py", "yassno_radio_ui.py", "yassno_engineers.png", "yassno_intel.py", "yassno_bobble.py", "yassno_bobble.png", "yassno_overlay.py", "yassno_launcher.py", "yassno_svgmap.py", "yassno_readers.py", "yassno_driver_tags.py", "yassno_tyre_panel.py", "yassno_native_map.py", "yassno-map-rust.exe", "yassno_ets2.py", "yassno_ets2_save.py", "yassno_ets2_stats.py", "yassno_route.py", "ets2_roads.txt", "ets2_cities.txt", "README.txt")
 BACKUP_DIR = os.path.join(HERE, "backup")
 UPDATE_INTERVAL_MS = 2 * 60 * 1000
 UPDATE_FOCUS_COOLDOWN = 30.0
@@ -434,8 +439,8 @@ def rf2_install_from(src, dest):
 
 
 def rf2_require_closed():
-    if os.name == "nt" and "rfactor2.exe" in process_names():
-        raise RuntimeError("Закройте rFactor 2 перед установкой плагина.")
+    if os.name == "nt" and "rfactor2.exe" in process_names(strict=True):
+        raise RuntimeError("Закройте rFactor 2 перед изменением плагина.")
 
 
 def rf2_download_and_setup(root):
@@ -605,6 +610,7 @@ HK_KEYS = [chr(c) for c in range(65, 91)] + [str(i) for i in range(10)] + [f"F{i
 STAND_COLS = [("delta", "Позиции ▲▼ (изменение места)", 14), ("logo", "Логотип марки", 18),
               ("num", "Номера пилотов", 20), ("tyre", "Шины", 22),
               ("ahead", "Отставание от передней", 50), ("lead", "Отставание от лидера", 50), ("best", "Лучший круг", 64),
+              ("pace", "Средний темп", 66), ("pace_delta", "Разница со мной", 53), ("catch", "До сближения", 57),
               ("last", "Последний круг", 64), ("fuel", "Топливо", 36), ("ve", "Энергия", 76), ("status", "Статус", 44),
               ("irat", "iRating и лицензия (iRacing)", 124)]
 PED_PARTS = [("gear", "Передача"), ("speed", "Скорость"), ("wheel", "Руль"),
@@ -613,13 +619,13 @@ REL_COLS = [("pos", "Позиция"), ("num", "Номер"), ("tag", "Метк�
 WX_CARDS = [("track", "Температура трассы"), ("air", "Температура воздуха"), ("wet", "Влажность трассы"), ("rain", "Осадки")]
 OP_DEFAULT = {"standings": 0.94, "relative": 0.94, "pedals": 0.94, "trackmap": 0.6, "radar": 1.0,
               "weather": 0.94, "lights": 1.0, "limiter": 1.0, "fuel": 0.94, "delta": 0.94, "alerts": 1.0,
-              "tyres": 0.94, "pitplan": 0.94, "gaps": 0.94, "engine": 0.94, "aero": 0.94, "sesstime": 0.94, "clock": 0.94, "bobble": 1.0, "speedo": 0.94, "laplog": 0.94, "micro": 0.94, "bestlap": 1.0}
+              "tyres": 0.94, "pitplan": 0.94, "gaps": 0.94, "engine": 0.94, "aero": 0.94, "sesstime": 0.94, "clock": 0.94, "radio_enabled": 0.94, "bobble": 1.0, "speedo": 0.94, "laplog": 0.94, "micro": 0.94, "bestlap": 1.0}
 SCALE_KEYS = {"standings": "scale_standings", "relative": "scale_relative", "pedals": "scale_pedals", "weather": "scale_weather", "lights": "scale_lights",
               "limiter": "scale_limiter", "trackmap": "map_scale", "radar": "radar_scale", "fuel": "fuel_scale",
-              "delta": "scale_delta", "alerts": "scale_alerts", "tyres": "scale_tyres", "pitplan": "scale_pitplan", "gaps": "scale_gaps", "engine": "scale_engine", "aero": "scale_aero", "sesstime": "scale_sesstime", "clock": "scale_clock", "bobble": "scale_bobble", "speedo": "scale_speedo", "laplog": "scale_laplog", "micro": "scale_micro", "bestlap": "scale_bestlap"}
+              "delta": "scale_delta", "alerts": "scale_alerts", "tyres": "scale_tyres", "pitplan": "scale_pitplan", "gaps": "scale_gaps", "engine": "scale_engine", "aero": "scale_aero", "sesstime": "scale_sesstime", "clock": "scale_clock", "radio_enabled": "scale_radio_enabled", "bobble": "scale_bobble", "speedo": "scale_speedo", "laplog": "scale_laplog", "micro": "scale_micro", "bestlap": "scale_bestlap"}
 SCALE_DEFAULT = {"scale_standings": 1.0, "scale_relative": 1.0, "scale_pedals": 1.0, "scale_weather": 1.0, "scale_lights": 1.0, "scale_limiter": 1.0,
                  "map_scale": 1.0, "radar_scale": 1.0, "fuel_scale": 0.8, "scale_delta": 1.0, "scale_alerts": 1.0,
-                 "scale_tyres": 1.0, "scale_pitplan": 1.0, "scale_gaps": 1.0, "scale_engine": 1.0, "scale_aero": 1.0, "scale_sesstime": 1.0, "scale_clock": 1.0, "scale_bobble": 1.0, "scale_speedo": 1.0, "scale_laplog": 1.0, "scale_micro": 1.0, "scale_bestlap": 1.0}
+                 "scale_tyres": 1.0, "scale_pitplan": 1.0, "scale_gaps": 1.0, "scale_engine": 1.0, "scale_aero": 1.0, "scale_sesstime": 1.0, "scale_clock": 1.0, "scale_radio_enabled": 1.0, "scale_bobble": 1.0, "scale_speedo": 1.0, "scale_laplog": 1.0, "scale_micro": 1.0, "scale_bestlap": 1.0}
 DEFAULTS = {**{k: True for k, _ in ELEMENTS}, "font": 13, "family": "", "rows": 12,
             "hide_garage": True, "class_only": False, **SCALE_DEFAULT, **{"op_" + k: v for k, v in OP_DEFAULT.items()},
             "radar_range": 40, "fuel_reserve": 0.0, "ve_reserve": 0.0, "fuel_pit_laps": 1.0, "fuel_avg": 5,
@@ -633,13 +639,15 @@ DEFAULTS = {**{k: True for k, _ in ELEMENTS}, "font": 13, "family": "", "rows": 
 DEFAULTS.update({"panel_renderer": "rust", "map_ir_svg": True, "weather_view": "cards", "map_style": "classic", "map_one_color": False, "map_bg": True,
                  **{"hg_" + k: True for k, _ in ELEMENTS if k not in ("standings", "shiftlight")},
                  **{"ht_" + k: True for k, _ in ELEMENTS if k != "shiftlight"}})
+DEFAULTS.update(radio.DEFAULTS)
+DEFAULTS.update({"st_pit_exit": False, "st_pit_loss": 0.0, "st_pace_n": 5, "st_intel_configured": False})
 DEFAULTS.update({"tyres": False, "pitplan": False, "gaps": False, "engine": False, "aero": False, "engine_view": "table", "delta_sec_bar": True,
                  "sesstime": False, "clock": False, "speedo": False, "bobble": False, "bobble_model": "pilot", "bobble_messages": True, "laplog": False, "micro": False, "bestlap": False, "bestlap_hold": 6, "bestlap_class": False, "bestlap_plate": False, "micro_n": 20, "laplog_count": 5, "laplog_best": True, "laplog_delta": True, "laplog_temp": True,
                  "laplog_ref": "prev", "laplog_newest": True, "laplog_record": True, "speedo_view": "arc", "speedo_max": 340, "clock_seconds": True, "st_session": True, "st_timer": True, "st_clock": True, "st_poscol": True, "st_battle": True, "st_pitinfo": True, "st_pittime": True, "st_radio": True,
                  "win_style": "classic", "theme_mode": "dark", "opacity_mode": "background", "op_all": 0.94, "lmu_menu_hide": True})        # эти панели по умолчанию выключены
 POS_KEYS = ["x", "y", "rel_x", "rel_y", "ped_x", "ped_y", "map_x", "map_y", "radar_x", "radar_y",
             "wx_x", "wx_y", "lights_x", "lights_y", "lim_x", "lim_y", "fuel_x", "fuel_y",
-            "delta_x", "delta_y", "alerts_x", "alerts_y", "tyres_x", "tyres_y", "pitplan_x", "pitplan_y", "gaps_x", "gaps_y", "engine_x", "engine_y", "sesstime_x", "sesstime_y", "clock_x", "clock_y", "speedo_x", "speedo_y", "bobble_x", "bobble_y", "laplog_x", "laplog_y", "micro_x", "micro_y", "bestlap_x", "bestlap_y", "aero_x", "aero_y"]
+            "delta_x", "delta_y", "alerts_x", "alerts_y", "tyres_x", "tyres_y", "pitplan_x", "pitplan_y", "gaps_x", "gaps_y", "engine_x", "engine_y", "sesstime_x", "sesstime_y", "clock_x", "clock_y", "speedo_x", "speedo_y", "radio_x", "radio_y", "bobble_x", "bobble_y", "laplog_x", "laplog_y", "micro_x", "micro_y", "bestlap_x", "bestlap_y", "aero_x", "aero_y"]
 RADAR_RANGES = [15, 20, 30, 40, 60, 80, 120]
 RESERVES = ["0", "0.5", "1", "2"]
 
@@ -735,6 +743,9 @@ def load_settings(game):
     if "layout_mode" not in data and data.get("session_layouts"):
         st["layout_mode"] = "session"                      # профиль со старой галочкой «по сессиям»
     st["st_pitinfo"], st["st_pittime"] = persistent.pit_fields(data)
+    if st["st_pace_n"] not in intel.WINDOWS:
+        st["st_pace_n"] = 5
+    st["st_pit_loss"] = intel.loss_seconds(st["st_pit_loss"]) or 0.
     hold = data.get("hold_cols", [])
     st["hold_cols"] = [k for k in persistent.STAND_DETAILS if isinstance(hold, list) and k in hold]
     hide = data.get("hide_cols", [])
@@ -762,6 +773,7 @@ def save_settings(game, st, edit_layout=None):
     lays = data.get("layouts")
     if isinstance(lays, dict) and lays:
         always = [k for k, _ in ELEMENTS] + ["stand_mode", "map_mode", "delta_view", "delta_theme", "tyres_view", "engine_view", "speedo_view", "bobble_model", "bobble_messages"]
+        always.extend(radio.DEFAULTS)
         for k in always + list(SCALE_DEFAULT):
             if k in st and data.get(k) != st[k]:
                 for lay in lays.values():
@@ -2301,12 +2313,21 @@ EN.update({
     "Не удалось прочитать профиль": "Could not read profile",
     "Одна кнопка для всех игр. Выбери «По нажатию» в настройках таблицы.":
         "One button for all games. Choose On press in standings settings.",
+    "Темп соперников": "Rival pace", "Средний темп": "Average pace",
+    "Разница со мной": "Pace vs me", "До сближения": "Catch in laps",
+    "Чистых кругов": "Clean laps", "Прогноз выезда": "Pit exit forecast",
+    "Показать PIT EXIT": "Show PIT EXIT", "Потеря, с": "Loss, s",
+    "Зелёный +  ·  ты быстрее, ↑ догоняешь. Красный −  ·  соперник быстрее, ↓ догоняет тебя. Прогноз в кругах.":
+        "Green + means you are faster, ↑ closing. Red − means the rival is faster, ↓ closing on you. Forecast in laps.",
+    "0 — из выбранного плана инженера. Другое значение заменит полную потерю за один пит, включая обслуживание.":
+        "0 uses the selected engineer plan. Otherwise enter the total loss for one stop, including service.",
     "Назначить с руля": "Assign wheel button",
     "Руль · кнопка не назначена": "Wheel · unassigned",
     "Нажми кнопку на руле…": "Press a wheel button…", "Отменить": "Cancel",
     "Устройство": "Device", "Кнопка": "Button",
     "За 15 с кнопка не обнаружена.": "No button detected in 15 seconds.",
     "Колонки по кнопке": "Columns on demand", "По нажатию": "On press", "Всегда": "Always", "Выкл.": "Off",
+    "Прямой ввод имеет приоритет.": "Manual entry takes precedence.",
     "Переключить колонки таблицы": "Toggle standings columns",
     "Показать в предпросмотре": "Show in preview", "Клавиши оверлея": "Overlay shortcuts",
     "Последний круг": "Last lap", "Энергия": "Energy", "Позиция": "Position", "Номер": "Number", "Метка PIT": "PIT tag",
@@ -2588,6 +2609,12 @@ def enable_wheel(canvas, area):
         def handler(e):
             try:
                 w = root.winfo_containing(e.x_root, e.y_root)
+                if w is None:
+                    return
+                window = w.winfo_toplevel()
+                grab = root.grab_current()
+                if grab is not None and grab.winfo_toplevel() is not window:
+                    return
             except (KeyError, tk.TclError):
                 return
             while w is not None:
@@ -2606,6 +2633,9 @@ def enable_wheel(canvas, area):
                             else:
                                 cv.yview_scroll(-1 if e.delta > 0 else 1, "units")
                         return "break"
+                # A child dialog may have its master inside another scroll area.
+                if w is window:
+                    return
                 w = getattr(w, "master", None)
         root.bind_all("<MouseWheel>", handler)
 
@@ -2867,7 +2897,7 @@ TIPS = {
     "Сравнивать": "С каким кругом сравнивается текущий: лучшим или предыдущим.",
     "Зелёный горит, секунд": "Сколько секунд после старта горят зелёные огни.",
 }
-NAV_ICONS = {"general": "⚙", "standings": "≡", "relative": "⇅", "gaps": "⚔", "pedals": "◔", "bobble": "♟", "speedo": "◎", "delta": "Δ",
+NAV_ICONS = {"general": "⚙", "standings": "≡", "relative": "⇅", "gaps": "⚔", "pedals": "◔", "radio_enabled": "◉", "bobble": "♟", "speedo": "◎", "delta": "Δ",
              "micro": "▦", "bestlap": "★", "fuel": "◍", "tyres": "◐", "engine": "✦", "aero": "⇩", "limiter": "⚑", "pitplan": "⏱", "trackmap": "⌖",
              "radar": "◉", "weather": "☁", "lights": "●", "laplog": "☰", "alerts": "⚠", "sesstime": "◷", "clock": "◷"}
 NAV_TIPS = {
@@ -2879,6 +2909,7 @@ NAV_TIPS = {
     "delta": "Разница времени с лучшим кругом по ходу круга.", "alerts": "Флаги, штрафы и последний круг.",
     "tyres": "Износ и температура шин и тормозов.", "pitplan": "План пит-стопа и темп стинта.",
     "gaps": "Отрыв до соперников спереди и сзади и тренд.", "engine": "Температуры двигателя и расход.", "aero": "Оценка потерь аэродинамики.",
+    "radio_enabled": "Командная радиосвязь и подсказки во время заезда.",
     "bobble": "Восемь фигурок с подвижной головой и подсказками на трассе.",
     "bestlap": "Всплывающий лучший круг гонки: время и кто проехал.", "sesstime": "Сколько осталось до конца сессии.", "clock": "Локальное время ПК.", "speedo": "Спидометр: шесть видов приборов.", "laplog": "Последние круги с дельтой и температурой, плюс лучший круг.",
 }
@@ -4677,6 +4708,10 @@ class ProfilePanel(ttk.Frame):
             val = st[k]
             if k == "family":
                 self.v[k] = tk.StringVar(value=val or "(авто)")
+            elif k.startswith("radio_") and isinstance(dv, str):
+                self.v[k] = tk.StringVar(value=str(val or ""))
+            elif k == "st_pit_loss":
+                self.v[k] = tk.StringVar(value=f"{val:g}")
             elif k in MODES:
                 self.v[k] = tk.StringVar(value=self.mode_label(k, val))
             elif k in ("radar_range", "map_radius"):
@@ -5336,7 +5371,7 @@ class ProfilePanel(ttk.Frame):
                 c["hdr"].pack_forget()
                 c["body"].pack(fill="x", padx=2, pady=2)
                 continue
-            self._open.setdefault(c["key"], page == "bobble" or i == 0 or c["key"][1].startswith("Сетапы"))
+            self._open.setdefault(c["key"], page in ("radio_enabled", "bobble") or i == 0 or c["key"][1].startswith("Сетапы"))
             self.apply_card(c)
 
     @staticmethod
@@ -5553,12 +5588,26 @@ class ProfilePanel(ttk.Frame):
     def standings_cards(self, parent):
         pit = self.card("Пит-стоп у фамилии", parent)
         self.toggles(pit, [("st_pitinfo", "Круг пита"), ("st_pittime", "Время пита")], self.v)
-        box = self.card("Колонки по кнопке", parent)
+        details = self.card("Колонки по кнопке", parent)
         titles = {k: title for k, title, _ in STAND_COLS}
+        strategy = self.card("Прогноз выезда", parent)
+        self.tg(strategy, None, "Показать PIT EXIT", self.v["st_pit_exit"])
+        self.spin(strategy, None, "Потеря, с", "st_pit_loss", 0, 3600)
+        ttk.Label(strategy, text=tr("0 — из выбранного плана инженера. Другое значение заменит полную потерю за один пит, включая обслуживание."),
+                  style="Dim.TLabel", wraplength=286, justify="left").grid(
+            row=self.nr(strategy), column=0, columnspan=3, sticky="w", pady=4)
+        pace = self.card("Темп соперников", parent)
+        self.combo(pace, None, "Чистых кругов", "st_pace_n", intel.WINDOWS)
         for key, var in self.detail_modes.items():
+            box = pace if key in persistent.PACE_COLUMNS else details
             r = self.lab(box, None, titles[key])
             ttk.Combobox(box, textvariable=var, values=[tr(title) for title in persistent.STAND_MODES.values()],
                          state="readonly", width=16).grid(row=r, column=1, columnspan=2, sticky="ew", pady=3)
+        pace.columnconfigure(1, weight=1)
+        ttk.Label(pace, text=tr("Зелёный +  ·  ты быстрее, ↑ догоняешь. Красный −  ·  соперник быстрее, ↓ догоняет тебя. Прогноз в кругах."),
+                  style="Dim.TLabel", wraplength=286, justify="left").grid(
+            row=self.nr(pace), column=0, columnspan=3, sticky="w", pady=4)
+        box = details
         box.columnconfigure(1, weight=1)
         data = read_json(profile_path(self.game))
         bindings = data.get("hotkeys") if isinstance(data, dict) else None
@@ -5612,7 +5661,30 @@ class ProfilePanel(ttk.Frame):
         def main_card(title="Панель"):
             f = self.card(title, L)
             if elem:
-                self.tg(f, None, "Показывать эту панель", self.v[elem])
+                self.tg(f, None, "Включить инженера" if key == "radio_enabled" else "Показывать эту панель", self.v[elem])
+                if key == "radio_enabled":
+                    captions = self.v["radio_captions"]
+                    text_only = self.v["radio_text"]
+                    self.tg(f, None, "Показывать субтитры", captions)
+                    details = ttk.Frame(f)
+                    details.grid(row=self.nr(f), column=0, columnspan=3, sticky="ew")
+                    details.columnconfigure(0, minsize=124)
+                    self.tg(details, None, "Только текст без голоса", text_only)
+
+                    def sync_captions(*_):
+                        if captions.get():
+                            details.grid()
+                        else:
+                            details.grid_remove()
+                            if text_only.get():
+                                text_only.set(False)
+
+                    if text_only.get() and not captions.get():
+                        captions.set(True)
+                    trace = captions.trace_add("write", sync_captions)
+                    details.bind("<Destroy>", lambda _: captions.trace_remove("write", trace))
+                    sync_captions()
+                    f = details
                 self.slider(f, None, "Непрозрачность фигурки" if key == "bobble" else "Непрозрачность", self.v["op_" + key], 0.0, 1.0, pct)
                 if ("hg_" + key) in self.v:
                     self.tg(f, None, "Скрывать, когда машина в гараже", self.v["hg_" + key])
@@ -5787,9 +5859,11 @@ class ProfilePanel(ttk.Frame):
             _vis()
             f._r = r_sb + 4
             self.slider(f, None, "Шкала, секунд (±)", self.v["delta_range"], 0.3, 3.0, lambda x: f"{x:.1f} с")
-        elif key in ("alerts", "tyres", "pitplan", "gaps", "engine", "sesstime", "clock", "speedo", "bobble", "laplog", "micro", "bestlap", "aero"):
+        elif key in ("alerts", "tyres", "pitplan", "gaps", "engine", "sesstime", "clock", "speedo", "radio_enabled", "bobble", "laplog", "micro", "bestlap", "aero"):
             f = main_card()
             self.slider(f, None, "Размер", self.v["scale_" + key], 0.5, 2.5, mult)
+            if key == "radio_enabled":
+                radio_ui.build(self, L, StandingsWheel)
             if key == "bobble":
                 self.mcombo(f, "Фигурка", "bobble_model")
                 self.tg(f, None, "Подсказки пилоту", self.v["bobble_messages"])
@@ -5988,6 +6062,8 @@ class ProfilePanel(ttk.Frame):
             elif k == "map_rot":
                 val = self.v[k].get()
                 st[k] = self.ROT.index(val) if val in self.ROT else 0
+            elif k.startswith("radio_") and isinstance(dv, str):
+                st[k] = self.v[k].get()
             elif k in MODES:
                 st[k] = self.mode_val(k)
             elif k in ("radar_range", "map_radius"):
@@ -6000,6 +6076,9 @@ class ProfilePanel(ttk.Frame):
                 st[k] = round(self.num(k, dv), 3)
         st["font"] = lim(st["font"], 8, 28)
         st["rows"] = lim(st["rows"], 4, 60)
+        st["st_pit_loss"] = intel.loss_seconds(self.v["st_pit_loss"].get()) or 0.
+        if st["st_pace_n"] not in intel.WINDOWS:
+            st["st_pace_n"] = 5
         for k in ("rel_ahead", "rel_behind"):
             st[k] = lim(st[k], 0, 8)
         st["ped_seconds"] = lim(st["ped_seconds"], 4, 20)
@@ -6678,7 +6757,7 @@ class ProfilePanel(ttk.Frame):
                 "limiter": ("lim_x", "lim_y"), "fuel": ("fuel_x", "fuel_y"), "delta": ("delta_x", "delta_y"),
                 "alerts": ("alerts_x", "alerts_y"), "tyres": ("tyres_x", "tyres_y"), "pitplan": ("pitplan_x", "pitplan_y"),
                 "gaps": ("gaps_x", "gaps_y"), "engine": ("engine_x", "engine_y"), "sesstime": ("sesstime_x", "sesstime_y"),
-                "clock": ("clock_x", "clock_y"), "bobble": ("bobble_x", "bobble_y"), "speedo": ("speedo_x", "speedo_y"), "laplog": ("laplog_x", "laplog_y"),
+                "clock": ("clock_x", "clock_y"), "radio_enabled": ("radio_x", "radio_y"), "bobble": ("bobble_x", "bobble_y"), "speedo": ("speedo_x", "speedo_y"), "laplog": ("laplog_x", "laplog_y"),
                 "micro": ("micro_x", "micro_y"), "bestlap": ("bestlap_x", "bestlap_y"), "aero": ("aero_x", "aero_y")}
     SCALE_KEY = {"trackmap": "map_scale", "radar": "radar_scale", "fuel": "fuel_scale"}
 
@@ -6695,12 +6774,12 @@ class ProfilePanel(ttk.Frame):
                "fuel": (140, 200), "delta": (230, 100), "micro": (230, 26), "bestlap": (310, 76), "alerts": (240, 120),
                "aero": (230, 114), "tyres": self.tyres_size(), "pitplan": (260, 168),
                "gaps": (270, 130), "engine": {"compact": (360, 34), "gauges": (170, 200)}.get(self.mode_val("engine_view"), (230, 200)),
-               "sesstime": (190, 52), "clock": (170, 52), "bobble": (bobble.SIZE, bobble.SIZE), "speedo": self.speedo_size(), "laplog": self.laplog_size(True)}
+               "sesstime": (190, 52), "clock": (170, 52), "radio_enabled": (310, 72), "bobble": (bobble.SIZE, bobble.SIZE), "speedo": self.speedo_size(), "laplog": self.laplog_size(True)}
         fns = {"standings": self.d_standings, "relative": self.d_relative, "pedals": self.d_pedals, "trackmap": self.d_map,
                "radar": self.d_radar, "weather": self.d_weather, "lights": self.d_lights, "limiter": self.d_limiter,
                "fuel": self.d_fuel, "delta": self.d_delta, "micro": self.d_micro, "bestlap": self.d_bestlap, "alerts": self.d_alerts, "tyres": self.d_tyres,
                "pitplan": self.d_pitplan, "gaps": self.d_gaps, "engine": self.d_engine, "aero": self.d_aero, "sesstime": self.d_sesstime,
-               "clock": self.d_clock, "bobble": self.d_bobble, "speedo": self.d_speedo, "laplog": self.d_laplog_compact}
+               "clock": self.d_clock, "radio_enabled": self.d_engineer, "bobble": self.d_bobble, "speedo": self.d_speedo, "laplog": self.d_laplog_compact}
         names = {e: t for _, t, e in self.pages() if e}
         out = []
         for e in self.ELEM_POS:
@@ -7308,7 +7387,7 @@ class ProfilePanel(ttk.Frame):
         out.append(("name", 84 + pit_width))
         if self.game == "iracing" and self.cols["irat"].get():
             out.append(("irat", w["irat"]))
-        for k in ("ahead", "lead", "best", "last", "fuel", "ve", "status"):
+        for k in ("ahead", "lead", "best", "last", *persistent.PACE_COLUMNS, "fuel", "ve", "status"):
             if self.game == "iracing" and k in ("fuel", "ve"):
                 continue                                    # в таблице iRacing топливо и энергия не показываются
             if k in self.detail_modes:
@@ -7382,6 +7461,9 @@ class ProfilePanel(ttk.Frame):
         c.create_text(self.PW - 8, ph - 8, text="клик по панели — включить / выключить", fill=UI_DIM, anchor="se", font=self.f_t)
 
     def draw_single(self, key):
+        if key == "radio_enabled":
+            radio_ui.preview_crew(self, UI_FG, UI_DIM, UI_ACCENT)
+            return
         c = self.canvas
         if key == "bobble":
             if not hasattr(self, "_bobble_painter"):
@@ -7396,12 +7478,13 @@ class ProfilePanel(ttk.Frame):
         ncards = max(1, sum(1 for v in self.wxc.values() if v.get()))
         sw = 8 + sum(w for _, w in self.stand_cols()) + 8
         smode = self.mode_val("stand_mode")
+        pit_extra = 22 if self.v["st_pit_exit"].get() else 0
         if smode == "ticker":
             stand_size = (max(sw, 520), 40)
         elif smode == "compact":
-            stand_size = (sw, 52 + 8 * 22)
+            stand_size = (sw, 52 + 8 * 22 + pit_extra)
         else:
-            stand_size = (sw, 52 + n * 22)
+            stand_size = (sw, 52 + n * 22 + pit_extra)
         mmode = self.mode_val("map_mode")
         map_size = {"full": (180, 190), "linear": (320, 150), "local": (190, 200)}[mmode]
         sizes = {"delta": ((190, self.delta_th_h()) if self.mode_val("delta_theme") not in ("full", "bar", "sectors") else {"bar": (190, 38), "sectors": (190, 152 if self.v["delta_sec_bar"].get() else 112)}.get(self.mode_val("delta_theme"), (190, 124))), "alerts": (240, 120),
@@ -7476,21 +7559,31 @@ class ProfilePanel(ttk.Frame):
             start = max(3, min(7 - (n - 3) // 2, len(self.NAMES) - (n - 3)))
             idxs = [0, 1, 2] + list(range(start, start + n - 3))
         top = 48
-        rh = (h - top - 4) / n
+        show_exit = self.v["st_pit_exit"].get()
+        rh = (h - top - 4) / (n + int(show_exit))
+        window = self.num("st_pace_n", 5, int)
         cols, xs, cx = self.stand_cols(), {}, x + 8
         for k, cw in cols:
             if cx + cw > x + w - 6 and k != "name":
                 continue
             xs[k] = (cx, cw)
             cx += cw
-        for key, title in (("tyre", "ШИНЫ"), ("name", "ПИЛОТ")):
+        for key, title in (("tyre", "ШИНЫ"), ("name", "ПИЛОТ"), ("pace", f"ТЕМП {window}"),
+                           ("pace_delta", "Δ ТЕМП"), ("catch", "ДОГОН")):
             if key in xs:
                 c.create_text(xs[key][0] + 2, y + 36, text=tr(title), fill=th["text"], anchor="w", font=self.f_t)
         tyres = ["#ffd23f", "#ffffff", "#ff4d4d"]
+        target = min(10, n)
+        if show_exit:
+            loss = intel.loss_seconds(self.v["st_pit_loss"].get())
+            # The editor has no live race. Keep the example explicitly separate from the forecast.
+            text = intel.pit_caption(target, loss or 24.5) + ("" if loss else "   ·   DEMO")
+            intel.draw_marker(c, x + 5, y + top + target * rh, w - 10, rh, text, self.f_b,
+                              th["accent"], bg)
         for r_i in range(n):
             i = idxs[r_i]
             name = self.NAMES[i % len(self.NAMES)]
-            yy = y + top + r_i * rh
+            yy = y + top + (r_i + int(show_exit and r_i >= target)) * rh
             mid = yy + rh / 2
             me = i == 7
             fill = mix(bg, th["me"], 0.30) if me else mix(bg, "#ffffff", 0.035 if i % 2 == 0 else 0.015)
@@ -7566,6 +7659,12 @@ class ProfilePanel(ttk.Frame):
                     lead_row = i == 0                    # как в оверлее: у лидера вместо отставания — пройденные круги
                     c.create_text(kx + cw - 2, mid, text=("12 кр." if k == "lead" else "") if lead_row else "+0.1" if fight else "+%.1f" % (i * (3.7 if k == "lead" else 1.1)),
                                   fill="#ffd23f" if fight else th["dim"], anchor="e", font=self.f_b if fight else self.f_t)
+                elif k in persistent.PACE_COLUMNS:
+                    diff = .17 * (7 - i) * (1 if i % 3 == 0 else -1)
+                    demo = (101.6 + diff, diff if not me else None, 6.4 if not me and i % 3 == 0 else None)
+                    label, edge = intel.pace_text(k, demo)
+                    color = "#36d98b" if edge > 0 else "#ff686e" if edge < 0 else th["text"]
+                    c.create_text(kx + cw - 2, mid, text=label, fill=color, anchor="e", font=self.f_t)
                 elif k in ("best", "last"):
                     c.create_text(kx + cw - 2, mid, text="1:41.%03d" % (230 + i * 17 + (40 if k == "last" else 0)), fill=th["dim"], anchor="e", font=self.f_t)
                 elif k == "fuel":
@@ -8545,6 +8644,12 @@ class ProfilePanel(ttk.Frame):
         sh(x + 14, y + h * 0.47, f"{int(t // 60)}:{t - 60 * int(t // 60):06.3f}", "#c77dff", self.f_big)
         sh(x + 14, y + h * 0.82, "#50  A. FUOCO", th["text"], self.f_t)
         sh(x + w - 6, y + h * 0.82, "HYPERCAR · круг 12", th["dim"], self.f_t, "e")
+
+    def d_engineer(self, x, y, w, h):
+        self.panel(x,y,w,h)
+        self.mark(self.canvas,x+7,y+6,x+10,y+19)
+        self.canvas.create_text(x+16,y+13,text=("КАТЯ" if self.v["radio_pack"].get()=="katya" else "ПИЗДАБОЛ")+"  ·  TEAM RADIO",fill=self.th["text"],anchor="w",font=self.f_t)
+        self.canvas.create_text(x+16,y+h*.64,text="Через два круга в боксы",fill=self.th["text"],anchor="w",font=self.f_b)
 
     def d_clock(self, x, y, w, h):
         c, th = self.canvas, self.th
@@ -12580,6 +12685,7 @@ class LTSPage(ScrollPage):
         ttk.Button(sources, text="Сводка из боксов", command=lambda: self.submit("pit", "pit")).pack(side="left")
         self.dam_btn = ttk.Button(sources, text="DAMPlugin", command=self.setup_dam)
         self.dam_btn.pack(side="left", padx=8)
+        self.dam_off_btn = ttk.Button(sources, text="Отключить", command=lambda: self.setup_dam(disable=True))
         self.tel_var = tk.BooleanVar(value=self.app.cfg.get("telemetry", True))
         ttk.Checkbutton(sources, text="Запись лаунчера", variable=self.tel_var, command=self.toggle_recording).pack(side="left", padx=4)
         self.base_btn = ttk.Button(sources, text="Сетап выезда…", command=self.choose_source_setup)
@@ -12740,7 +12846,12 @@ class LTSPage(ScrollPage):
 
     def plugin_status(self):
         try:
-            state = lts.dam_status(self.root_dir())
+            root = self.root_dir()
+            state = lts.dam_status(root)
+            if lts.dam_files(root)[0].is_file():
+                self.dam_off_btn.pack(side="left", before=self.dam_btn, padx=(8, 0))
+            else:
+                self.dam_off_btn.pack_forget()
         except Exception:
             state = "Проверить DAMPlugin"
         self.dam_btn.configure(text=state)
@@ -12749,22 +12860,36 @@ class LTSPage(ScrollPage):
         if self.busy or self.pending: return
         try:
             root = self.root_dir()
-            rf2_require_closed()
-            action = lts.dam_status(root)
-            if action == "DAMPlugin установлен":
-                mb_info("DAMPlugin", f"Плагин установлен в {root}.\nДля записи лаунчера включи «Запись лаунчера» и запусти оверлей.")
+            action = "Отключить DAMPlugin" if disable else lts.dam_status(root)
+            restore = action == "Вернуть DAMPlugin"
+            if disable:
+                prompt = (f"Отключить DAMPlugin в {root}?\n\nЛаунчер перенесёт DLL из Plugins в "
+                          f"{lts.disabled_dam_path(root)}. Настройки и выезды сохранятся. "
+                          "Для записи без DAMPlugin включи «Запись лаунчера» и запусти оверлей.")
+            elif restore:
+                prompt = f"Вернуть сохранённую DLL в {root}? Если с ней игра не запускалась, сбой может повториться."
+            elif action == "DAMPlugin установлен":
+                mb_info("DAMPlugin", "Если игра не запускается, закрой её и нажми «Отключить». "
+                        "Для записи без DAMPlugin включи «Запись лаунчера» и запусти оверлей.")
                 return
-            if not mb_yesno("DAMPlugin", f"{action} для rFactor 2?\n\n{root}\n\nЕсли DLL отсутствует, лаунчер скачает DAMPlugin 0.931 с форума Studio 397. Будут включены автозапись и сохранение SVM без времени в имени. Изменяемые настройки сохранятся в .bak."):
+            else:
+                prompt = f"{action} для rFactor 2?\n\n{root}\n\nЕсли DLL отсутствует, лаунчер скачает DAMPlugin 0.931 с форума Studio 397. Будут включены автозапись и сохранение SVM без времени в имени. Изменяемые настройки сохранятся в .bak.\n\nДля записи кругов через оверлей DAMPlugin не нужен."
+            if not mb_yesno("DAMPlugin", prompt):
                 return
         except Exception as exc:
             self.status.configure(text=str(exc))
             return
         self.busy = True
         self.update_buttons()
-        self.status.configure(text="Проверяю и устанавливаю DAMPlugin…")
+        self.status.configure(text=action + "…")
         def install():
             try:
-                result = lts.install_dam(root, rf2_require_closed)
+                if disable or restore:
+                    lts.move_dam(root, rf2_require_closed, disable=disable)
+                    result = ("DAMPlugin отключён. Проверь запуск rFactor 2 через Steam. Для записи кругов включи «Запись лаунчера» и запусти оверлей."
+                              if disable else "DLL возвращена. Проверь запуск rFactor 2.")
+                else:
+                    result = lts.install_dam(root, rf2_require_closed)
                 self.client.close()
                 self.responses.put(("dam", result, None))
             except Exception as exc:
@@ -12939,6 +13064,7 @@ class LTSPage(ScrollPage):
         self.car_box.configure(state="disabled" if self.busy or self.pending else "readonly")
         self.source_box.configure(state="disabled" if self.busy or self.pending else "readonly")
         self.dam_btn.configure(state="disabled" if self.busy or self.pending else "normal")
+        self.dam_off_btn.configure(state="disabled" if self.busy or self.pending else "normal")
         locked = self.busy or self.pending or not (self.data or {}).get("sessions")
         for control in (self.pilot_session, self.pilot_issue):
             control.configure(state="disabled" if locked else "readonly")

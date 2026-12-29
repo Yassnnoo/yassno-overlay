@@ -36,9 +36,31 @@ def dam_files(root):
     return root / "Bin64" / "Plugins" / DAM_NAME, player / "CustomPluginVariables.JSON", player / "DAMPlugin.ini"
 
 
+def disabled_dam_path(root):
+    return Path(root) / "Bin64" / (DAM_NAME + ".lts-disabled")
+
+
+def move_dam(root, require_closed, *, disable):
+    """Move only DAMPlugin outside Plugins, preserving the original DLL and settings."""
+    root = Path(root).resolve()
+    dll = dam_files(root)[0]
+    saved = disabled_dam_path(root)
+    src, dst = (dll, saved) if disable else (saved, dll)
+    if not (root / "Bin64/rFactor2.exe").is_file() or not src.is_file():
+        raise ValueError(f"Проверь папку rFactor 2. Не найден {src}")
+    if any(p.resolve() != p for p in (src, dst)):
+        raise ValueError("Проверь пути DAMPlugin в папке игры")
+    if dst.exists():
+        raise FileExistsError(f"Файл уже существует. Сохрани обе версии DAMPlugin вручную: {dst}")
+    require_closed()
+    src.rename(dst)
+
+
 def dam_status(root):
     dll, config, ini = dam_files(root)
     if not dll.is_file():
+        if disabled_dam_path(root).is_file():
+            return "Вернуть DAMPlugin"
         return "Установить DAMPlugin"
     if config.exists():
         try:
@@ -80,6 +102,8 @@ def install_dam(root, require_closed, archive_path=None):
     require_closed()
     payload = {}
     if not dll.exists():
+        if disabled_dam_path(root).exists():
+            raise ValueError("DAMPlugin отключён. Чтобы вернуть DLL, нажми «Вернуть DAMPlugin».")
         if archive_path:
             content = Path(archive_path).read_bytes()
         else:

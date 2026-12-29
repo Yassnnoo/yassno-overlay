@@ -380,6 +380,7 @@ def parse_rf2(sc, tl, cache=None):
     ptel = tel.get(player["key"]) if player else None
     return {
         "aero": read_aero(tl, ptel["_off"]) if ptel and tl is not None else None,
+        "motion": radio_motion(tl, ptel["_off"]) if ptel else None,
         "bobble_accel": local_acceleration(tl, ptel["_off"]) if ptel and tl is not None else None,
         "inputs": inputs, "player_pos": (ptel["pos"] if ptel and ptel["pos"] != (0.0, 0.0) else player["pos"] if player else None),
         "player_lap": (ptel["lap"] if ptel and ptel["lap"] >= 0 else player["laps"]) if player else None,
@@ -542,11 +543,17 @@ def parse_ir_session(text):
                          "laps": int(laps) if laps.isdigit() else 0})
     sectors = [float(x) for x in re.findall(r"SectorStartPct:[ \t]*([\d.]+)", text)]
     tl = _yfloat(wk, "TrackLength", 0.0)
+    speed_rule = _yget(wk, "TrackPitSpeedLimit").lower().strip()
+    match = re.fullmatch(r"([0-9]+(?:[.,][0-9]+)?)\s*(kph|km/h|mph)", speed_rule)
+    pit_limit = None
+    if match:
+        pit_limit = float(match[1].replace(",", ".")) * (.44704 if match[2] == "mph" else 1/3.6)
     tid = _yget(wk, "TrackID")
     return {"track": _yget(wk, "TrackDisplayName") or _yget(wk, "TrackName"),
             "track_id": int(tid) if tid.isdigit() else 0, "track_slug": _yget(wk, "TrackName"),
             "track_config": _yget(wk, "TrackConfigName"),
             "category": _yget(wk, "Category"),
+            "pit_limit": pit_limit,
             "track_len": tl * (1609.344 if "mi" in _yget(wk, "TrackLength").split()[-1:] else 1000.0),
             "air": _yfloat(wk, "TrackAirTemp"), "track_temp": _yfloat(wk, "TrackSurfaceTemp"),
             "me": int(_yfloat(di, "DriverCarIdx", -1)),
@@ -759,7 +766,10 @@ class IracingReader:
         yellow = 1 if flags & (0x4000 | 0x8000) else 0
         local_yellow = 0x0008 | 0x0100           # irsdk_yellow / irsdk_yellowWaving
         pct = _ir_arr(raw, V, base, "CarIdxLapDistPct")
-        lapc = _ir_arr(raw, V, base, "CarIdxLapCompleted") or _ir_arr(raw, V, base, "CarIdxLap")
+        lapc = _ir_arr(raw, V, base, "CarIdxLapCompleted")
+        completed_available = bool(lapc)
+        if not completed_available:
+            lapc = _ir_arr(raw, V, base, "CarIdxLap")
         surf = _ir_arr(raw, V, base, "CarIdxTrackSurface")
         onpit = _ir_arr(raw, V, base, "CarIdxOnPitRoad")
         posn = _ir_arr(raw, V, base, "CarIdxPosition")
@@ -783,7 +793,10 @@ class IracingReader:
             radio_idx = -1
         cars = []
         ranked = []
+        pace_out = False
         for idx, d in sorted(info["drivers"].items()):
+            if d["pace"] and yellow and 0 <= idx < min(len(surf),len(onpit)):
+                pace_out |= surf[idx] == 3 and not onpit[idx]
             if d["spec"] or d["pace"] or idx >= len(pct):
                 continue
             me_ = idx == pidx
@@ -795,7 +808,8 @@ class IracingReader:
                     continue
             p = pct[idx] if pct[idx] >= 0 else 0.0
             lp = lapc[idx] if idx < len(lapc) else 0
-            lp = max(int(lp), 0)
+            # CarIdxLap is the current (one-based) lap. The shared model counts completed laps.
+            lp = max(int(lp) - (not completed_available), 0)
             if gone:
                 p, lp = self._seen[idx]
             elif surf and idx < len(surf) and surf[idx] != -1 and p > 0:
@@ -840,11 +854,12 @@ class IracingReader:
                    "place": place, "sector": s % 3, "player": c["me"],
                    "in_pits": bool(onpit[idx]) if idx < len(onpit) else False,
                    "garage": (not teammate_driving and bool(f("IsInGarage")) or (surf[idx] == -1 if idx < len(surf) else False)) if c["me"] else False,
-                   "pit_state": 3 if (idx < len(onpit) and onpit[idx]) else 0, "control": 0 if c["me"] else 2, "flag": 0,
+                   "pit_state": 3 if (idx < len(onpit) and onpit[idx]) else 0, "control": 0 if c["me"] else 2, "flag": 1 if c["me"] and (flags & 0x20) else 0,
                    "pitstops": cs["stops"], "penalties": 1 if fl & (0x10000 | 0x80000) else 0,
                    "radio": idx == radio_idx,
                    "gap_next": gn, "laps_next": int(ahead) if ahead >= 1.0 else 0,
                    "gap_leader": gl, "laps_leader": int(lead) if lead >= 1.0 else 0,
+                   "missing_position": not (0 <= pct[idx] <= 1) or c["gone"] or (idx < len(surf) and surf[idx] < 0),
                    "pos": (ox, oz), "ori": ori, "lap_dist": p * L, "est_lap": lapt, "has_tel": c["me"],
                    "front": "", "rear": "", "fuel": 0.0, "fuel_cap": 0.0, "ve": 0.0, "fuel_fraction": 0,
                    "speed": player_speed if c["me"] else max(0.0, cs["v"]),
@@ -879,15 +894,19 @@ class IracingReader:
         # SDK acceleration is m/s². Do not turn missing channels into a bump.
         accel = tuple(float(f(k)) if k in V else None for k in ("LatAccel", "LongAccel", "VertAccel"))
         return {"inputs": inputs, "player_pos": player["pos"] if player else None, "player_lap": int(f("Lap")) if player else None,
+                "safety_flag": pace_out,
+                "motion": dict(forward=float(f("VelocityX")), side=float(f("VelocityY")),
+                               yaw=float(f("YawRate")), time=et) if all(
+                                   k in V for k in ("VelocityX","VelocityY","YawRate")) else None,
                 "bobble_accel": accel, "oil_warning": bool(int(f("EngineWarnings")) & 0x04) if "EngineWarnings" in V else None,
                 "track": info["track"], "session_type": stype, "kind": kind, "label": label,
                 "elapsed": et, "end_et": end_et, "max_laps": sess["laps"] if 0 < sess["laps"] < 32000 else 0,
-                "game_phase": phase, "yellow": yellow, "start_light": start_light, "red_lights": 5,
+                "game_phase": phase, "yellow": yellow, "red_flag": bool(flags & 0x10), "start_light": start_light, "red_lights": 5,
                 "wet": wet, "player_name": player["driver"] if player else "", "tel_count": 1 if inputs else 0,
                 "wheel_dbg": None, "layout": "iRacing irsdk",
                 "wind": (wv * math.sin(wd), wv * math.cos(wd)),
                 "air": float(f("AirTemp", 0, info["air"])), "track_temp": float(f("TrackTempCrew", 0, info["track_temp"])),
-                "rain": float(f("Precipitation")) if "Precipitation" in V else 0.0, "track_len": L,
+                "rain": float(f("Precipitation")) if "Precipitation" in V else 0.0, "track_len": L, "pit_limit": info.get("pit_limit"),
                 "options_location": 3, "game": "iracing", "in_realtime": on_track,
                 "teammate_driving": teammate_driving, "ir_profile": info.get("local_profile"),
                 "track_id": info.get("track_id", 0), "track_slug": info.get("track_slug", ""), "track_config": info.get("track_config", ""),
@@ -996,6 +1015,7 @@ def parse_session(buf):
             delta_best = value
     return {
         "aero": read_aero(buf, ptel["_off"]) if ptel else None,
+        "motion": radio_motion(buf, ptel["_off"]) if ptel else None,
         "bobble_accel": local_acceleration(buf, ptel["_off"]) if ptel else None,
         "inputs": inputs, "player_pos": (ptel["pos"] if ptel and ptel["pos"] != (0.0, 0.0) else player["pos"] if player else None),
         "player_lap": (ptel["lap"] if ptel and ptel["lap"] >= 0 else player["laps"]) if player else None,
@@ -1164,6 +1184,22 @@ def _parse_telemetry(buf, base, count):
     return out
 
 
+def radio_motion(buf, off):
+    """Player only. ISI packed TelemInfoV01 / rF2VehicleTelemetry, SI units."""
+    lateral, _, back = struct.unpack_from("<3d", buf, off+184)
+    impact, magnitude = struct.unpack_from("<2d", buf, off+552)
+    motion = {"forward": -back, "side": lateral, "yaw": _f64(buf, off+312),
+              "impact": impact, "magnitude": magnitude, "time": _f64(buf, off+12)}
+    if _WHEEL_STATE["base"] == WHEELS["base"]:
+        wheels = []
+        for i in range(4):
+            b = off + WHEELS["base"] + i*WHEELS["size"]
+            # Angular speed, longitudinal slip and road velocity, surface code.
+            wheels.append((_f64(buf,b+40), _f64(buf,b+56), _f64(buf,b+72), buf[b+176]))
+        motion["wheels"] = wheels
+    return motion
+
+
 def local_acceleration(buf, off):
     """mLocalAccel follows the three doubles of mLocalVel in both ISI layouts."""
     return struct.unpack_from("<3d", buf, off + TELEMETRY["local_vel"] + 24)
@@ -1189,12 +1225,13 @@ def read_aero(buf, off):
     if not all(math.isfinite(v) and abs(v) < 100000 for v in force):
         force = (0.0, 0.0)
     flap = tuple(buf[off + 616:off + 618])
-    wheel_damage = any(buf[off + 848 + i * 260 + j] == 1 for i in range(4) for j in (177, 178))
+    puncture = any(buf[off + 848 + i * 260 + 177] == 1 for i in range(4))
+    wheel_damage = puncture or any(buf[off + 848 + i * 260 + 178] == 1 for i in range(4))
     if any(n > 1 for n in flap):
         return None
     return {"damage": any(dents) or bool(detached), "damage_state": (dents, detached), "force": tuple(abs(v) for v in force),
             "loads": (sum(loads[:2]), sum(loads[2:])) if all(100 < v < 30000 for v in loads) else None,
-            "load_source": load_source, "wheel_damage": wheel_damage, "accel": accel, "flap": flap}
+            "load_source": load_source, "wheel_damage": wheel_damage, "puncture": puncture, "accel": accel, "flap": flap}
 
 
 def read_inputs(buf, off):
@@ -1280,6 +1317,8 @@ def _parse_vehicle(buf, b, tel, raw_class=False):
                 else (_finite(_f64(buf, b + 264)), _finite(_f64(buf, b + 280)))),  # мировые x и z: 50 Гц из телеметрии, иначе 5 Гц
         "ori": (info["ori"] if info.get("ori") else
                 (_f64(buf, b + 336), _f64(buf, b + 352), _f64(buf, b + 384), _f64(buf, b + 400))),   # оси машины в мире (x,z): левая и задняя
+        "missing_position": not (0 <= lap_dist < 1e6),
+        "lap_invalid": buf[b + 506] == 1,  # CountLapFlag: count the lap but not its time
         "lap_dist": _sane(lap_dist, 0.0, 1e6), "est_lap": _sane(_f64(buf, b + 472), 0.0, 1e5),
         "has_tel": bool(info), "front": info.get("front", ""), "rear": info.get("rear", ""),
         "fuel": fuel if 0.0 <= fuel <= 500.0 else 0.0, "fuel_cap": cap if 0.0 < cap <= 500.0 else 0.0,

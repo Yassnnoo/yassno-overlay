@@ -1,6 +1,7 @@
 """Strategy tab for the launcher Engineer. Widgets use the active launcher theme."""
 from dataclasses import replace
 import math
+import yassno_intel as intel
 import tkinter as tk
 from tkinter import ttk
 
@@ -312,6 +313,7 @@ class StrategyView(tk.Frame):
         self.detail = self.ui.launcher_card_section(self.result, "План по отрезкам")
         self.detail.pack(fill="x", pady=(0, 12))
         self.plan_note = note(self.detail)
+        self.pit_exit_note = note(self.detail, muted=True)
         self.legs = grid(self.detail, (("laps", "Круги", 75), ("mix", "Состав", 114), ("fuel", "Выезд, л", 83),
                         ("left", "До пита, л", 81), ("add", "Долив, л", 80), ("after", "Бак после, л", 98),
                         ("tyres", "На пите", 132), ("cost", "Пит, с", 66)), 4)
@@ -671,6 +673,16 @@ class StrategyView(tk.Frame):
         p = self.plans[int(sel[0])]
         self.plan_note.configure(text=f"№{int(sel[0])+1}   ·   Старт {fmt(p.legs[0].start+self.race.warmup, 3)} л   ·   "
               f"В боксах {p.service:.1f} с   ·   Финиш {fmt(p.legs[-1].left, 3)} л   ·   {self.reliability(p)}")
+        # Selection, not the last rendered result row, drives the live table.
+        try:
+            plan = intel.save_plan(self.choice, self.race, p)
+            loss = intel.next_loss(plan, 0)
+            hint = (f"PIT EXIT   ·   {fmt(loss)} с   ·   Выбранный план передан в таблицу. "
+                    "Ручной ввод в панели имеет приоритет." if loss else
+                    "PIT EXIT   ·   В плане нет остановки. Потерю можно задать в настройках таблицы.")
+        except (OSError, ValueError):
+            hint = "Не удалось передать план в таблицу. Введи потерю за пит вручную."
+        self.pit_exit_note.configure(text=hint)
         self.legs.delete(*self.legs.get_children())
         self.legs.configure(height=min(9, len(p.legs)))
         for widget in self.wear.winfo_children():
