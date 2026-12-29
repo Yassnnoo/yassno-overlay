@@ -146,8 +146,8 @@ def scan():
 
 
 CATALOG = {
-    "katya": ("Katya-0.5.0.zip", 68278793, "a3dfa9faf7e79970eb7439ced232fd22cc66c3a95801cd5b6524576585770c12"),
-    "pizdabol": ("Pizdabol-0.5.0.zip", 67671759, "e21a08739db2b670bdd0e478478ae5d0baacd8e6e73710d2877647601a04b19a"),
+    "katya": ("Katya-0.5.1.zip", 6670892, "c293079a05353c9ff51db2993624a6ff0de219fbb1d1d7850d415c7c8d93348f"),
+    "pizdabol": ("Pizdabol-0.5.1.zip", 6721943, "8a38f66cc52a867db07763a101aa8fb9ea6cb01d3e9f46cff0119811f6a69a1a"),
 }
 
 
