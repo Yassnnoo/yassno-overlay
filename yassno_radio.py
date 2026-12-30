@@ -4,6 +4,7 @@ import math
 import threading
 import time
 
+from yassno_settings import valid_button
 import yassno_intel as intel
 import yassno_coach as coach
 import yassno_radio_audio as audio
@@ -22,7 +23,7 @@ DEFAULTS = {
 def button(value):
     try:
         device, index = map(int, value.split(":"))
-        if 0 <= device < 16 and 0 <= index < 32:
+        if valid_button(device, index):
             return device, index
     except (AttributeError, ValueError):
         pass

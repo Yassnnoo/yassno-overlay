@@ -101,7 +101,7 @@ def _preload_pil():
 
 threading.Thread(target=_preload_pil, daemon=True).start()
 
-APP_VERSION = "4.2.2"
+APP_VERSION = "4.2.3"
 import yassno_coach as coach
 HERE = os.path.dirname(os.path.abspath(__file__))
 OVERLAY = os.path.join(HERE, "yassno_overlay.py")
@@ -4704,7 +4704,7 @@ class StandingsWheel(ttk.Frame):
 
     def refresh(self, event=None):
         pair = persistent.standings_button(read_json(profile_path(self.game)))
-        title = (f"{tr('Устройство')} {pair[0]+1}  ·  {tr('Кнопка')} {pair[1]+1}"
+        title = (f"{tr('Устройство')} {ETS2.wheel_name(pair[0]) if ETS2 else pair[0]+1}  ·  {tr('Кнопка')} {pair[1]+1}"
                  if pair else tr("Руль · кнопка не назначена"))
         self.label.configure(text=title)
         self.assign.configure(text=tr("Назначить с руля"), state="normal" if ETS2 else "disabled")
@@ -4725,14 +4725,17 @@ class StandingsWheel(ttk.Frame):
         self.clear.configure(state="disabled")
         self.label.configure(text=tr("Нажми кнопку на руле…"))
         self.previous = ETS2.joy_state()
+        name = ETS2.wheel_status()
+        if name:
+            self.label.configure(text=name+" · "+tr("Нажми кнопку на руле…"), wraplength=230)
         self.until = time.monotonic() + 15
-        self.timer = self.after(30, self.watch)
+        self.timer = self.after(12, self.watch)
 
     def watch(self):
         self.timer = None
         if time.monotonic() >= self.until:
             self.refresh()
-            self.label.configure(text=tr("За 15 с кнопка не обнаружена."))
+            self.label.configure(text=tr("За 15 с кнопка не обнаружена.")+"  "+(ETS2.wheel_status() or "joy.cpl"),wraplength=230)
             return
         down = ETS2.joy_state()
         pressed = down - self.previous
@@ -4740,7 +4743,7 @@ class StandingsWheel(ttk.Frame):
             self.save(min(pressed))
             return
         self.previous = down
-        self.timer = self.after(30, self.watch)
+        self.timer = self.after(12, self.watch)
 
     def save(self, pair):
         try:

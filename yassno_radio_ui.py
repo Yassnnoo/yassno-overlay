@@ -269,7 +269,9 @@ def build(panel, side, wheel):
 
         def refresh(self, event=None):
             pair = radio.button(self.var.get())
-            self.label.configure(text=f"Устройство {pair[0]+1}  ·  Кнопка {pair[1]+1}" if pair else "Руль · кнопка не назначена")
+            if pair:
+                from yassno_ets2 import wheel_name
+            self.label.configure(text=f"Устройство {wheel_name(pair[0])}  ·  Кнопка {pair[1]+1}" if pair else "Руль · кнопка не назначена")
             self.assign.configure(text="Назначить с руля", state="normal")
             self.clear.configure(state="normal" if pair else "disabled")
 

@@ -377,14 +377,120 @@ class _JoyInfoEx(ctypes.Structure):
                                                "dwButtons", "dwButtonNumber", "dwPOV", "dwReserved1", "dwReserved2")]
 
 
-def joy_state(ids=range(16)):
+# DirectInput device IDs live outside WinMM's legacy 0..15 range.
+class _DirectButtons:
+    def __init__(self):
+        import uuid
+        c = ctypes
+        ptr, u = c.c_void_p, c.c_uint32
+        self.devices = {}
+        self.names = {}
+        self.next_scan = 0.
+        self.buttonless = set()
+        self.api = ptr()
+        self.dll = c.WinDLL("dinput8")
+        self.module = c.WINFUNCTYPE(ptr,ptr)(("GetModuleHandleW",c.windll.kernel32))(None)
+        self.window = c.WINFUNCTYPE(ptr)(("GetDesktopWindow",c.windll.user32))()
+        iid = uuid.UUID("bf798031-483a-4da2-aa99-5d64ed369700").bytes_le
+        if self.dll.DirectInput8Create(ptr(self.module),0x800,iid,c.byref(self.api),None)<0:
+            raise OSError("DirectInput8Create")
+        class Object(c.Structure):
+            _fields_ = [('guid',c.c_char_p),('offset',u),('type',u),('flags',u)]
+        class Format(c.Structure):
+            _fields_ = [('size',u),('obj_size',u),('flags',u),('bytes',u),('count',u),('objects',c.POINTER(Object))]
+        button = uuid.UUID("a36d02f0-c9f3-11cf-bfc7-444553540000").bytes_le
+        objects = (Object*128)(*(Object(button,i,0x8000000c | (i<<8),0) for i in range(128)))
+        self.format = Format(c.sizeof(Format),c.sizeof(Object),2,128,128,objects)
+        self.buf = (c.c_ubyte*128)()
+
+    @staticmethod
+    def call(obj, slot, *args):
+        c = ctypes
+        ptr = c.c_void_p
+        table = c.cast(obj,c.POINTER(c.POINTER(ptr))).contents
+        return c.WINFUNCTYPE(c.c_long,ptr,*([ptr]*len(args)))(table[slot])(obj,*args)
+
+    def scan(self):
+        import zlib
+        c = ctypes
+        found = {}
+        @c.WINFUNCTYPE(c.c_int,c.c_void_p,c.c_void_p)
+        def visit(p,_):
+            guid = c.string_at(p+4,16)
+            found[256+zlib.crc32(guid)] = (guid,c.wstring_at(p+40,260).split("\0")[0])
+            return 1
+        if self.call(self.api,4,4,visit,None,1)<0:
+            return
+        for key in self.devices.keys()-found.keys():
+            self.drop(key)
+        self.buttonless.intersection_update(found)
+        for key,(guid,name) in found.items():
+            if key in self.devices or key in self.buttonless:
+                continue
+            dev = c.c_void_p()
+            if self.call(self.api,3,guid,c.byref(dev),None)<0:
+                continue
+            if self.call(dev,11,c.byref(self.format))<0 or self.call(dev,13,self.window,10)<0:
+                self.call(dev,2)
+                continue
+            caps = (c.c_uint32*11)(44)
+            if self.call(dev,3,caps)>=0 and not caps[4]:
+                self.buttonless.add(key)
+                self.call(dev,2)
+                continue
+            self.devices[key] = dev
+            self.names[key] = name
+            self.call(dev,7)
+
+    def drop(self,key):
+        self.names.pop(key,None)
+        dev = self.devices.pop(key)
+        self.call(dev,8)
+        self.call(dev,2)
+
+    def read(self,ids):
+        now = time.monotonic()
+        if now>=self.next_scan and (ids is None or any(i not in self.devices for i in ids)):
+            self.next_scan = now+2
+            self.scan()
+        result = set()
+        for key,dev in list(self.devices.items()):
+            if ids is not None and key not in ids:
+                continue
+            self.call(dev,25)
+            if self.call(dev,9,128,self.buf)<0:
+                if self.call(dev,7)<0 or self.call(dev,9,128,self.buf)<0:
+                    self.drop(key)
+                    self.next_scan = now+1
+                    continue
+            result.update((key,i) for i,b in enumerate(self.buf) if b&128)
+        return result
+
+
+_direct = None
+
+
+def wheel_status():
+    return ", ".join(_direct.names.values())[:34] if _direct else ""
+
+
+def wheel_name(device):
+    if device<16:
+        return str(device+1)
+    return (_direct.names.get(device) if _direct else None) or f"DI-{device & 0xffff:04X}"
+
+
+def joy_state(ids=None):
     """{(id, номер кнопки)} нажатых кнопок джойстиков/рулей. Только Windows."""
     out = set()
     if sys.platform != "win32":
         return out
     try:
         winmm = ctypes.windll.winmm
-        for i in ids:
+        ids = None if ids is None else tuple(ids)
+        for i in range(16) if ids is None else ids:
+            if not 0<=i<16:
+                continue
             info = _JoyInfoEx()
             info.dwSize = ctypes.sizeof(_JoyInfoEx)
             info.dwFlags = 0x80                                  # JOY_RETURNALLBUTTONS
@@ -394,6 +500,14 @@ def joy_state(ids=range(16)):
                         out.add((i, b))
     except Exception:                                            # noqa: BLE001
         pass
+    if ids is None or any(i>=256 for i in ids):
+        global _direct
+        try:
+            if _direct is None:
+                _direct = _DirectButtons()
+            out.update(_direct.read(None if ids is None else tuple(i for i in ids if i>=256)))
+        except (OSError,ValueError,ctypes.ArgumentError):
+            pass
     return out
 
 
@@ -431,7 +545,7 @@ def bind_name(spec):
     b = parse_bind(spec)
     if not b:
         return "—"
-    return vk_name(b[1]) if b[0] == "k" else f"кнопка руля {b[2] + 1} (устр. {b[1] + 1})"
+    return vk_name(b[1]) if b[0] == "k" else f"кнопка руля {b[2] + 1} (устр. {wheel_name(b[1])})"
 
 
 def bind_down(spec, joy=None):

@@ -13,12 +13,18 @@ STAND_MODES = {"always": "Всегда", "hold": "По нажатию", "off": "
 STAND_HOTKEY = "Ctrl+Shift+B"
 
 
+def valid_button(device, button):
+    # Legacy WinMM slot or DirectInput instance GUID fingerprint.
+    return (0 <= device < 16 and 0 <= button < 32 or
+            256 <= device <= 0xffffffff+256 and 0 <= button < 128)
+
+
 def standings_button(cfg):
     """Windows joystick slot and button, both zero-based. Ignore invalid imports."""
     pair = cfg.get("stand_wheel")
     if isinstance(pair, list) and len(pair) == 2 and all(type(n) is int for n in pair):
         device, button = pair
-        if 0 <= device < 16 and 0 <= button < 32:
+        if valid_button(device, button):
             return device, button
     return None
 
