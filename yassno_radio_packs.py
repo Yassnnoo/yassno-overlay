@@ -146,10 +146,11 @@ def scan():
     return packs, issues
 
 
-PACK_VERSION = '0.6.2'
+PACK_VERSION = '0.6.5'
 CATALOG = {
-    'katya': ('Katya-0.6.2.zip', 8173523, '6f52d642b797ba6c24ba9f9bb0b25265d5ab438f5cc7a04f1585fea668ac35eb'),
-    'pizdabol': ('Pizdabol-0.6.2.zip', 8251535, 'aea5c0878f87d8de16ada5c3d0d4d0d9e5ad926eda536ed12179b4fdbbadec3c'),
+    'pro': ('Pro-0.6.5.zip', 5252608, '02b020cc3e629595496fa8fec35b599a63f76c2d6f09e2a90d7afec390c37521'),
+    'katya': ('Katya-0.6.5.zip', 9542881, '32b7f7dce705aacd96ddcfb9102e23faaa98f4f9c295db27e1faca73443baffe'),
+    'pizdabol': ('Pizdabol-0.6.5.zip', 9532285, 'eed1165ae1d1faf41856c83ac7c3f0591526d5d45a4fd9b2ca91eb23fee7034d'),
 }
 
 
@@ -330,16 +331,39 @@ class Library:
         return seq if isinstance(seq, list) and all(isinstance(n, str) for n in seq) else []
 
 
+    def load(self, folder):
+        root = voices_dir() / folder
+        stamp = (root, (root / "manifest.json").stat().st_mtime_ns)
+        if not self.cache or self.cache[0] != stamp:
+            self.cache = stamp, read_pack(root)
+        return self.cache[1]
+
+    def variation(self, folder, words):
+        """Rotate whole tactical calls while leaving the numeric prefix intact."""
+        self.pending = None
+        if not words or not words[-1].startswith(("battle", "race", "pitwin", "pitmiss", "pitshort")):
+            return words
+        key = words[-1]
+        pack = self.load(folder)
+        variants = pack.meta.get("variants")
+        names = variants.get(key) if isinstance(variants,dict) else None
+        if not isinstance(names,list):
+            return words
+        choices = [name for name in names if isinstance(name,str)
+                   and re.fullmatch(re.escape(key)+r"(?:v[0-9]+)?",name)
+                   and (pack.root/"numbers415"/(name+".mp3")).is_file()]
+        if not choices:
+            return words
+        selected = self.pick(pack, "words."+key, choices, {})
+        return (*words[:-1],selected)
+
     def choose(self, cfg, key, preview=False, *, defer=False):
         self.pending = None
         folder = cfg.get("radio_pack", "")
         if not re.fullmatch(r"[a-z0-9][a-z0-9_-]{0,47}", folder):
             return None
-        root = voices_dir() / folder
-        stamp = (root, (root / "manifest.json").stat().st_mtime_ns)
-        if not self.cache or self.cache[0] != stamp:
-            self.cache = stamp, read_pack(root)
-        pack = self.cache[1]
+        pack = self.load(folder)
+        root = pack.root
         entries = [pack.preview] if preview and pack.preview else pack.events.get(key, [])
         if preview and cfg.get("_audition"):
             entries = [c for _, c in recordings(pack) if c.path.relative_to(root).as_posix() == cfg["_audition"]]
@@ -352,9 +376,15 @@ class Library:
             return None
         if preview:
             return active[0]
-        history = root.parent / (folder + ".history.json")
-        seq = self.cycle(history, key)
         clips = {c.path.relative_to(root).as_posix(): c for c in active}
+        name = self.pick(pack, key, clips, prefs)
+        if not defer:
+            self.played()
+        return clips[name]
+
+    def pick(self, pack, key, clips, prefs):
+        history = pack.root.parent / (pack.root.name + ".history.json")
+        seq = self.cycle(history, key)
         used = set(seq)
         options = [name for name in clips if name not in used]
         if not options:
@@ -364,6 +394,4 @@ class Library:
         weights = [3 if prefs.get(name) == "star" else 1 for name in options]
         name = random.choices(options, weights=weights, k=1)[0]
         self.pending = (history, key, seq + [name])
-        if not defer:
-            self.played()
-        return clips[name]
+        return name

@@ -101,7 +101,7 @@ def _preload_pil():
 
 threading.Thread(target=_preload_pil, daemon=True).start()
 
-APP_VERSION = "4.3.2"
+APP_VERSION = "4.3.4"
 import yassno_coach as coach
 HERE = os.path.dirname(os.path.abspath(__file__))
 OVERLAY = os.path.join(HERE, "yassno_overlay.py")
@@ -218,7 +218,7 @@ PAGE_NOTES = {
     "bestlap": "Прозрачная надпись без подложки. Появляется на несколько секунд, когда в гонке кто-то (или ты) обновляет лучший круг: время, пилот, номер, класс и на сколько быстрее прежнего рекорда. Потом плавно исчезает. Работает только в гонке.",
     "micro": "Круг режется на равные куски (по умолчанию 20). Цвета как в F1: фиолетовый — лучший кусок среди всех машин твоего класса, зелёный — твой личный лучший, жёлтый — хуже твоего лучшего. Куски, которых ещё не проехали, показывают результат прошлого круга бледнее. Круги с заездом в боксы не считаются.",
     "laplog": "Таблица последних кругов: номер, время, разница с прошлым (или лучшим) кругом и температура трассы, внизу — лучший круг сессии. Количество кругов, колонки и порядок настраиваются ниже.",
-    "live_engineer": "Запас топлива, ресурс шин и план остановок.", "radio_enabled": "Нажми на портрет, чтобы узнать об инженере. Доступны Пиздабол и Катя.",
+    "live_engineer": "Запас топлива, ресурс шин и план остановок.", "radio_enabled": "Нажми на портрет, чтобы узнать об инженере. Доступны Пиздабол, Профессионал и Катя.",
     "bobble": "Выбери фигурку. В демо она проходит поворот, тормозит и заезжает на поребрик. В игре подсказки появляются по телеметрии.",
     "speedo": "Скорость, передача и обороты. Виды: дуга оборотов, круглый циферблат со стрелкой, тахометр, лента светодиодов, цифровой и минимальный. Выбор вида ниже.",
     "clock": "Реальное время на вашем компьютере крупными цифрами. Удобно, чтобы не терять счёт времени в длинной гонке.",
@@ -8740,7 +8740,7 @@ class ProfilePanel(ttk.Frame):
     def d_engineer(self, x, y, w, h):
         self.panel(x,y,w,h)
         self.mark(self.canvas,x+7,y+6,x+10,y+19)
-        self.canvas.create_text(x+16,y+13,text=("КАТЯ" if self.v["radio_pack"].get()=="katya" else "ПИЗДАБОЛ")+"  ·  TEAM RADIO",fill=self.th["text"],anchor="w",font=self.f_t)
+        self.canvas.create_text(x+16,y+13,text=radio_ui.crew_name(self.v["radio_pack"].get()).upper()+"  ·  TEAM RADIO",fill=self.th["text"],anchor="w",font=self.f_t)
         self.canvas.create_text(x+16,y+h*.64,text="Через два круга в боксы",fill=self.th["text"],anchor="w",font=self.f_b)
 
     def d_clock(self, x, y, w, h):
@@ -11915,7 +11915,7 @@ class StatsPage(ttk.Frame):
                 prior = yassno_debrief.previous_pace((d for _,d in self.sessions),data)
                 review = yassno_debrief.review_text(data,prior,pack)
                 if review:
-                    name = "Катя" if pack=="katya" else "Пиздабол"
+                    name = radio_ui.crew_name(pack)
                     sections.insert(1,(name+"  ·  Разбор",[("Комментарий",review[0]),("По записи",review[1])]))
         for heading, lines in sections:
             text.insert("end",tr(heading)+"\n","section")

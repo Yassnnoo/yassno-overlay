@@ -31,7 +31,7 @@ class VoiceDownloadTests(unittest.TestCase):
 
     def test_auto_download_continues_after_failure(self):
         with tempfile.TemporaryDirectory() as tmp, patch.object(packs, "voices_dir", return_value=Path(tmp)), \
-                patch.object(packs, "install_voice", side_effect=[OSError(), None]) as install, \
+                patch.object(packs, "install_voice", side_effect=[OSError() if k=="katya" else None for k in packs.CATALOG]) as install, \
                 patch.dict(packs.download_errors, clear=True):
             packs.sync_voices()
             self.assertEqual([c.args[0] for c in install.call_args_list], list(packs.CATALOG))

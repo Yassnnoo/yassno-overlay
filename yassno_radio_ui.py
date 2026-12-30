@@ -19,6 +19,14 @@ CREW = (
 )
 
 
+def crew_index(key):
+    return next((i for i, crew in enumerate(CREW) if crew[0] == key), 0)
+
+
+def crew_name(key):
+    return CREW[crew_index(key)][1]
+
+
 def portrait(panel, index, size, circle=False):
     from PIL import Image, ImageTk
     if not hasattr(panel, "_crew_sheet"):
@@ -61,8 +69,8 @@ def preview_crew(panel, fg, dim, accent):
             c.create_text(cx,y,text=str(i+1),fill=fg,tags=tag)
     photo(idx,size,left+size//2,cy,"crew_hero")
     label = "Выбрана" if idx == 2 else "Выбран"
-    status = label if idx in (0, 2) else "В разработке"
-    color = accent if idx in (0, 2) else dim
+    status = label if CREW[idx][0] in packs.CATALOG else "В разработке"
+    color = accent if CREW[idx][0] in packs.CATALOG else dim
     # Pixel sizes follow the preview bounds, including on high-DPI displays.
     cache_key = (idx, space, cy, status)
     if getattr(c, "_crew_font_key", None) != cache_key:
@@ -140,7 +148,7 @@ def build(panel, side, wheel):
         panel.tg(box, None, label, v["radio_" + key])
 
 
-    panel._crew_index = 2 if v["radio_pack"].get()=="katya" else 0
+    panel._crew_index = crew_index(v["radio_pack"].get())
     summaries = {}
     outdated = set()
     busy = set()
@@ -203,14 +211,14 @@ def build(panel, side, wheel):
 
     def select(index):
         engineers.current(index)
-        if index in (0, 2):
+        if CREW[index][0] in packs.CATALOG:
             v["radio_pack"].set(CREW[index][0])
         panel._crew_index = max(0,index)
         refresh()
         panel.draw_preview()
 
     panel.inspect_engineer = select
-    engineers = choice("Инженер", [name if i in (0, 2) else name+" · скоро" for i,(_,name,_) in enumerate(CREW)], select)
+    engineers = choice("Инженер", [name if key in packs.CATALOG else name+" · скоро" for key,name,_ in CREW], select)
     engineers.current(panel._crew_index)
     def choose_strategy():
         app = panel.app
@@ -239,7 +247,9 @@ def build(panel, side, wheel):
         waiting = packs.pending.copy()
         summary = {}
         older = set()
-        for key, name, _ in (CREW[0], CREW[2]):
+        for key, name, _ in CREW:
+            if key not in packs.CATALOG:
+                continue
             try:
                 pack = packs.read_pack(packs.voices_dir()/key)
                 if packs.needs_voice(key):

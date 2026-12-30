@@ -8,7 +8,7 @@ from yassno_settings import valid_button
 import yassno_intel as intel
 import yassno_coach as coach
 import yassno_radio_audio as audio
-from yassno_radio_events import CATEGORIES, EVENTS, MODES, Detector
+from yassno_radio_events import CATEGORIES, EVENTS, MODES, Detector, PitCycle
 from yassno_radio_packs import Library, voices_dir
 
 DEFAULTS = {
@@ -59,6 +59,85 @@ LAPS = ("lap","laps2","laps5")
 PERCENT = ("percent","percent2","percent5")
 
 
+BATTLE_LINES = {
+    "pro": ["Ты быстрее. Готовь атаку на выходе.", "Машина сзади близко. Защищай позицию.", "До остановки побереги шины.", "Если заедем сейчас, можем выйти впереди.", "На выезде трафик. Можем проехать ещё круг.", "Бензина хватит. Можно прибавить."],
+    "katya": ["Ты быстрее. Подбирайся к нему на выходе.","Сзади догоняют. Прикрой внутреннюю.","Не спеши. Побереги шины за ним.","Если заедем сейчас, можем выйти впереди.","После пита попадём в трафик. Есть запас на круг.","До финиша топлива хватает. Можешь атаковать."],
+    "pizdabol": ["Достаёшь его. Подожми на выходе!","Он уже на хвосте.","Не жги резину. Он никуда не денется.","Нырнём в боксы сейчас, можем его обойти.","На выезде толпа. Можем ещё круг проехать.","Бензина хватит. Давай, жми!"],
+}
+BATTLE_KEYS = ("attack", "defend", "save", "cut", "traffic", "push")
+
+
+def pit_call(proposal, stop, me, data):
+    """Explain a validated stop change only when it applies to this lap."""
+    lap = (me.get("laps") or 0) + 1
+    if not proposal.get("gain"):
+        return
+    if stop == lap and (proposal.get("cut") or "").startswith("Андеркат"):
+        return "battlecut"
+    if (stop == lap + 1 and proposal.get("previous") == lap
+            and proposal.get("reason", "").startswith("Обход трафика")
+            and data.get("avg") and (data.get("fuel") or 0) >= 2.1 * data["avg"]):
+        return "battletraffic"
+
+
+def battle_advice(frame, me, history, fuel, plan):
+    lap = me.get("laps") or 0
+    place = me.get("place")
+    if (frame.get("kind") != "RACE" or frame.get("game_phase") != 5 or not place or lap < 3
+            or frame.get("teammate_driving") or intel.caution(frame) or frame.get("safety_flag")
+            or (frame.get("rain") or 0) > .02 or (frame.get("wet") or 0) > .05):
+        return
+    def pace(car):
+        h = history.get(car.get("key"))
+        if (h and h.driver == car.get("driver", "") and not intel.in_lane(car)
+                and not any(car.get(f) for f in ("finish","missing_position","lap_invalid","off_track","local_yellow","flag"))):
+            return h.stint_pace()
+    own = pace(me)
+    if not own:
+        return
+    visits = int(me.get("pitstops") or 0)
+    stops = plan.get("stops") or []
+    target = stops[visits][0] if visits < len(stops) else None
+    if target and target <= lap + 1:
+        return
+    total = intel.finish_lap(frame, me, own[0])
+    at = intel.progress(me, frame.get("track_len")) or lap
+    horizon = min(target or math.inf, total or math.inf) - at
+    ahead = None
+    for car in frame.get("cars", ()):
+        pos = car.get("place")
+        if not pos or abs(pos-place)!=1 or car.get("cls")!=me.get("cls"):
+            continue
+        other = pace(car)
+        if not other:
+            continue
+        gap = intel.interval(me, car, frame.get("track_len"), own[0])
+        if not gap or (gap>0)!=(pos<place) or not .55 <= abs(gap) <= 5:
+            continue
+        delta = other[0]-own[0]
+        catch = intel.catch_laps(gap, delta)
+        if not catch or abs(delta)<max(.25, own[2]+other[2]) or catch>min(4,horizon):
+            continue
+        label = "Догоним" if gap>0 else "Догонит"
+        detail = f"{label} P{pos} ≈ за {math.ceil(catch)} кр. · {abs(delta):.1f} с/кр."
+        if -2<=gap<=-.55:
+            return "defend",car["key"],detail
+        if gap>0:
+            ahead = ("attack",car["key"],detail)
+            if gap<1.6 and target and 2<=target-lap<=3 and catch+1>=target-at:
+                ahead = ("save",car["key"],f"P{pos} · {gap:.1f} с · пит на {target}-м")
+    burn = fuel.get("avg")
+    left = fuel.get("left")
+    if left is None and total:
+        left = total-at
+    energy = (fuel.get("ve") or {}).get("laps")
+    if (not target and left and 0<left<=3 and burn and burn>0
+            and fuel.get("n",3)>=3 and (not fuel.get("ve") or (energy is not None and energy>=left+.5))
+            and (fuel.get("fuel") or 0)>=burn*(left+.5)+(plan.get("reserve") or 0)):
+        return "push",None,f"До финиша ≈ {math.ceil(left)} кр. · запас топлива ≥ ½ круга"
+    return ahead
+
+
 def spoken_answer(q, frame, me):
     """Build the response from this scoring snapshot, never reuse a stale gap."""
     parts = []
@@ -95,6 +174,10 @@ def spoken_answer(q, frame, me):
     if q.mode in ("auto","estimate","offer"):
         proposal = getattr(q,"details",{}) if q.mode=="offer" else q.proposal
         stop = q.offered[1] if q.mode=="offer" else proposal.get("target")
+        tactical = pit_call(proposal,stop,me,data)
+        if (tactical and not intel.caution(frame) and not frame.get("safety_flag")
+                and not me.get("local_yellow") and not me.get("off_track") and not intel.in_lane(me)):
+            return (tactical,)
         if stop:
             pit(stop,True)
         elif proposal.get("count")==0:
@@ -167,6 +250,39 @@ def spoken_answer(q, frame, me):
     return tuple(parts)
 
 
+GAP_CLIPS = {tuple(spoken_count(n,seconds=True)):f"gap{n}s" for n in range(1,31)}
+
+
+def recorded_answer(folder, words):
+    # Pro announces units before the value, avoiding spliced number endings.
+    if folder.parent.name == "pro":
+        aliases = {"one":"1","two":"2","tank":"litreLabel","lit":"litreLabel",
+                   "pos2":"position","offer2":"offer","tyre2":"wear","left2":"left",
+                   "ahead":"front","rear2":"rear","box":"until","end":"finish","track2":"track"}
+        units = LITRES + LAPS + PERCENT + ("sec1","sec2","sec5")
+        return tuple(aliases.get(word,word) for word in words if word not in units)
+    # Older packs still understand the original list of numeric fragments.
+    if words and words[0] in ("front","ahead","rear","rear2"):
+        clip = GAP_CLIPS.get(tuple(words[1:]))
+        if clip and (folder/(clip+".mp3")).is_file():
+            return (words[0],clip)
+    if words and words[0] in ("tank","lit") and (folder/"litreLabel.mp3").is_file():
+        for j,word in enumerate(words):
+            if word in LITRES:
+                words = ("litreLabel",*words[1:j],*words[j+1:])
+                break
+    # Keep whole spoken numbers together when the pack has a complete take.
+    result = []
+    for word in words:
+        if result and result[-1] in ("20","30","40","50") and word in ("1","2","3","4","5","6","7","8","9"):
+            number = result[-1][0]+word
+            if (folder/(number+".mp3")).is_file():
+                result[-1] = number
+                continue
+        result.append(word)
+    return tuple(result)
+
+
 def grid_open(frame,me):
     return (frame.get("kind")=="RACE" and frame.get("game_phase") in (1,2,3)
             and not frame.get("start_light") and not frame.get("teammate_driving")
@@ -232,6 +348,11 @@ class Player:
     def play(self, cfg, key, preview=False, repeat=False, words=()):
         if self.busy:
             return
+        if cfg.get("radio_pack") != getattr(self,"last_pack",None):
+            self.last_pack = cfg.get("radio_pack")
+            self.last = None
+            if repeat:
+                return
         if not self.thread or not self.thread.is_alive():
             self.thread = threading.Thread(target=self.worker, daemon=True, name="TeamRadio")
             self.thread.start()
@@ -248,9 +369,12 @@ class Player:
                 pack = cfg.get("radio_pack")
                 if repeat and isinstance(self.last,tuple):
                     words = self.last
-                if words and pack in ("katya","pizdabol"):
+                if words and pack in BATTLE_LINES:
                     try:
-                        pcm = audio.compose(voices_dir()/pack/"numbers415",words,cancel)
+                        folder = voices_dir()/pack/"numbers415"
+                        if not repeat:
+                            words = library.variation(pack,words)
+                        pcm = audio.compose(folder,recorded_answer(folder,words),cancel)
                     except (OSError,ValueError):
                         pcm = None
                     if cancel.is_set():
@@ -259,11 +383,14 @@ class Player:
                         def on_air():
                             self.speaking = True
                             self.last = words
+                            self.last_key = key
+                            if not repeat:
+                                library.played()
                         pcm = audio.prepare(pcm,24000,cfg.get("radio_volume",80),False,cancel)
                         if pcm and not cancel.is_set():
                             audio.play_pcm(pcm,24000,1,cfg.get("radio_device",""),cancel,on_air)
                         continue
-                    if repeat:
+                    if repeat or words[0].startswith(("battle","pitwin","pitmiss")):
                         continue
                 clip = self.last if repeat else library.choose(cfg, key, preview, defer=True)
                 if clip is None and key == "lap.session_best" and not repeat:
@@ -326,6 +453,9 @@ class SessionCalls:
         self.next_comment = self.comment_lap = 0
         self.reviewed = False
         self.said = set()
+        self.battles = set()
+        self.trial = None
+        self.next_battle = 0
         self.elapsed = -1
         self.started = self.ended = self.saw_pits = False
         self.counts = {}
@@ -518,6 +648,8 @@ class TeamRadio:
         self.player.stop()
         self.player.last = None
         self.coach = coach.Practice()
+        self.pits = PitCycle()
+        self.pit_card = None
         self.feedback_card = None
         self.coach_card = None
         self.detector = Detector()
@@ -538,7 +670,11 @@ class TeamRadio:
             self.muted = not self.muted
             self.player.stop()
             self.pending.pop("repeat", None)
-        elif self.last and not self.muted and self.player.last:
+        elif not self.muted and self.player.last:
+            if isinstance(self.player.last, tuple):
+                self.last = getattr(self.player, "last_key", self.last)
+            if self.last not in EVENTS:
+                return
             self.pending["repeat"] = time.monotonic() + 8
 
     def enqueue(self, events, cfg, now):
@@ -617,8 +753,87 @@ class TeamRadio:
                 title = "Этот поворот" if key=="coach.done" else "Следующий поворот"
                 self.caption = (7-level,key,title+" · "+self.coach_card[1])
                 self.until = now+4.5
+        report = self.pits.report
+        if not repeat and key in ("pit.exit","pit.good","pit.bad") and report and self.elapsed<=report[0]:
+            _,word,title,rows = report
+            self.pits.report = None
+            if not word and key!="pit.exit":
+                title = EVENTS[key].title
+            self.caption = (7-level,key,title)
+            self.pit_card = (self.caption,rows)
+            self.until = now+7
+            if word and not (self.muted or cfg.get("radio_text")):
+                self.player.play(cfg,key,words=(word,))
+                return
         if not (self.muted or cfg.get("radio_text")):
             self.player.play(cfg, key, repeat=repeat)
+
+    def pit_result(self, cfg, frame, me, now, events):
+        result = self.pits.result
+        if not result:
+            return False
+        if self.elapsed>result[0] or intel.in_lane(me) or me.get("local_yellow"):
+            self.pits.result = None
+            return False
+        inputs = frame.get("inputs") or {}
+        if (events or self.pending or self.caption or self.player.busy or self.contact.mode
+                or self.contact.tap or self.contact.held is not None or now<self.gate
+                or (me.get("speed") or 0)<25 or abs(inputs.get("steer") or 0)>.12
+                or (inputs.get("brk") or 0)>.05 or not cfg.get("radio_cat_rivals",True)):
+            return False
+        self.pits.result = None
+        _,word,title,rows = result
+        self.last_event,self.gate,self.until = now,now+9,now+6
+        self.current = "strategy.brief"
+        self.caption = (3,self.current,title)
+        self.pit_card = (self.caption,rows)
+        if not (self.muted or cfg.get("radio_text")):
+            self.player.play(cfg,self.current,words=(word,))
+        return True
+
+    def battle(self, cfg, frame, me, fuel, plan, now, events):
+        state = self.calls
+        pack = cfg.get("radio_pack")
+        race = getattr(self, "race_intel", None)
+        inputs = frame.get("inputs") or {}
+        old = ("rivals.catching","rivals.closing")
+        if (not race or race.session != intel.session_key(frame) or pack not in BATTLE_LINES
+                or cfg.get("radio_mode",1)<1 or not cfg.get("radio_cat_rivals",True)
+                or self.contact.mode or self.contact.tap or self.contact.held is not None
+                or self.player.busy or self.caption or now < max(self.gate,state.next_battle)
+                or (me.get("speed") or 0)<34 or inputs.get("steer") is None
+                or abs(inputs["steer"])>.09 or (inputs.get("brk") or 0)>.05
+                or self.pending or any(e not in old for e in events)):
+            state.trial = None
+            return False
+        idea = battle_advice(frame,me,race.history,fuel or {},plan or {})
+        if not idea:
+            state.trial = None
+            return False
+        code, opponent, detail = idea
+        token = code,opponent
+        if token in state.battles or (code=="push" and not cfg.get("radio_cat_fuel",True)):
+            return False
+        # The old one-lap triggers describe the same fight. Never queue both.
+        events[:] = [e for e in events if e not in old]
+        if not state.trial or state.trial[:2]!=token or now-state.trial[3]>.6:
+            state.trial = (*token,now,now)
+            return False
+        state.trial = (*token,state.trial[2],now)
+        if now-state.trial[2]<1.25:
+            return False
+        state.battles.add(token)
+        state.next_battle = now+max(60,160-cfg.get("radio_frequency",50))
+        state.next_comment = max(state.next_comment,now+45)
+        for key in old:
+            self.cooldown[key] = state.next_battle
+        self.last_event,self.gate,self.until = now,now+10,now+5
+        self.current = "rivals.closing" if code=="defend" else "rivals.catching"
+        self.caption = (3,self.current,BATTLE_LINES[pack][BATTLE_KEYS.index(code)])
+        self.feedback_card = (self.caption,False,detail,me.get("place"))
+        if not (self.muted or cfg.get("radio_text")):
+            self.player.play(cfg,self.current,words=("battle"+code,))
+        return True
 
     def race_feedback(self,cfg,frame,me,now,events):
         """One short radio call, only in a gap between higher priority events."""
@@ -743,6 +958,20 @@ class TeamRadio:
             from types import SimpleNamespace
             source = SimpleNamespace(plan=self.contact.apply(self.contact.plan if self.contact.plan is not None else source.plan, me))
         events = self.detector.detect(frame, me, cfg, now, fuel, source)
+        if kind=="RACE" and cfg.get("radio_cat_pit",True) and cfg.get("radio_mode",1)>=1:
+            compare = self.detector.pit_compare
+            self.pits.update(frame,me,self.contact,compare.current_loss)
+            if self.pits.report and "pit.exit" in events and cfg.get("radio_cat_rivals",True):
+                loss = (intel.loss_seconds(cfg.get("st_pit_loss")) or compare.observed_loss
+                        or intel.loss_seconds((source.plan or {}).get("fixed")))
+                history = getattr(getattr(self,"race_intel",None),"history",{})
+                self.pits.report[3].extend(intel.pit_field(frame,me,loss,history))
+            if self.pit_result(cfg,frame,me,now,events):
+                return
+        elif self.pits.time is not None:
+            self.pits = PitCycle()
+        if kind=="RACE" and self.battle(cfg,frame,me,fuel,source.plan,now,events):
+            return
         if kind=="RACE" and self.race_feedback(cfg,frame,me,now,events):
             return
         if kind in PRACTICE:

@@ -35,7 +35,7 @@ class Feedback(unittest.TestCase):
 
     def test_race_radio(self):
         for game in ("rf2","lmu","iracing"):
-            for pack in ("katya","pizdabol"):
+            for pack in ("katya","pizdabol","pro"):
                 r=radio.TeamRadio()
                 cfg=dict(radio.DEFAULTS,radio_enabled=True,radio_pack=pack)
                 me=dict(key=1,laps=8,place=4,driver="Pilot",finish=0,speed=50)

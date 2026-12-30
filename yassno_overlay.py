@@ -38,7 +38,7 @@ Standings Overlay (v5) — таблица результатов поверх Le
     Ctrl+Shift+Y  — вид шин (подробная / компактная / износ)
 Нужен режим игры «Окно без рамки» (Borderless) или «В окне».
 """
-APP_VERSION = "4.3.2"
+APP_VERSION = "4.3.4"
 import argparse
 import bisect
 import collections
@@ -5467,7 +5467,12 @@ class LiveEngineerWindow(SimpleWindow):
                                         m.cfg.get("st_pit_loss"),observed)
             if advice is not None and (not plan or plan.get("auto")) and frame.get("kind")=="RACE":
                 candidate = intel.auto_plan(frame, me, data, rates)
-                advice["candidate"] = intel.refine_auto(candidate,radio_state.contact.auto,frame,me,context)
+                candidate = intel.refine_auto(candidate,radio_state.contact.auto,frame,me,context)
+                advice["candidate"] = candidate
+                # A rolling estimate needs no wheel binding and never changes the saved plan.
+                if (not plan and candidate and not radio.button(m.cfg.get("radio_contact"))
+                        and m.cfg.get("radio_cat_strategy",True)):
+                    plan = candidate
             values = intel.live_values(frame, me, data, rates, plan, marker, advice, context, spoken=data)
         return values, data, plan
 
@@ -5556,7 +5561,7 @@ class EngineerWindow(SimpleWindow):
                     or rival.get("place")!=active["cover"] or rival.get("missing_position")
                     or me.get("off_track") or me.get("local_yellow") or rival.get("off_track")):
                 q.show("",now,0)
-        if q.mode == "auto" and (intel.in_lane(me) or me.get("finish")
+        if q.mode in ("auto","estimate") and (intel.in_lane(me) or me.get("finish")
                 or (q.proposal["target"] or q.proposal["laps"]) <= (me.get("laps") or 0)):
             q.show("",now,0)
         if q.accepted and (me.get("pitstops") or 0) != q.accepted[0][1]:
@@ -5590,12 +5595,14 @@ class EngineerWindow(SimpleWindow):
                         r.player.play(m.cfg,"strategy.brief",words=words)
                         q.grid_audio = r.player.cancel
             if q.mode=="offer" and advice.get("cover") and advice.get("opponent")==getattr(q,"details",{}).get("opponent"):
+                advice["previous"] = key[2]
                 q.details = advice
-            if q.mode=="estimate" and q.proposal and q.proposal.get("cover"):
-                if not candidate or q.signature(candidate)!=q.signature(q.proposal):
+            if q.mode=="estimate":
+                if not candidate:
                     q.show("",now,0)
                 else:
                     q.proposal = candidate
+                    q.declined = candidate
             if plan and not plan.get("auto"):
                 q.auto = q.declined = None
                 if q.mode in ("auto","estimate"):
@@ -5614,6 +5621,7 @@ class EngineerWindow(SimpleWindow):
                     and not me.get("garage") and not me.get("in_pits") and not me.get("finish")
                     and m.cfg.get("radio_cat_strategy", True) and not m.hid(self.ON)):
                 q.offered = key, advice["stop"], advice["gain"]
+                advice["previous"] = key[2]
                 q.details = advice
                 q.show("offer", now, 9, "offer" if advice["stop"]<key[2] else "status")
         if (q.voice and not r.player.busy and not (r.caption and r.caption[0]>=5)
@@ -5659,6 +5667,8 @@ class EngineerWindow(SimpleWindow):
             if p.get("previous"):
                 rows[0] = ("Пит-стоп",f'{p["previous"]} → {p["target"]} кр.')
             rows.extend(self.tactic_rows(p))
+            if p.get("target") and v.get("exit"):
+                rows.append(("Выезд сейчас",v["exit"]))
             if p.get("history"):
                 rows.append((f"История · {p['history']} кр.",f"{p['burn']:.2f} л/кр."))
             return title, tag, rows, "Удерживай 1,2 с, чтобы принять" if q.mode=="auto" else ""
@@ -5721,6 +5731,9 @@ class EngineerWindow(SimpleWindow):
             _,finished,detail,position = feedback
             tag = f"P{position}" if finished and position else "РАЗБОР" if finished else "ГОНКА"
             title = detail
+        pit = getattr(r,"pit_card",None)
+        if pit and msg is pit[0] and not active:
+            title,tag,rows = msg[2],"ПИТ",pit[1]
         if card and msg[1]=="coach.done":
             tag,_,gain,previous = card
             title = "Выигрыш в этом повороте"
@@ -5740,8 +5753,9 @@ class EngineerWindow(SimpleWindow):
         bar = 0
         if active in ("offer","auto","menu") and q.held is not None:
             bar = min(1., round((time.monotonic()-q.held)/(1.2 if active in ("offer","auto") else .65),2))
-        kat = m.cfg.get("radio_pack")=="katya"
-        sig = (hidden,kat,title,tag,rows,hint,text,active,q.index,bar,m.op(self.ON,.94))
+        pack = m.cfg.get("radio_pack")
+        from yassno_radio_ui import crew_index, crew_name
+        sig = (hidden,pack,title,tag,rows,hint,text,active,q.index,bar,m.op(self.ON,.94))
         if self._sig == sig:
             return
         self._sig = sig
@@ -5760,13 +5774,13 @@ class EngineerWindow(SimpleWindow):
         try:
             from yassno_radio_ui import portrait
             size = int(h*1.52)
-            c.create_image(x,h*1.08,image=portrait(self,2 if kat else 0,size,circle=True),anchor="w")
+            c.create_image(x,h*1.08,image=portrait(self,crew_index(pack),size,circle=True),anchor="w")
             x += size+10
         except (ImportError,OSError,tk.TclError):
             pass
         def label(x,y,t,font,color=FG,anchor="w",**kw):
             c.create_text(x,y,text=t,font=font,fill=color,anchor=anchor,**kw)
-        label(x,.65*h,("КАТЯ" if kat else "ПИЗДАБОЛ")+("  ·  ТРЕНЕР" if card else "  ·  TEAM RADIO"),f.small,accent)
+        label(x,.65*h,crew_name(pack).upper()+("  ·  ТРЕНЕР" if card else "  ·  TEAM RADIO"),f.small,accent)
         label(x,1.48*h,title,f.small if f.bold.measure(title)>w-x-10 else f.bold)
         label(w-14,.65*h,tag,f.bold if card and tag.startswith("T") else f.small,accent if card else DIM,"e")
         c.create_line(14,h*2.08,w-14,h*2.08,fill=BORDER)
@@ -9777,6 +9791,7 @@ class Overlay:
                     same = valid and recorder.sid==(valid.get("session_start"),valid.get("track"),valid.get("kind"))
                     self.radio.recording = recorder.data if same and self.cfg.get("stats",True) else None
                     self.radio.pilot = getattr(self.live_engineer,"pilot",None) if same else None
+                    self.radio.race_intel = self.intel
                     self.radio.tick(self.cfg, valid, fuel_calc, time.monotonic())
                     if self.cfg.get("radio_enabled") and valid:
                         self.radio_enabled.update_contact(valid, time.monotonic())

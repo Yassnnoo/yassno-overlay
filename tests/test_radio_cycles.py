@@ -50,3 +50,28 @@ class CycleTests(unittest.TestCase):
         before = self.file.read_bytes()
         lib.choose(self.cfg,self.key,preview=True)
         self.assertEqual(before,self.file.read_bytes())
+
+    def test_tactical_variants(self):
+        folder = self.pack.root/"numbers415"
+        folder.mkdir()
+        options = ["raceoff","raceoffv3","raceoffv4"]
+        for name in options:
+            (folder/(name+".mp3")).touch()
+        meta = self.pack.meta
+        meta["variants"] = {"raceoff": options}
+        (self.pack.root/"manifest.json").write_text(json.dumps(meta))
+        words = ("position","20","2","|","raceoff")
+        lib = packs.Library()
+        lib.variation("test",words)
+        self.assertFalse(self.file.exists())
+        played = []
+        for i in range(9):
+            lib = packs.Library()
+            selected = lib.variation("test",words)
+            self.assertEqual(selected[:-1],words[:-1])
+            lib.played()
+            played.append(selected[-1])
+        for i in (0,3,6):
+            self.assertEqual(set(played[i:i+3]),set(options))
+        self.assertTrue(all(a!=b for a,b in zip(played,played[1:])))
+        self.assertEqual(lib.variation("test",("raceunknown",)),("raceunknown",))

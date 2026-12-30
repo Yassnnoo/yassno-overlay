@@ -285,15 +285,157 @@ class DrivingEvents:
         return result
 
 
+class PitCycle:
+    """One serviced visit and one same-class car ahead, scoped to TeamRadio's session."""
+    def __init__(self):
+        self.prev = self.visit = self.rival = self.report = self.result = None
+        self.time = None
+
+    @staticmethod
+    def changed(game, before, after):
+        if game == "iracing":
+            a,b = before.get("ir_compound"),after.get("ir_compound")
+            return a is not None and b is not None and min(a,b)>=0 and a!=b
+        return any(before.get(k) and after.get(k) and before[k]!=after[k] for k in ("front","rear"))
+
+    @staticmethod
+    def wear(car):
+        return [w.get("wear") if w.get("wear_known",True) else None
+                for w in car.get("wheels") or ()] or car.get("tyre_wear") or []
+
+    def watch(self, frame, me):
+        length = frame.get("track_len")
+        pos = intel.progress(me,length)
+        if pos is None or not me.get("cls") or not me.get("place"):
+            return
+        best = .12
+        for c in frame.get("cars",()):
+            if (not is_active(c) or c.get("cls")!=me["cls"] or not c.get("place")
+                    or c["place"]>=me["place"] or c.get("pitstops")!=me.get("pitstops")
+                    or c.get("key") is None or c.get("laps") is None):
+                continue
+            at = intel.progress(c,length)
+            if at is not None and .001 < at-pos < best:
+                best = at-pos
+                self.rival = dict(key=c["key"],driver=c.get("driver"),visits=c.get("pitstops"),
+                                  lap=me["laps"],place=c["place"],entered=False,stable=None)
+
+    def follow(self, frame, me, t):
+        r = self.rival
+        c = next((x for x in frame["cars"] if x.get("key")==r["key"]),None)
+        if (not c or c.get("garage") or c.get("finish") or c.get("missing_position")
+                or c.get("driver")!=r["driver"] or c.get("cls")!=me.get("cls")
+                or me["laps"]>r["lap"]+4 or c.get("off_track") or me.get("off_track")
+                or me.get("local_yellow") or c.get("penalties") or me.get("penalties")):
+            self.rival = None
+            return
+        if intel.in_lane(c):
+            # Two cars stopping together cannot establish an undercut.
+            if self.visit or "exit" in r:
+                self.rival = None
+                return
+            r["entered"] = True
+            r["stable"] = None
+            return
+        if not r["entered"] or self.visit or intel.in_lane(me):
+            return
+        r.setdefault("exit",t)
+        if t-r["exit"]>8:
+            self.rival = None
+            return
+        if c.get("pitstops")!=r["visits"]+1 or me.get("pitstops")!=r["visits"]+1:
+            return
+        length = frame.get("track_len")
+        a,b = intel.progress(me,length),intel.progress(c,length)
+        if a is None or b is None or not me.get("place") or not c.get("place"):
+            return
+        win = a>b
+        if not .003<abs(a-b)<.35 or (me["place"]<c["place"])!=win or me["place"]==c["place"]:
+            r["stable"] = None
+            return
+        if not r["stable"] or r["stable"][0]!=win:
+            r["stable"] = win,t
+        elif t-r["stable"][1]>=1.5:
+            self.result = (t+12,"pitwin" if win else "pitmiss",
+                           "Ранний пит сработал" if win else "Соперник остался впереди",
+                           [("Ты",f'P{me["place"]}'),(f'Соперник с P{r["place"]}',f'P{c["place"]}')])
+            self.rival = None
+
+    def update(self, frame, me, contact, loss):
+        t = frame.get("elapsed")
+        if (not positive(t) or me.get("garage") or me.get("finish") or not me.get("laps")
+                or frame.get("kind")!="RACE" or me.get("pitstops") is None):
+            self.__init__()
+            return
+        if self.time is not None and not 0<=t-self.time<1:
+            self.__init__()
+        dt = t-self.time if self.time is not None else 0
+        self.time = t
+        neutral = intel.caution(frame) or frame.get("safety_flag")
+        if neutral:
+            self.rival = self.result = None
+        inside = me.get("in_pits")
+        if inside and self.prev and not self.prev.get("in_pits"):
+            self.result = self.report = self.rival = None
+            if not neutral and not self.prev.get("missing_position"):
+                self.watch(frame,self.prev)
+            data = getattr(contact,"fuel",{})
+            due = (data.get("add_lap")==self.prev["laps"]+1 and data.get("add_visit")==self.prev["pitstops"])
+            add = data.get("add_litres") if due else None
+            self.visit = dict(start=t,car=self.prev,low=None,added=0.,stopped=0.,add=add,complete=True)
+        v = self.visit
+        if v:
+            fuel = me.get("fuel")
+            if me.get("has_tel") and positive(fuel):
+                v["low"] = min(fuel,v["low"] if v["low"] is not None else fuel)
+                v["added"] = max(v["added"],fuel-v["low"])
+            else:
+                v["complete"] = False
+            if inside:
+                if me.get("speed") is not None and me["speed"]<1:
+                    v["stopped"] += dt
+            else:
+                self.visit = None
+                if (not 5<t-v["start"]<180 or v["stopped"]<1 or me.get("penalties")!=v["car"].get("penalties")
+                        or not (me["pitstops"]==v["car"]["pitstops"]+1 or v["added"]>1)):
+                    self.rival = None
+                else:
+                    rows = [("Стояли",f'{v["stopped"]:.1f} с')]
+                    if loss:
+                        rows.append(("Потеря на пите",f"≈ {loss:.1f} с"))
+                    if v["complete"] and v["low"] is not None:
+                        rows.append(("Дозаправка",f'≈ {v["added"]:.1f} л' if v["added"]>.3 else "Не зафиксирована"))
+                    changed = self.changed(frame.get("game"),v["car"],me)
+                    if changed:
+                        rows.append(("Шины","Смена состава"))
+                    elif frame.get("game")=="iracing":
+                        a,b = v["car"].get("ir_sets") or (),me.get("ir_sets") or ()
+                        if len(a)==len(b)==4 and all(0<=x<=y<=x+1 for x,y in zip(a,b)) and any(x<y for x,y in zip(a,b)):
+                            rows.append(("Заменено шин",str(sum(y-x for x,y in zip(a,b)))))
+                    else:
+                        a,b = self.wear(v["car"]),self.wear(me)
+                        if len(a)==len(b)==4 and any(positive(x) and positive(y) and x+.04<y<=1 and y>.97 for x,y in zip(a,b)):
+                            rows.append(("Шины","Похоже, сменили"))
+                    short = v["complete"] and v["low"] is not None and positive(v["add"]) and v["added"]+max(1.,.05*v["add"])<v["add"]
+                    if short:
+                        rows.append(("План заправки",f'{v["add"]:.1f} л'))
+                    self.report = (t+10, "pitshort" if short else "", "Залили меньше плана" if short else "Итоги пит-стопа",rows)
+                    contact.refresh = 0
+        if self.rival:
+            self.follow(frame,me,t)
+        self.prev = me
+
+
 class PitComparison:
     """Compare the same track segment on a recent green lap and a serviced pit visit."""
     def __init__(self):
         self.trace=deque(maxlen=4000)
-        self.observed_loss=None
+        self.current_loss=self.observed_loss=None
         self.visit=None
         self.inside=False
 
     def update(self, frame, me, cfg, plan):
+        self.current_loss = None
         t,d,L=frame.get("elapsed"),me.get("lap_dist"),frame.get("track_len")
         if (frame.get("kind")!="RACE" or intel.caution(frame) or me.get("garage") or
                 not positive(L) or d is None or not 0<=d<L or not positive(t)):
@@ -330,7 +472,7 @@ class PitComparison:
                     if ref and abs(metres-d)<10 and 1<stamp-ref<90:
                         loss=t-start-(stamp-ref)
                         if intel.loss_seconds(loss):
-                            self.observed_loss=loss
+                            self.current_loss=self.observed_loss=loss
                         if loss>0 and target:
                             return "pit.bad" if loss>target+max(2.,target*.12) else "pit.good"
         if me.get("off_track") or (me.get("speed") or 0)<3:

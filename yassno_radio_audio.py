@@ -188,7 +188,12 @@ def word_pcm(path):
     active = [i for i in range(0,len(samples),120) if max(map(abs,samples[i:i+120]))>175]
     if not active:
         raise ValueError("Пустой фрагмент")
-    return samples[max(0,active[0]-240):active[-1]+420].tobytes()
+    samples = samples[max(0,active[0]-180):active[-1]+300]
+    # Fade only the edges, including when MP3 padding is absent.
+    for i in range(min(96,len(samples)//2)):
+        samples[i] = round(samples[i]*i/96)
+        samples[-1-i] = round(samples[-1-i]*i/96)
+    return samples.tobytes()
 
 
 def compose(folder, words, cancel):
@@ -201,7 +206,8 @@ def compose(folder, words, cancel):
         if key=="|":
             pieces.append(bytes(7200))
         elif key.isascii() and key.isalnum():
-            pieces.extend((word_pcm(folder/(key+".mp3")),bytes(480)))
+            pause = 3600 if key in ("front","ahead","rear","rear2") else 120
+            pieces.extend((word_pcm(folder/(key+".mp3")),bytes(pause)))
         else:
             raise ValueError("Неверный фрагмент")
     # One short squelch at each end of the transmission, not on each digit.

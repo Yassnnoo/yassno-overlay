@@ -532,6 +532,39 @@ class PitContext:
         return delay, blocker
 
 
+def pit_field(frame, me, loss, history):
+    """Same-class stop counts. Model only nearby likely stops, never mandatory ones."""
+    if (not me.get("cls") or not me.get("place") or me.get("missing_position")
+            or caution(frame) or frame.get("safety_flag") or me.get("local_yellow")):
+        return []
+    ahead = sorted((c for c in frame.get("cars",()) if c.get("cls")==me["cls"]
+                    and 0<(c.get("place") or 0)<me["place"] and not c.get("finish")
+                    and not c.get("garage") and c.get("pitstops") is not None),
+                   key=lambda c:-c["place"])
+    if not ahead:
+        return []
+    rows = [("Питы впереди", "   ".join(f'P{c["place"]} × {c["pitstops"]}' for c in ahead[:2]))]
+    pace = me.get("best") or me.get("last")
+    if not loss_seconds(loss) or not valid(pace):
+        return rows
+    gains = []
+    for c in ahead:
+        if in_lane(c) or c.get("missing_position") or c.get("off_track"):
+            continue
+        h = history.get(c.get("key"))
+        window = h.pit_window(finish_lap(frame,c,pace)) if h and h.stops==c["pitstops"] else None
+        if not window or window[0]>c["laps"]+2 or window[1]>c["laps"]+5:
+            continue
+        gap = interval(me,c,frame.get("track_len"),pace)
+        if gap and 0<gap<loss-2:
+            gains.append(c["place"])
+    if gains:
+        label = " / ".join(f"P{x}" for x in gains[:2])
+        rows.append(("Если заедут " + label if len(gains)>1 else "Если заедет " + label,
+                     f'≈ P{me["place"]-min(2,len(gains))}'))
+    return rows
+
+
 def pit_context(frame, me, history, override=None, observed=None):
     ctx = PitContext(loss=loss_seconds(override) or loss_seconds(observed),
                      measured=not loss_seconds(override) and bool(loss_seconds(observed)))
@@ -924,6 +957,8 @@ def live_values(frame, me, fuel, rates, plan, marker, advice=None, context=None,
             values["add"] = f"{amount:.1f} л"
             if spoken is not None and amount>=.05 and need<=capacity-tank+.001:
                 spoken["add_litres"] = amount
+                spoken["add_lap"] = target
+                spoken["add_visit"] = visits
             if end-target > (capacity-reserve)/burn+1e-6:
                 values["stops"] = "Нужен ещё пит"
     delta = target-lap-1
