@@ -38,7 +38,7 @@ Standings Overlay (v5) — таблица результатов поверх Le
     Ctrl+Shift+Y  — вид шин (подробная / компактная / износ)
 Нужен режим игры «Окно без рамки» (Borderless) или «В окне».
 """
-APP_VERSION = "4.2.3"
+APP_VERSION = "4.3.2"
 import argparse
 import bisect
 import collections
@@ -1217,10 +1217,15 @@ class SessionRecorder:
                                 0 < (frame.get("max_laps") or 0) <= 500 else None),
                      "laps": [], "results": [], "drivers": {}}
         self.dstate = {}
+        if frame.get("track_config"):
+            self.data["track_config"] = frame["track_config"]
+        if frame.get("kind")=="RACE":
+            self.data["debrief_version"] = 1
         name = f"{self.data['game']}_{time.strftime('%Y%m%d-%H%M%S', now)}_{self._slug(self.data['track'])}_{self.data['kind']}.json"
         self.path = os.path.join(STATS_DIR, name)
 
     def reset_laps(self):
+        self._race_sample = None
         self.cur, self.pending, self.prev_laps, self.prev_pits = None, None, None, 0
 
     def _start_lap(self, me):
@@ -1352,16 +1357,32 @@ class SessionRecorder:
         if sid != getattr(self, "_rsid", None):
             self._rsid = sid
             self.res = {}
+        if (frame.get("kind")=="RACE" and me.get("finish") in (1,2,3)
+                and not self.data.get("finish_code") and not frame.get("teammate_driving")):
+            self.data["finish_code"] = me["finish"]
+            self.data["finish_pack"] = getattr(self,"voice_pack","")
+            if me["finish"]==1:
+                self.data["finish_position"] = me.get("place")
+                self.data["finish_fuel"] = me.get("fuel")
+            self._rsave = self.res_t = -100.
         self._results(frame)
         self._drivers(frame)
         laps = me["laps"]
         if self.prev_laps is None or laps < self.prev_laps or laps > self.prev_laps + 1:
+            self._race_sample = None
             self.prev_laps, self.cur, self.pending = laps, self._start_lap(me), None   # старт, телепорт в боксы, сброс
             self.tbuf, self.tpend = None, None
         if self.pending is not None:                       # ждём, пока игра обновит время прошлого круга
             lapno, cur, t0 = self.pending
             if me["last"] != self.last_before or time.monotonic() - t0 > 2.5:
                 rec = self._finish(lapno, cur, me)
+                for flag in ("off","invalid","yellow"):
+                    if cur.get(flag):
+                        rec[flag] = True
+                if self.data.get("debrief_version"):
+                    for k in ("lane","stopped","close","observed","entry","off","yellow","estimated_pct"):
+                        if k in cur:
+                            rec[k] = round(cur[k],2) if isinstance(cur[k],float) else cur[k]
                 if self.tpend is not None and self.tpend[0] == lapno:
                     if rec["time"] is not None and telemetry_enabled():
                         self._tel_write(lapno, self.tpend[1], rec)
@@ -1375,12 +1396,27 @@ class SessionRecorder:
         if laps == self.prev_laps + 1:
             if self.pending is not None:                   # предыдущий круг так и не получил время
                 self.pending = None
+            tracker = getattr(self,"tread",None)
+            if frame.get("game")=="iracing" and frame.get("kind")=="RACE" and tracker and not frame.get("teammate_driving"):
+                estimate = tracker.estimate()
+                if estimate:
+                    self.cur["estimated_pct"] = [round(x,2) for x in estimate["pct"]]
             self.pending = (laps, self.cur, time.monotonic())
             self.tpend, self.tbuf = ((laps, self.tbuf) if self.tbuf is not None else None), None
             self.last_before = me["last"]
             self.prev_laps = laps
             self.cur = self._start_lap(me)
         self._sample(me)
+        if frame.get("kind") in ("PRACTICE","TEST"):
+            if me.get("off_track"):
+                self.cur["off"] = True
+            if me.get("lap_invalid"):
+                self.cur["invalid"] = True
+            if intel.caution(frame) or me.get("local_yellow"):
+                self.cur["yellow"] = True
+        if self.data.get("debrief_version"):
+            import yassno_debrief
+            self._race_sample = yassno_debrief.sample(frame,me,self.data,self.cur,self._race_sample)
         if telemetry_enabled():
             self._tel_sample(frame, me)
         else:
@@ -5348,19 +5384,30 @@ class LiveEngineerWindow(SimpleWindow):
 
     def plan_for(self, frame, me):
         if frame.get("kind") != "RACE":
+            self.pilot = None
             self.plan_key = None
             return {}
-        key = (intel.session_key(frame), intel.identity(frame, me), frame.get("max_laps"))
+        key = (intel.session_key(frame), intel.identity(frame, me), frame.get("max_laps"),me.get("driver"),frame.get("track_config"))
         now = time.monotonic()
         if getattr(self, "plan_key", None) != key:
             self.plan_key, self.next_check, self.active = key, 0, {}
-            self.history = None
+            self.history = self.pilot = None
         if now >= self.next_check and not (getattr(self, "reader", None) and self.reader.is_alive()):
             self.next_check = now + 5
             def load():
                 plan = intel.active_plan(frame, me)
                 if self.plan_key == key:
                     self.active = plan
+                    if self.pilot is None and me.get("driver") and frame.get("track_len"):
+                        import yassno_debrief as db
+                        try:
+                            pilot = db.read_pilot(STATS_DIR,frame,me)
+                        except (OSError,ValueError,TypeError,KeyError,ArithmeticError,AttributeError) as exc:
+                            print("Pilot history:",exc)
+                            pilot = {}
+                        if self.plan_key != key:
+                            return
+                        self.pilot = pilot
                     if not plan and self.history is None and all(key[1]) and frame.get("track_len"):
                         import yassno_strategy as strategy
                         try:
@@ -5484,7 +5531,11 @@ class EngineerWindow(SimpleWindow):
             return
         if not bound:
             q.poll(now, False)
-            if frame.get("kind") != "RACE" or not m.cfg.get("radio_cat_strategy", True):
+            if frame.get("kind") != "RACE":
+                return
+            if not m.cfg.get("radio_cat_strategy", True):
+                if not me.get("finish") and (m.cfg.get("radio_cat_lap",True) or m.cfg.get("radio_cat_fuel",True)):
+                    m.live_engineer.plan_for(frame,me)
                 return
         visits = me.get("pitstops") or 0
         if any(p and p["visits"] != visits for p in (q.auto, q.declined, q.proposal)):
@@ -5494,6 +5545,17 @@ class EngineerWindow(SimpleWindow):
                 q.show("",now,0)
         if q.auto and q.auto["target"] and (me.get("laps") or 0) >= q.auto["target"] and not intel.in_lane(me):
             q.auto, q.plan, q.refresh, q.auto_after = None, {}, 0, 0
+        active = q.proposal if q.mode in ("auto","estimate") else getattr(q,"details",None) if q.mode=="offer" else None
+        if q.mode=="grid" and not radio.grid_open(frame,me):
+            if getattr(q,"grid_audio",None) is getattr(r.player,"cancel",False):
+                r.player.stop()
+            q.show("",now,0)
+        if active and active.get("cover"):
+            rival = next((c for c in frame.get("cars",()) if c.get("key")==active["opponent"]),None)
+            if (not rival or intel.caution(frame) or frame.get("safety_flag") or intel.in_lane(rival)
+                    or rival.get("place")!=active["cover"] or rival.get("missing_position")
+                    or me.get("off_track") or me.get("local_yellow") or rival.get("off_track")):
+                q.show("",now,0)
         if q.mode == "auto" and (intel.in_lane(me) or me.get("finish")
                 or (q.proposal["target"] or q.proposal["laps"]) <= (me.get("laps") or 0)):
             q.show("",now,0)
@@ -5508,11 +5570,32 @@ class EngineerWindow(SimpleWindow):
             q.values, q.fuel, plan = m.live_engineer.snapshot(frame, advice)
             candidate = advice.pop("candidate", {})
             key = q.key(plan, me)
-            trial = (key,advice["stop"]) if advice else None
-            if candidate.get("gain"):
-                trial = ("auto",candidate["visits"],candidate["target"])
+            trial = (key,advice["stop"],advice.get("opponent")) if advice else None
+            tactical = candidate.get("gain") or candidate.get("cover")
+            if tactical:
+                trial = ("auto",candidate["visits"],candidate["target"],candidate.get("opponent"))
             stable = q.stable_change(trial,now)
             q.plan = plan
+            pilot = getattr(m.live_engineer,"pilot",None)
+            if (pilot and not r.calls.briefed and radio.grid_open(frame,me)
+                    and not q.mode and not q.tap and q.held is None and not r.caption
+                    and not r.pending and not r.player.busy and not m.hid(self.ON)
+                    and m.cfg.get("radio_cat_strategy",True)):
+                rows,words = radio.briefing(pilot,me,plan,q.fuel.get("ir_tread"))
+                r.calls.briefed = True
+                if rows:
+                    q.grid_rows = rows
+                    q.show("grid",now,9)
+                    if not r.muted and not m.cfg.get("radio_text"):
+                        r.player.play(m.cfg,"strategy.brief",words=words)
+                        q.grid_audio = r.player.cancel
+            if q.mode=="offer" and advice.get("cover") and advice.get("opponent")==getattr(q,"details",{}).get("opponent"):
+                q.details = advice
+            if q.mode=="estimate" and q.proposal and q.proposal.get("cover"):
+                if not candidate or q.signature(candidate)!=q.signature(q.proposal):
+                    q.show("",now,0)
+                else:
+                    q.proposal = candidate
             if plan and not plan.get("auto"):
                 q.auto = q.declined = None
                 if q.mode in ("auto","estimate"):
@@ -5521,9 +5604,10 @@ class EngineerWindow(SimpleWindow):
                 can_offer = (not r.caption and not r.player.busy and not m.hid(self.ON)
                              and m.cfg.get("radio_cat_strategy", True)
                              and not (getattr(m.live_engineer,"reader",None) and m.live_engineer.reader.is_alive()))
-                if not candidate.get("gain") or stable or q.mode=="auto":
+                if not tactical or stable or q.mode=="auto":
                     q.consider_auto(candidate,now,can_offer,bound)
-            if q.mode == "offer" and (key != q.offered[0] or advice.get("stop") != q.offered[1]):
+            if q.mode == "offer" and (key != q.offered[0] or advice.get("stop") != q.offered[1]
+                                      or advice.get("opponent")!=getattr(q,"details",{}).get("opponent")):
                 q.show("", now, 0)
             if (bound and stable and advice and not q.mode and not q.tap and q.held is None and not q.accepted
                     and (not q.offered or q.offered[0] != key) and not r.caption and not r.player.busy
@@ -5550,6 +5634,8 @@ class EngineerWindow(SimpleWindow):
             rows.append(("Потеря на пите",f'≈ {data["loss"]:.1f} с'))
         if data.get("gain"):
             rows.append(("Прогноз выигрыша",f'≈ {data["gain"]:.1f} с'))
+        if data.get("cover"):
+            rows.append((f'Отрыв от P{data["cover"]} на выезде',f'{data["baseline"]:+.1f} → {data["margin"]:+.1f} с'))
         if data.get("cut"):
             rows.append((f'Если пит P{data["rival_place"]} на {data["rival_lap"]}-м',data["cut"].split()[0]))
         return rows
@@ -5559,6 +5645,8 @@ class EngineerWindow(SimpleWindow):
         title = "Сводка"
         tag = "КРУГ " + v.get("lap", "—")
         keys = ("pit","range","wear","exit")
+        if q.mode=="grid":
+            return "Перед стартом","БРИФИНГ",q.grid_rows,""
         if q.mode == "menu":
             return "Запрос инженеру", f"{q.index+1:02} / 06", [(t,"") for t in radio.TOPICS], "Нажми для выбора  ·  Удерживай для ответа"
         if q.mode in ("auto","auto_yes","auto_no","estimate"):
@@ -5628,6 +5716,11 @@ class EngineerWindow(SimpleWindow):
         if active and not hidden:
             title, tag, rows, hint = self.detail(q, frame, self.me(frame) or {})
         card = getattr(r,"coach_card",None) if msg and str(msg[1]).startswith("coach.") and not active else None
+        feedback = getattr(r,"feedback_card",None)
+        if feedback and msg is feedback[0] and not active:
+            _,finished,detail,position = feedback
+            tag = f"P{position}" if finished and position else "РАЗБОР" if finished else "ГОНКА"
+            title = detail
         if card and msg[1]=="coach.done":
             tag,_,gain,previous = card
             title = "Выигрыш в этом повороте"
@@ -5637,6 +5730,8 @@ class EngineerWindow(SimpleWindow):
         elif card:
             tag,action,loss,brake_diff = card
             title = "Следующий поворот"
+            if getattr(r,"coach_returning",False):
+                hint = "Повторяется с прошлой тренировки"
             rows = [("",action)]
             if loss is not None:
                 rows.append(("Потеря на участке",f"+{loss:.2f} с".replace(".",",")))
@@ -5672,7 +5767,7 @@ class EngineerWindow(SimpleWindow):
         def label(x,y,t,font,color=FG,anchor="w",**kw):
             c.create_text(x,y,text=t,font=font,fill=color,anchor=anchor,**kw)
         label(x,.65*h,("КАТЯ" if kat else "ПИЗДАБОЛ")+("  ·  ТРЕНЕР" if card else "  ·  TEAM RADIO"),f.small,accent)
-        label(x,1.48*h,title,f.small if card and f.bold.measure(title)>w-x-10 else f.bold)
+        label(x,1.48*h,title,f.small if f.bold.measure(title)>w-x-10 else f.bold)
         label(w-14,.65*h,tag,f.bold if card and tag.startswith("T") else f.small,accent if card else DIM,"e")
         c.create_line(14,h*2.08,w-14,h*2.08,fill=BORDER)
         if not rows:
@@ -7553,7 +7648,9 @@ class Overlay:
         self.intel = intel.RaceIntel()
         from yassno_strategy import IrTread
         self.ir_tread = IrTread(STATS_DIR)
+        recorder.tread = self.ir_tread
         self.radio = radio.TeamRadio()
+        self.radio.stats_dir = STATS_DIR
         self.radio.resolve_turn = coach_turn
         for k, v in (("delta", True), ("alerts", True), ("tyres", False), ("pitplan", False), ("gaps", False), ("engine", False),
                      ("sesstime", False), ("clock", False), ("speedo", False), ("live_engineer", False), ("radio_enabled", False), ("bobble", False), ("bobble_model", "pilot"), ("bobble_messages", True), ("laplog", False), ("micro", False), ("bestlap", False), ("aero", False), ("bestlap_hold", 6), ("bestlap_class", False), ("bestlap_plate", False), ("micro_n", 20), ("laplog_count", 5), ("laplog_best", True), ("laplog_delta", True),
@@ -9677,6 +9774,9 @@ class Overlay:
             if self.cfg.get("radio_enabled") or self.radio.session is not None:
                 try:
                     valid = frame if ok_ and time.time() - ts_ < 1.5 else None
+                    same = valid and recorder.sid==(valid.get("session_start"),valid.get("track"),valid.get("kind"))
+                    self.radio.recording = recorder.data if same and self.cfg.get("stats",True) else None
+                    self.radio.pilot = getattr(self.live_engineer,"pilot",None) if same else None
                     self.radio.tick(self.cfg, valid, fuel_calc, time.monotonic())
                     if self.cfg.get("radio_enabled") and valid:
                         self.radio_enabled.update_contact(valid, time.monotonic())
@@ -9710,7 +9810,16 @@ class Overlay:
                         self._aux_err = True
                         print("Доп. панели: ошибка:", repr(e))
                 try:
+                    recorder.voice_pack = self.cfg.get("radio_pack","pizdabol")
                     recorder.update(frame, self.cfg.get("stats", True))
+                    if self.cfg.get("stats",True) and recorder.data and recorder.data.pop("_save_feedback",False):
+                        recorder.save()
+                    trainer = self.radio.coach
+                    if trainer.notes:
+                        if (self.cfg.get("stats",True) and recorder.data and frame.get("kind") in ("TEST","PRACTICE")
+                                and recorder.sid==(frame.get("session_start"),frame.get("track"),frame.get("kind"))):
+                            recorder.data.setdefault("pilot_turns",[]).extend(trainer.notes)
+                        trainer.notes.clear()
                 except Exception as e:                   # статистика не должна мешать отрисовке
                     if not recorder.error_shown:
                         recorder.error_shown = True

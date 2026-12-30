@@ -28,3 +28,19 @@ class VoiceDownloadTests(unittest.TestCase):
                     with self.assertRaises(ValueError):
                         packs.install_voice("katya")
             install.assert_not_called()
+
+    def test_auto_download_continues_after_failure(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.object(packs, "voices_dir", return_value=Path(tmp)), \
+                patch.object(packs, "install_voice", side_effect=[OSError(), None]) as install, \
+                patch.dict(packs.download_errors, clear=True):
+            packs.sync_voices()
+            self.assertEqual([c.args[0] for c in install.call_args_list], list(packs.CATALOG))
+            self.assertEqual(list(packs.download_errors), ["katya"])
+
+    def test_only_older_official_versions_update(self):
+        with patch.object(Path, "exists", return_value=True), patch.object(Path, "is_symlink", return_value=False), \
+                patch.object(Path, "is_file", return_value=True), patch.object(packs, "read_pack") as read:
+            for version, author, expected in [("0.6.1", "Yassno", True), (packs.PACK_VERSION, "Yassno", False),
+                                              ("0.10.0", "Yassno", False), ("0.5.0", "Custom", False)]:
+                read.return_value.meta = dict(id="katya", version=version, author=author)
+                self.assertEqual(packs.needs_voice("katya"), expected)

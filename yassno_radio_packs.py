@@ -1,4 +1,4 @@
-"""Voice packs with optional on-demand installation."""
+"""Voice packs with automatic updates."""
 from dataclasses import dataclass
 import hashlib
 import json
@@ -9,6 +9,7 @@ import re
 import shutil
 import stat
 import tempfile
+import threading
 import zipfile
 import urllib.request
 
@@ -145,20 +146,54 @@ def scan():
     return packs, issues
 
 
-PACK_VERSION = '0.6.1'
+PACK_VERSION = '0.6.2'
 CATALOG = {
-    'katya': ('Katya-0.6.1.zip', 7789437, '795cb355dfd858ad2d4679a1db64b1774c60604611533f091920248489bb3328'),
-    'pizdabol': ('Pizdabol-0.6.1.zip', 7828539, '0fdac34da7e2a2e27c60432931fb1577060eb49d6aa040701dc3aeecf805e8be'),
+    'katya': ('Katya-0.6.2.zip', 8173523, '6f52d642b797ba6c24ba9f9bb0b25265d5ab438f5cc7a04f1585fea668ac35eb'),
+    'pizdabol': ('Pizdabol-0.6.2.zip', 8251535, 'aea5c0878f87d8de16ada5c3d0d4d0d9e5ad926eda536ed12179b4fdbbadec3c'),
 }
+
+
+pending = set()
+download_errors = {}
+
+
+def needs_voice(key):
+    root = voices_dir() / key
+    if not root.exists():
+        return True
+    if root.is_symlink() or not (root / "manifest.json").is_file():
+        return False
+    pack = read_pack(root)
+    version = pack.meta["version"]
+    if (pack.meta["id"] != key or pack.meta["author"] != "Yassno"
+            or not re.fullmatch(r"[0-9]+[.][0-9]+[.][0-9]+", version)):
+        return False
+    return tuple(map(int, version.split("."))) < tuple(map(int, PACK_VERSION.split(".")))
+
+
+def sync_voices():
+    for key in CATALOG:
+        try:
+            if needs_voice(key):
+                install_voice(key)
+            download_errors.pop(key, None)
+        except Exception as exc:
+            download_errors[key] = f"Не удалось обновить пакет ({type(exc).__name__}). Повторите вручную."
+        finally:
+            pending.discard(key)
+
+
+def start_downloads():
+    pending.update(CATALOG)
+    threading.Thread(target=sync_voices, daemon=True).start()
 
 
 def install_voice(key):
     filename, size, expected = CATALOG[key]
-    local = Path.home() / "Documents" / "PitVoice" / filename
     url = "https://github.com/Yassnnoo/yassno-overlay/releases/download/voices-v1/" + filename
     with tempfile.TemporaryFile() as archive:
         digest = hashlib.sha256()
-        with (local.open("rb") if local.is_file() else urllib.request.urlopen(url, timeout=30)) as source:
+        with urllib.request.urlopen(url, timeout=30) as source:
             while chunk := source.read(256 * 1024):
                 if archive.tell() + len(chunk) > size:
                     raise ValueError("Размер архива превышен")

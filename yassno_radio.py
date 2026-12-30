@@ -167,6 +167,49 @@ def spoken_answer(q, frame, me):
     return tuple(parts)
 
 
+def grid_open(frame,me):
+    return (frame.get("kind")=="RACE" and frame.get("game_phase") in (1,2,3)
+            and not frame.get("start_light") and not frame.get("teammate_driving")
+            and not intel.in_lane(me) and not me.get("finish") and not (me.get("laps") or 0)
+            and (me.get("speed") or 0)<1)
+
+
+def briefing(profile,me,plan,estimate=None):
+    """Voice and card refer to the same personal sample. Only accepted plans have pit calls."""
+    from yassno_debrief import WHEEL_NAMES
+    pace = profile.get("pace")
+    if not pace:
+        return [],()
+    minute,second = divmod(int(pace+.5),60)
+    words = [f"pace{minute}"] if 1<=minute<=3 else ["pace0"]
+    if minute not in (1,2,3):
+        words.extend(spoken_count(pace,seconds=True))
+    elif second:
+        if second<10:
+            words.append("0")
+        words.extend(spoken_count(second))
+    label = "Темп гонок" if profile["source"]=="race" else "Темп тренировок"
+    mins,tenths = divmod(round(pace*10),600)
+    rows = [(label,f"≈ {mins}:{tenths/10:04.1f}  ·  {profile['count']} кр.")]
+    fuel,burn = me.get("fuel"),profile.get("burn")
+    if burn:
+        rows.append(("Расход",f"≈ {burn:.2f} л/кр."))
+    wear = profile.get("wear") or (estimate or {}).get("rates")
+    if wear and max(wear)-min(wear)>.01:
+        i = wear.index(max(wear))
+        rows.append((WHEEL_NAMES[i],f"≈ {wear[i]:.2f} %/кр."))
+    stops = (plan or {}).get("stops") or []
+    if stops and stops[0] and isinstance(stops[0][0],int) and 1<stops[0][0]<1000:
+        lap = stops[0][0]
+        rows.append(("План · первый пит",f"{lap}-й круг"))
+        words.extend(["|","offer",*spoken_count(lap)])
+    elif burn and fuel and 1<=fuel/burn<999:
+        laps = int(fuel/burn)
+        rows.append(("По топливу",f"≈ {laps} кр."))
+        words.extend(["|","fuel",*spoken_count(laps,LAPS)])
+    return rows,tuple(words)
+
+
 def clear_to_speak(frame):
     inputs = frame.get("inputs") or {}
     return abs(inputs.get("steer") or 0)<.24 and (inputs.get("brk") or 0)<.2
@@ -278,6 +321,11 @@ class SessionCalls:
     """Keep driving-session state across garage visits and brief telemetry gaps."""
     def __init__(self):
         self.identity = None
+        self.briefed = False
+        self.finish_at = self.checked_lap = self.comment = None
+        self.next_comment = self.comment_lap = 0
+        self.reviewed = False
+        self.said = set()
         self.elapsed = -1
         self.started = self.ended = self.saw_pits = False
         self.counts = {}
@@ -359,6 +407,8 @@ class Contact:
         if self.mode == "auto":
             if not candidate or self.signature(candidate) != self.signature(self.proposal):
                 self.show("", now, 0)
+            elif candidate.get("cover"):
+                self.proposal = candidate
             return
         if not candidate or self.mode or self.tap or self.held is not None or not available:
             return
@@ -366,7 +416,7 @@ class Contact:
             if not old:
                 continue
             if (self.signature(candidate) == self.signature(old) or
-                    (old.get("gain") and candidate["target"]==old["target"]
+                    ((old.get("gain") or old.get("cover")) and candidate["target"]==old["target"]
                      and candidate["count"]==old["count"]
                      and candidate["reason"] in ("Топливо","Энергия","Шины"))):
                 return
@@ -387,7 +437,7 @@ class Contact:
 
     @staticmethod
     def signature(plan):
-        return plan["visits"], plan["target"], plan["count"], plan["reason"]
+        return plan["visits"], plan["target"], plan["count"], plan["reason"], plan.get("opponent")
 
     def auto_decision(self, now, accept):
         if accept:
@@ -468,6 +518,7 @@ class TeamRadio:
         self.player.stop()
         self.player.last = None
         self.coach = coach.Practice()
+        self.feedback_card = None
         self.coach_card = None
         self.detector = Detector()
         self.pending = {}
@@ -561,12 +612,87 @@ class TeamRadio:
             # The coach owns the shared two-lap limit, including praise.
             self.cooldown[key] = now
             self.coach_card = self.coach.card if key!="coach.better" else None
+            self.coach_returning = self.coach.returning
             if self.coach_card:
                 title = "Этот поворот" if key=="coach.done" else "Следующий поворот"
                 self.caption = (7-level,key,title+" · "+self.coach_card[1])
                 self.until = now+4.5
         if not (self.muted or cfg.get("radio_text")):
             self.player.play(cfg, key, repeat=repeat)
+
+    def race_feedback(self,cfg,frame,me,now,events):
+        """One short radio call, only in a gap between higher priority events."""
+        import yassno_debrief as db
+        data = getattr(self,"recording",None)
+        pack = cfg.get("radio_pack","pizdabol")
+        if (not data or pack not in db.COMMENTS or cfg.get("radio_mode",1)<1
+                or frame.get("kind")!="RACE" or frame.get("teammate_driving")):
+            return False
+        profile = getattr(self,"pilot",None) or {}
+        state = self.calls
+        finished = me.get("finish")==1
+        if finished:
+            if not cfg.get("radio_cat_race",True):
+                return False
+            if any(k in events for k in ("race.win","race.podium","race.finish")):
+                if state.finish_at is None:
+                    state.finish_at = now
+            if state.finish_at is None:
+                return False
+            if now-state.finish_at>22:
+                return False
+            # Keep victory/podium and safety messages. Replace generic farewells.
+            keep = lambda k:k in ("race.win","race.podium","repeat") or EVENTS[k].priority<=2
+            events[:] = [k for k in events if keep(k)]
+            self.pending = {k:v for k,v in self.pending.items() if keep(k)}
+            if state.reviewed or now-state.finish_at<2.8:
+                return False
+        else:
+            if (me.get("finish") or not self.detector.quiet or frame.get("game_phase")!=5
+                    or (frame.get("rain") or 0)>.02 or (frame.get("wet") or 0)>.05
+                    or me.get("lap_invalid") or me.get("local_yellow") or intel.in_lane(me)
+                    or now<self.gate or now<state.next_comment or not profile):
+                return False
+        if events or self.pending or self.caption or self.player.busy or self.contact.mode or self.contact.held is not None or self.contact.tap:
+            return False
+        words = []
+        if finished:
+            if data.get("review_code"):
+                return False
+            state.reviewed = True
+            place = data.get("finish_position") or me.get("place")
+            if place and place>3:
+                words = ["position",*spoken_count(place),"|"]
+            code,detail = db.race_verdict(data,profile.get("previous_pace"))
+            data.update(finish_pack=pack,review_code=code,review_detail=detail,_save_feedback=True)
+            event = "race.finish"
+        else:
+            laps = data.get("laps") or []
+            if not laps or laps[-1].get("lap")!=me.get("laps") or me["laps"]<state.comment_lap+3:
+                return False
+            if state.checked_lap!=me["laps"]:
+                state.checked_lap = me["laps"]
+                state.comment = db.live_comment(data,profile)
+            if not state.comment:
+                return False
+            code,detail = state.comment
+            category = "fuel" if code=="burn" else "lap"
+            if code in state.said or not cfg.get("radio_cat_"+category,True):
+                return False
+            state.said.add(code)
+            state.comment_lap = me["laps"]
+            state.next_comment = now+max(90,240-1.5*cfg.get("radio_frequency",50))
+            event = "strategy.brief"
+        words.append("race"+code)
+        self.current = event
+        self.last_event = now
+        self.gate = now+8
+        self.until = now+(8 if finished else 5)
+        self.caption = (3,event,db.COMMENTS[pack][code])
+        self.feedback_card = (self.caption,finished,detail,me.get("place"))
+        if not (self.muted or cfg.get("radio_text")):
+            self.player.play(cfg,event,words=tuple(words))
+        return True
 
     def tick(self, cfg, frame, fuel_calc, now):
         enabled = cfg.get("radio_enabled")
@@ -595,6 +721,8 @@ class TeamRadio:
             if self.last and isinstance(self.last, str) and self.last.startswith("coach."):
                 self.last = None
         cue = self.calls.update(frame, me)
+        if kind=="RACE" and (frame.get("game_phase") in (4,5,6,7,8,9) or (me.get("laps") or 0)>0):
+            self.calls.briefed = True
         if kind == "QUALIFYING":
             if cue:
                 self.pending.clear()
@@ -615,9 +743,12 @@ class TeamRadio:
             from types import SimpleNamespace
             source = SimpleNamespace(plan=self.contact.apply(self.contact.plan if self.contact.plan is not None else source.plan, me))
         events = self.detector.detect(frame, me, cfg, now, fuel, source)
+        if kind=="RACE" and self.race_feedback(cfg,frame,me,now,events):
+            return
         if kind in PRACTICE:
             events = self.calls.practice(events, cue)
             if coach.coaching_session(frame) and cfg.get("radio_cat_coach", True):
+                self.coach.load_memory(getattr(self,"stats_dir",None),frame,me)
                 self.coach.resolve_turn = getattr(self,"resolve_turn",None)
                 free = (not self.contact.mode and not events and not self.pending and not self.player.busy and not self.calls.ended
                         and not intel.in_lane(me) and now >= max(self.gate, self.until)

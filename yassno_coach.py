@@ -178,11 +178,71 @@ def coaching_session(frame):
     )
 
 
+def archived_cues(records, length):
+    """Cold start for pre-4.3 recordings. A cue never triggers without fresh evidence."""
+    import gzip, json, zlib
+    from collections import Counter
+    laps = []
+    attempts = 0
+    for folder,data in records:
+        if not coaching_session(data) or not folder.is_dir():
+            continue
+        for row in reversed(data.get("laps",[])):
+            if not isinstance(row,dict) or type(row.get("lap"))!=int or row["lap"]<=1:
+                continue
+            if any(row.get(k) for k in ("off","invalid","yellow","pit","partial")):
+                continue
+            if attempts>=14 or len(laps)>=6:
+                break
+            attempts += 1
+            try:
+                with gzip.open(folder/f"lap{row['lap']:03d}.json.gz","rb") as f:
+                    obj = json.loads(f.read(4_000_000))
+                cols = obj["cols"]
+                samples = list(zip(*(cols[k] for k in ("d","t","spd","thr","brk","x","z"))))
+                if len(samples)<80 or any(not math.isfinite(x) for v in samples for x in v):
+                    continue
+                # LMU and rF2 update distance more slowly than the pedal channels.
+                # Match live capture: retain the first sample at each distance.
+                samples = [v for i,v in enumerate(samples) if not i or v[0]!=samples[i-1][0]]
+                lap = Trace(samples)
+                lap.n = len(samples)
+                lap.invalid,lap.pit,lap.partial = (obj.get(k) for k in ("invalid","pit","partial"))
+                lap.time = obj.get("time")
+                if valid(lap,length):
+                    laps.append(lap)
+            except (OSError,ValueError,TypeError,KeyError,EOFError,AttributeError,zlib.error,ArithmeticError):
+                continue
+        if attempts>=14 or len(laps)>=6:
+            break
+    if len(laps)<3:
+        return {}
+    ref = min(laps,key=lambda x:x.time)
+    repeated = Counter()
+    for zone in zones(ref):
+        for lap in laps:
+            if lap is ref or lap.time>ref.time*1.07 or lap.length<zone[2]:
+                continue
+            loss,cue,_ = compare(lap,ref,zone)
+            if cue and .09<loss<1.8:
+                repeated[zone[1],cue] += 1
+    return {k:dict(status="open",base=0,count=1) for k,n in repeated.items() if n>=2}
+
+
 class Practice:
-    """Only keep the current run. Never coach an out lap, including after a garage reset."""
+    """Match personal history to live evidence, keeping traces within this session."""
     def __init__(self):
         self.number = self.best = self.focus = None
         self.resolve_turn = None
+        self.loading = False
+        self.incoming = None
+        self.memory = {}
+        self.recalled = set()
+        self.returning = False
+        self.notes = []
+        self.gains = {}
+        self.last_tip = None
+        self.tip_count = 0
         self.reset_run()
         self.last = -math.inf
         self.last_lap = -100
@@ -190,7 +250,80 @@ class Practice:
         self.samples = []
         self.streak = 0
 
+    def load_memory(self, folder, frame, me):
+        """One background read per practice. Only the driving thread mutates the coach."""
+        if (self.loading or not folder or not me.get("driver") or not frame.get("track_len")
+                or not frame.get("track") or not (me.get("model") or me.get("vehicle"))):
+            return
+        import threading
+        self.loading = True
+        frame = {k:frame.get(k) for k in ("kind","game","track","track_len","track_config")}
+        me = {k:me.get(k) for k in ("driver","model","vehicle","cls")}
+        def read():
+            import yassno_debrief as db
+            try:
+                self.incoming = db.read_pilot(folder,frame,me,training=True).get("training",{})
+            except (OSError,ValueError,TypeError,KeyError,AttributeError,ArithmeticError):
+                self.incoming = {}
+        threading.Thread(target=read,daemon=True,name="coach-history").start()
+
+    def attach_memory(self):
+        if self.incoming is None:
+            return
+        for (dist,cue),info in self.incoming.items():
+            zone = min(self.zones,key=lambda z:abs(z[1]-dist),default=None)
+            if zone and abs(zone[1]-dist)<=40:
+                if info["status"]=="open":
+                    self.recalled.add((zone,cue))
+                self.memory.setdefault((zone,cue),dict(info))
+        self.incoming = None
+
+    def remember(self, zone, cue, status, a, b, base, gain=0.):
+        old = self.memory.get((zone,cue),{})
+        count = old.get("count",0) if old.get("status")=="open" else 0
+        self.memory[zone,cue] = dict(status=status,a=a,b=b,base=base,gain=gain,count=count+1)
+        self.notes.append([round(zone[1]),cue,status,a,b,round(base,4),round(gain,3)])
+        if status=="done":
+            self.recalled.discard((zone,cue))
+        self.gains.pop((zone,cue),None)
+
+    def evaluate(self, lap, current):
+        # Same distance gates on both laps. Never credit an incomplete or slower exit.
+        for key,info in list(self.memory.items()):
+            z,cue = key
+            if info["status"]!="open" or not info["base"]:
+                continue
+            a,b = info["a"],info["b"]
+            gain = info["base"]-duration(lap,(a,z[1],b))
+            clean = (key not in current and self.samples[0][0]<=a and lap.length>=b
+                     and .08<gain<1.8 and lap.at("spd",b)>=self.refs[z].at("spd",b)-8)
+            if not clean:
+                self.gains.pop(key,None)
+            elif key in self.gains:
+                self.remember(z,cue,"done",a,b,info["base"],min(gain,self.gains[key]))
+                if self.focus and self.focus[:2]==key:
+                    self.focus = None
+                    self.streak = 0
+            else:
+                self.gains[key] = gain
+
+    def choose(self,current):
+        candidates = []
+        for key,loss in current.items():
+            info = self.memory.get(key,{})
+            hits = sum(key in past for past in self.losses)
+            if info.get("status")=="done":
+                if hits<2:
+                    continue
+            elif not hits and not info:
+                continue
+            # History breaks close calls. A substantially larger new loss still wins.
+            bonus = min(.18,.06*info.get("count",0)) if info.get("status")=="open" else 0
+            candidates.append((loss+bonus,key))
+        return max(candidates)[1] if candidates else None
+
     def reset_run(self):
+        self.gains.clear()
         self.card = None
         self.deltas = {}
         self.history = []
@@ -209,6 +342,7 @@ class Practice:
             self.best = lap
             self.zones = zones(lap)
             self.refs = {z:lap for z in self.zones}
+        self.attach_memory()
         # Keep the distance gates fixed so moving the speed minimum cannot hide a repeat.
         current = {}
         self.deltas = {}
@@ -221,17 +355,19 @@ class Practice:
             if cue and (.055 if cue=="earlier" else .09) < loss < 1.8:
                 current[z,cue] = loss
                 self.deltas[z,cue] = (loss, distances.get(cue))
+        self.evaluate(lap,current)
         if self.focus:
             z,cue,baseline = self.focus
-            self.streak = self.streak+1 if duration(lap,z) < baseline-.08 else 0
+            self.streak = self.streak+1 if (z,cue) not in current and duration(lap,z) < baseline-.08 else 0
             if not self.streak and (z,cue) not in current:
                 self.focus = None
-        if not self.focus:
-            repeats = [(loss,z,cue) for (z,cue),loss in current.items()
-                       if any((z,cue) in past for past in self.losses)]
-            if repeats:
-                _,z,cue = max(repeats)
-                self.focus = (z,cue,duration(lap,z))
+        choice = self.choose(current)
+        if choice and not self.streak:
+            z,cue = choice
+            if not self.focus or self.focus[:2]!=choice:
+                baseline = duration(lap,z)
+                self.focus = (z,cue,baseline)
+                self.remember(z,cue,"open",z[0],z[2],baseline)
                 self.streak = 0
         self.history = self.history[-1:]+[lap]
         # Check the second gain on the actual exit, never announce it a lap later.
@@ -274,6 +410,11 @@ class Practice:
             self.samples = []
         if not self.ready:
             return
+        if (me.get("off_track") or me.get("lap_invalid") or me.get("local_yellow")
+                or (frame.get("yellow") or 0)>0 or frame.get("safety_flag") or frame.get("game_phase")==6):
+            self.ready = False
+            self.reset_run()
+            return
         speed = me.get("speed") or 0
         if speed < 5 or (self.samples and (now-self.samples[-1][1]>1 or d < self.samples[-1][0]-10)):
             self.ready = False
@@ -303,6 +444,8 @@ class Practice:
         if not self.focus or self.streak:
             return
         zone,cue,_ = self.focus
+        if self.last_tip==(zone,cue) and self.tip_count>=2 and number-self.last_lap<4:
+            return
         # Early first turns may have less than four seconds after the timing line.
         lead = (zone[0]-d)%length/max(1,speed)
         if not (3.8 < lead < 5.8 or (zone[0]<330 and d<zone[0] and 2.7<lead<=3.8)):
@@ -320,6 +463,9 @@ class Practice:
             action = f"Газ чуть раньше · около {round(metres)} м"
         self.card = (marker or f"≈{zone[1]} м от старта",action,loss,metres if cue=="brake" else -metres if cue=="earlier" and metres else None)
         self.last_lap,self.last = number,now
+        self.returning = (zone,cue) in self.recalled
+        self.tip_count = self.tip_count+1 if self.last_tip==(zone,cue) else 1
+        self.last_tip = (zone,cue)
         return 'coach.'+cue
 
 

@@ -118,6 +118,17 @@ class History:
         pace = median(clean)
         return pace,len(clean),median(abs(t-pace) for t in clean)
 
+    def exit_pace(self):
+        """Short-lived pace evidence after an observed pit, never qualifying history."""
+        if (not self.tracking or not self.stops or not self.stint_start or self.entry is not None
+                or self.dirty or not 1<=self.laps-self.stint_start<=6):
+            return None
+        if len(self.recent)==2:
+            a,b = self.recent
+            if valid(a) and valid(b) and abs(a-b)<=.45:
+                return (a+b)/2,2,max(.35,abs(a-b))
+        return self.stint_pace()
+
     def pit_window(self, total):
         if self.stint_start is None or not self.stints or self.entry is not None:
             return None
@@ -328,12 +339,12 @@ class RaceIntel:
         own = self.history.get(me.get("key"))
         if not h or not own or h.driver!=other.get("driver","") or other.get("missing_position"):
             return rows+[("Темп","Сбор данных")]
-        mine, theirs = own.stint_pace(),h.stint_pace()
+        mine, theirs = own.stint_pace(),h.stint_pace() or h.exit_pace()
         pace = mine[0] if mine else me.get("last") or me.get("best")
         gap = interval(me,other,frame.get("track_len"),pace if valid(pace) else None)
         rows.append(("Интервал",f"{abs(gap):.2f} с" if gap is not None else "—"))
         if theirs:
-            rows.append((f"Темп · {theirs[1]} кр.",lap_clock(theirs[0])))
+            rows.append((f"Темп · {theirs[1]} кр.",("≈ " if theirs[1]==2 else "")+lap_clock(theirs[0])))
         else:
             rows.append(("Темп","Ждём 3 чистых круга"))
         total = finish_lap(frame,me,pace)
@@ -496,8 +507,11 @@ class PitContext:
     measured: bool = False
     windows: dict = field(default_factory=dict)
 
+    exits: dict = field(default_factory=dict)
+    pit_offsets: dict = field(default_factory=dict)
+
     def traffic(self, distance, loss, out_pace):
-        # Only model the next two laps, assuming visible cars stay out.
+        # Project two laps of obstruction. A repeatable stop window reduces exposure.
         if not loss or not self.pace or distance > 4 or self.blocked:
             return 0., None
         delay, blocker = 0., None
@@ -507,6 +521,12 @@ class PitContext:
             ahead %= self.pace
             if 0 < ahead < 4 and pace > out_pace:
                 cost = min(3., max(0., 2*(pace-out_pace)-ahead))
+                window = self.pit_offsets.get(place)
+                if window:
+                    lo,hi = window
+                    # Keep some risk even after the expected window: a stop can be delayed.
+                    share = min(1.,max(0.,(distance-lo+1)/(hi-lo+1)))
+                    cost *= 1-.75*share
                 if cost > delay:
                     delay, blocker = cost, place
         return delay, blocker
@@ -518,6 +538,7 @@ def pit_context(frame, me, history, override=None, observed=None):
     ctx.blocked = bool(in_lane(me) or me.get("finish") or me.get("off_track")
                        or me.get("local_yellow") or me.get("lap_invalid")
                        or frame.get("safety_flag") or caution(frame)
+                       or frame.get("teammate_driving") or me.get("missing_position")
                        or frame.get("kind") != "RACE")
     own = history.get(me.get("key"))
     stats = own.stint_pace() if own and not ctx.blocked else None
@@ -531,7 +552,10 @@ def pit_context(frame, me, history, override=None, observed=None):
                 or in_lane(car) or car.get("off_track") or car.get("local_yellow")):
             continue
         h = history.get(car.get("key"))
-        stats = h.stint_pace() if h else None
+        if not h or h.driver!=car.get("driver","") or car.get("lap_invalid") or car.get("missing_position"):
+            continue
+        fresh = h.exit_pace()
+        stats = h.stint_pace() or fresh
         pace = stats[0] if stats else None
         if not valid(pace) or (car.get("place") or 0)<=0:
             continue
@@ -541,6 +565,13 @@ def pit_context(frame, me, history, override=None, observed=None):
             window = h.pit_window(finish_lap(frame,car,pace))
             if window:
                 ctx.windows[car["place"]] = window
+                at = progress(car,frame.get("track_len"))
+                if at is not None and len(h.stints)>=2 and min(list(h.stints)[-2:])>=4:
+                    ctx.pit_offsets[car["place"]] = tuple((n-at)*pace/ctx.pace for n in window)
+            if (fresh and car.get("place",0)>me.get("place",0)>0 and me.get("cls")
+                    and (not window or window[0]>h.laps+5) and h.stops==car.get("pitstops",0)
+                    and h.laps==car.get("laps") and not car.get("flag") and not own.dirty):
+                ctx.exits[car["place"]] = (car["key"],1.4826*fresh[2])
     ctx.cars = tuple(cars)
     return ctx
 
@@ -556,6 +587,38 @@ class PitOption:
     split: dict | None = None
 
 
+def cover_stop(options, base, at, ctx):
+    """Compare projected gaps at pit exit, not seconds gained over the entire race."""
+    if not ctx.exits or not base.loss or not base.split:
+        return {}
+    choices = []
+    for place,gap,pace,same in ctx.cars:
+        if not same or place not in ctx.exits or not -ctx.pace<gap<0 or pace>=ctx.pace:
+            continue
+        key,noise = ctx.exits[place]
+        # The rival already stopped. Compare each rejoin at its own timing line.
+        # Positive margin means we are ahead. Avoid moving the stop on a near tie.
+        def margin(opt):
+            return (opt.lap-at)*pace-gap-opt.split[opt.lap]-opt.traffic
+        if base.lap not in base.split:
+            continue
+        cushion = max(.8,2*ctx.scatter,2*noise)
+        late = margin(base)
+        if late > -cushion:
+            continue
+        for opt in options:
+            if not (.15<=opt.lap-at and opt.lap<base.lap and opt.loss and opt.split and opt.lap in opt.split):
+                continue
+            # Only protect a position with an equally fast or faster feasible plan.
+            if opt.cost+opt.traffic > base.cost+base.traffic+.0001 or opt.traffic>base.traffic:
+                continue
+            early = margin(opt)
+            if early>=cushion:
+                choices.append((early, opt.lap, dict(stop=opt.lap,reason=f"Защита от P{place}",
+                    gain=0.,loss=opt.loss,cover=place,opponent=key,margin=early,baseline=late)))
+    return max(choices,key=lambda x:x[:2])[2] if choices else {}
+
+
 def compare_stops(options, target, at, ctx):
     base = next((o for o in options if o.lap==target),None)
     if not base or ctx.blocked or target-at>4 or target<=at or not ctx.pace:
@@ -564,7 +627,7 @@ def compare_stops(options, target, at, ctx):
     gain = base.cost+base.traffic-best.cost-best.traffic
     threshold = max(1.5,2*ctx.scatter)
     if gain < threshold or best.lap-at>4 or best.lap==target or min(target,best.lap)-at<.15:
-        return {}
+        return cover_stop(options,base,at,ctx)
     # Do not recommend rejoining behind a slower car for a marginal pace gain.
     if best.traffic>base.traffic and gain < threshold+1:
         return {}
@@ -633,6 +696,8 @@ def refine_auto(plan, accepted, frame, me, ctx):
     chosen = benefit.get("stop",target)
     if benefit:
         plan.update(reason=benefit["reason"],gain=benefit["gain"],previous=target)
+        if benefit.get("cover"):
+            plan.update({k:benefit[k] for k in ("cover","opponent","margin","baseline")})
         if "cut" in benefit:
             plan.update(cut=benefit["cut"],rival_lap=benefit["rival_lap"],rival_place=benefit["rival_place"])
     elif accepted and chosen==accepted.get("target"):

@@ -152,7 +152,7 @@ def build(panel, side, wheel):
         disabled = True
         if key not in packs.CATALOG:
             label, detail = "В разработке", "Озвучка пока недоступна"
-        elif key in busy:
+        elif key in busy or key in packs.pending:
             label, detail = "Загрузка…", "Устанавливаем пакет фраз"
         elif key not in summaries:
             label, detail = "Проверка…", ""
@@ -236,12 +236,13 @@ def build(panel, side, wheel):
     results = queue.SimpleQueue()
     devices = [""]
     def scan():
+        waiting = packs.pending.copy()
         summary = {}
         older = set()
         for key, name, _ in (CREW[0], CREW[2]):
             try:
                 pack = packs.read_pack(packs.voices_dir()/key)
-                if pack.meta.get("version") in {"0.5.0","0.5.1","0.5.2","0.5.3","0.5.4"}:
+                if packs.needs_voice(key):
                     older.add(key)
                 summary[key] = f"{name}  ·  {pack.count} реплик"
             except (OSError, ValueError):
@@ -250,7 +251,7 @@ def build(panel, side, wheel):
             names=radio.audio.outputs()
         except Exception:
             names=[]
-        results.put((summary,names,older))
+        results.put((summary,names,older,waiting))
     box = panel.card("Звук и частота", side)
     output = choice("Выход", [], lambda idx: v["radio_device"].set(devices[idx]))
     percent = lambda val: f"{round(val)}%"
@@ -296,10 +297,20 @@ def build(panel, side, wheel):
         if results.empty():
             output.after(200,poll)
             return
-        summary,names,older=results.get()
+        summary,names,older,waiting=results.get()
+        errors.update(packs.download_errors)
+        outdated.clear()
         outdated.update(older)
         summaries.update(summary)
         refresh()
+        if waiting:
+            def check_pending():
+                if waiting == packs.pending:
+                    output.after(350, check_pending)
+                else:
+                    threading.Thread(target=scan, daemon=True).start()
+                    output.after(200, poll)
+            output.after(350, check_pending)
         devices[:] = [""] + [name for _, name in names]
         output.configure(values=["По умолчанию"]+devices[1:])
         name=v["radio_device"].get()
