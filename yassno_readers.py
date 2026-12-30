@@ -936,12 +936,14 @@ class IracingReader:
         wh, wear = [], []
         for t in ("LF", "RF", "LR", "RR"):
             temps = tuple(f(f"{t}temp{s}", 0, None) for s in ("L", "M", "R"))
+            # Carcass temperatures in live iRacing can be a stale pit measurement.
+            live_surface = all(isinstance(v,(int,float)) and math.isfinite(v) and v>0 for v in temps)
             if not any(temps):
                 temps = tuple(f(f"{t}tempC{s}", 0, None) for s in ("L", "M", "R"))
             w = [float(f(f"{t}wear{s}", 0, -1.0)) for s in ("L", "M", "R")]
             w = [x for x in w if x >= 0.0]
             wr = sum(w) / len(w) if w else 1.0
-            wh.append({"temp": sum(v or 0.0 for v in temps) / 3.0, "temps": temps,
+            wh.append({"temp": sum(v or 0.0 for v in temps) / 3.0, "temps": temps, "live_surface": live_surface,
                        "press": float(f(f"{t}pressure")), "wear": wr, "wear_known": bool(w) and any(w), "brake": 0.0})
             wear.append(wr)
         return wh, tuple(wear)

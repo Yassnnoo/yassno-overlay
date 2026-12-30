@@ -1,5 +1,6 @@
 """Small offline audio backend for Windows. All decoding, effects and output run off Tk."""
 from array import array
+from functools import lru_cache
 import ctypes as ct
 import math
 import os
@@ -175,6 +176,39 @@ def prepare(raw, rate, volume, radio, cancel, strength=65, channels=1):
             val += mix * (filtered-val)
         samples[i] = round(val*gain)
     return samples.tobytes()
+
+
+@lru_cache(maxsize=192)
+def word_pcm(path):
+    raw, channels, hz = decode(path,threading.Event())
+    if not raw or channels!=1 or hz!=24000 or len(raw)>240000:
+        raise ValueError("Неверный формат фрагмента")
+    samples = array("h",raw)
+    # Windows MP3 decoding may leave encoder delay and padding.
+    active = [i for i in range(0,len(samples),120) if max(map(abs,samples[i:i+120]))>175]
+    if not active:
+        raise ValueError("Пустой фрагмент")
+    return samples[max(0,active[0]-240):active[-1]+420].tobytes()
+
+
+def compose(folder, words, cancel):
+    if not words or len(words)>28:
+        return b""
+    pieces = [bytes(1440)]
+    for key in words:
+        if cancel.is_set():
+            return b""
+        if key=="|":
+            pieces.append(bytes(7200))
+        elif key.isascii() and key.isalnum():
+            pieces.extend((word_pcm(folder/(key+".mp3")),bytes(480)))
+        else:
+            raise ValueError("Неверный фрагмент")
+    # One short squelch at each end of the transmission, not on each digit.
+    import random
+    noise = random.Random(415)
+    burst = array("h",(noise.randrange(-1800,1801) for _ in range(720))).tobytes()
+    return burst+b"".join(pieces)+bytes(960)+burst+bytes(960)
 
 
 def listen(path, cfg, cancel, processed=False, started=None):

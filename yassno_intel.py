@@ -78,6 +78,64 @@ class History:
     pace: float | None = None
     window: int = 0
 
+    # Keep standings pace across stops, but never mix stints in a radio answer.
+    stint_start: int | None = None
+    entry: int | None = None
+    stints: deque = field(default_factory=lambda: deque(maxlen=6))
+    recent: deque = field(default_factory=lambda: deque(maxlen=5))
+    tracking: bool = False
+
+    def track_stop(self, car, stops):
+        lap = car["laps"]
+        if not self.tracking:
+            self.tracking = True
+            if not stops and lap<=1:
+                self.stint_start = 0
+        if in_lane(car) and not car.get("garage") and self.entry is None:
+            self.entry = lap+1
+        if stops != self.stops:
+            # A counter jump after lost telemetry gives no reliable stop lap.
+            if stops == self.stops+1 and lap>0 and not car.get("garage"):
+                mark = self.entry if self.entry is not None else lap
+                if self.stint_start is not None and mark>self.stint_start:
+                    self.stints.append(mark-self.stint_start)
+                self.stint_start = mark
+            else:
+                self.stint_start = None
+                self.stints.clear()
+            self.recent.clear()
+        if not in_lane(car) or car.get("garage"):
+            self.entry = None
+
+    def stint_pace(self):
+        times = list(self.recent if self.tracking else self.samples)[-5:]
+        if len(times)<3:
+            return None
+        centre = median(times)
+        clean = [t for t in times if abs(t-centre)<=max(2.,centre*.04)]
+        if len(clean)<3:
+            return None
+        pace = median(clean)
+        return pace,len(clean),median(abs(t-pace) for t in clean)
+
+    def pit_window(self, total):
+        if self.stint_start is None or not self.stints or self.entry is not None:
+            return None
+        lengths = [x for x in self.stints if x>=4][-3:]
+        if not lengths or self.stints[-1]<4:
+            return None
+        typical = median(lengths)
+        if max(lengths)-min(lengths)>max(3,typical*.25):
+            return None
+        centre = self.stint_start+round(typical)
+        radius = max(2,round(.15*typical)) if len(lengths)==1 else max(1,round((max(lengths)-min(lengths))/2))
+        if total and 0<total<100000 and centre>=total:
+            return None
+        lo,hi = max(self.laps+1,centre-radius),centre+radius
+        if total and 0<total<100000:
+            hi = min(hi,int(total)-1)
+        return (lo,hi) if lo<=hi else None
+
     def mean(self, window):
         if self.window != window:
             self.window = window
@@ -92,6 +150,7 @@ class History:
     def observe(self, car, now, neutral):
         laps, last = car["laps"], car["last"]
         stops = car.get("pitstops", 0)
+        self.track_stop(car,stops)
         pit = in_lane(car) or stops != self.stops
         bad = (pit or neutral or car.get("lap_invalid") or car.get("off_track")
                or car.get("local_yellow") or car.get("missing_position"))
@@ -112,6 +171,7 @@ class History:
                 best = car.get("best")
                 if not valid(best) or .985 * best <= last <= 1.18 * best:
                     self.samples.append(last)
+                    self.recent.append(last)
                     self.window = 0
             elif now - start >= 3:
                 self.pending = None
@@ -199,6 +259,25 @@ def pit_caption(position, loss):
     return f"PIT EXIT   ·   P{position}   ·   −{loss:.1f} с"
 
 
+def finish_lap(frame, car, pace):
+    total = frame.get("max_laps") or 0
+    if 0 < total < 100000:
+        return total
+    end, now = frame.get("end_et"),frame.get("elapsed")
+    at = progress(car,frame.get("track_len"))
+    if end and now is not None and 0<end<1e7 and at is not None and valid(pace):
+        import math
+        return math.ceil(at+max(0.,end-now)/pace)
+    return None
+
+
+def lap_clock(seconds):
+    if not valid(seconds):
+        return "—"
+    mins,ms = divmod(round(seconds*1000),60000)
+    return f"{mins}:{ms/1000:06.3f}"
+
+
 class RaceIntel:
     def __init__(self):
         self.session = None
@@ -221,7 +300,7 @@ class RaceIntel:
             return
         self.elapsed = now
         cars = frame["cars"]
-        neutral = caution(frame)
+        neutral = caution(frame) or frame.get("safety_flag",False)
         for car in cars:
             key = car["key"]
             h = self.history.get(key)
@@ -236,6 +315,62 @@ class RaceIntel:
             me = next((c for c in cars if c["player"]), None)
             if me:
                 self.loss = self.pit_loss(frame, me, cfg)
+
+    def rival_rows(self, frame, me, other, plan=None):
+        rows = [("Пилот",other.get("driver") or "—")]
+        if other.get("finish"):
+            return rows+[("Статус","Финишировал")]
+        if in_lane(other):
+            return rows+[("Статус","В боксах")]
+        if self.session != session_key(frame) or frame.get("kind")!="RACE":
+            return rows+[("Последний круг",lap_clock(other.get("last")))]
+        h = self.history.get(other.get("key"))
+        own = self.history.get(me.get("key"))
+        if not h or not own or h.driver!=other.get("driver","") or other.get("missing_position"):
+            return rows+[("Темп","Сбор данных")]
+        mine, theirs = own.stint_pace(),h.stint_pace()
+        pace = mine[0] if mine else me.get("last") or me.get("best")
+        gap = interval(me,other,frame.get("track_len"),pace if valid(pace) else None)
+        rows.append(("Интервал",f"{abs(gap):.2f} с" if gap is not None else "—"))
+        if theirs:
+            rows.append((f"Темп · {theirs[1]} кр.",lap_clock(theirs[0])))
+        else:
+            rows.append(("Темп","Ждём 3 чистых круга"))
+        total = finish_lap(frame,me,pace)
+        window = h.pit_window(finish_lap(frame,other,theirs[0] if theirs else None))
+        blocked = (caution(frame) or frame.get("safety_flag") or in_lane(me)
+                   or any(c.get("off_track") or c.get("local_yellow") or c.get("missing_position")
+                          for c in (me,other)))
+        if mine and theirs and not blocked:
+            delta = theirs[0]-mine[0]
+            rows.append(("Наш темп",("быстрее" if delta>0 else "медленнее")+f" на {abs(delta):.2f} с"
+                         if abs(delta)>=.01 else "На равных"))
+            catch = catch_laps(gap,delta)
+            ahead = other["place"] < me["place"]
+            if gap and (gap>0)==ahead and catch and abs(delta)>=max(.1,mine[2]+theirs[2]):
+                horizon = total if total and 0<total<100000 else None
+                stops = (plan or {}).get("stops",[])
+                i = int(me.get("pitstops") or 0)
+                if i<len(stops):
+                    horizon = stops[i][0] if not horizon else min(horizon,stops[i][0])
+                at = progress(me,frame.get("track_len")) or me["laps"]
+                if window:
+                    rival_at = progress(other,frame.get("track_len")) or other["laps"]
+                    pit = at+(window[0]-rival_at)*theirs[0]/mine[0]
+                    horizon = pit if not horizon else min(horizon,pit)
+                if catch<=20 and (not horizon or at+catch<horizon):
+                    rows.append(("Догоним" if ahead else "Нас догонят",f"≈ {max(.1,catch):.1f} кр."))
+        if h.stint_start is not None:
+            if h.stint_start:
+                rows.append(("Последний пит",f"{h.stint_start}-й круг"))
+            rows.append(("Текущий отрезок",f"{max(1,h.laps-h.stint_start+1)}-й круг"))
+        if h.stints:
+            rows.append(("Прошлые отрезки"," / ".join(map(str,list(h.stints)[-3:]))+" кр."))
+        if window and not blocked:
+            lo,hi = window
+            label = "Пит · 1 отрезок" if sum(x>=4 for x in h.stints)==1 else "Окно пита"
+            rows.append((label,f"≈ {lo}–{hi} кр." if hi!=lo else f"≈ {lo}-й круг"))
+        return rows
 
     def pit_loss(self, frame, me, cfg):
         manual = loss_seconds(cfg.get("st_pit_loss"))
@@ -359,6 +494,7 @@ class PitContext:
     cars: tuple = ()
     blocked: bool = False
     measured: bool = False
+    windows: dict = field(default_factory=dict)
 
     def traffic(self, distance, loss, out_pace):
         # Only model the next two laps, assuming visible cars stay out.
@@ -384,23 +520,27 @@ def pit_context(frame, me, history, override=None, observed=None):
                        or frame.get("safety_flag") or caution(frame)
                        or frame.get("kind") != "RACE")
     own = history.get(me.get("key"))
-    if ctx.blocked or not own or len(own.samples)<3:
+    stats = own.stint_pace() if own and not ctx.blocked else None
+    if not stats:
         return ctx
-    samples = list(own.samples)[-5:]
-    ctx.pace = median(samples)
-    ctx.scatter = 1.4826*median(abs(t-ctx.pace) for t in samples)
+    ctx.pace,_,mad = stats
+    ctx.scatter = 1.4826*mad
     cars = []
     for car in frame.get("cars",()):
         if (car is me or car.get("player") or not car.get("place") or car.get("finish")
                 or in_lane(car) or car.get("off_track") or car.get("local_yellow")):
             continue
         h = history.get(car.get("key"))
-        pace = h.mean(3) if h else None
+        stats = h.stint_pace() if h else None
+        pace = stats[0] if stats else None
         if not valid(pace) or (car.get("place") or 0)<=0:
             continue
         gap = interval(me,car,frame.get("track_len"),ctx.pace)
         if gap is not None:
             cars.append((car["place"],gap,pace,car.get("cls")==me.get("cls")))
+            window = h.pit_window(finish_lap(frame,car,pace))
+            if window:
+                ctx.windows[car["place"]] = window
     ctx.cars = tuple(cars)
     return ctx
 
@@ -434,18 +574,21 @@ def compare_stops(options, target, at, ctx):
     elif best.loss and base.loss and base.loss-best.loss>=1:
         reason = "Короче обслуживание"
     result = dict(stop=best.lap,gain=gain,reason=reason,loss=best.loss)
-    # A conditional pass, not a prediction of the opponent's actual stop.
-    # Both cars pay equal pit loss. Rival holds its recent pace and pits on target.
+    # Assume equal pit loss. Fall back to an explicitly conditional same-lap comparison.
     if ctx.pace and base.loss and best.loss and best.split is not None and base.split is not None:
-        horizon = max(target,best.lap)-at
         for place,gap,pace,same in sorted(ctx.cars,key=lambda car:car[1]):
             if not same or not 0<gap<=5:
                 continue
-            rival = horizon*pace-gap+base.loss
-            line = max(target,best.lap)
+            window = ctx.windows.get(place)
+            rival_lap = round(sum(window)/2) if window else target
+            line = max(target,best.lap,rival_lap)
+            if (rival_lap<=at or line-at>4 or line not in best.split or line not in base.split
+                    or (window and window[0]<=best.lap<=window[1])):
+                break
+            rival = (line-at)*pace-gap+base.loss
             if best.split[line]+best.traffic+.5 < rival <= base.split[line]:
-                result["cut"] = ("Андеркат" if best.lap<target else "Оверкат")+f" P{place}"
-                result.update(rival_lap=target,rival_place=place)
+                result["cut"] = ("Андеркат" if best.lap<rival_lap else "Оверкат")+f" P{place}"
+                result.update(rival_lap=rival_lap,rival_place=place)
             break
     return result
 
@@ -491,7 +634,7 @@ def refine_auto(plan, accepted, frame, me, ctx):
     if benefit:
         plan.update(reason=benefit["reason"],gain=benefit["gain"],previous=target)
         if "cut" in benefit:
-            plan.update(cut=benefit["cut"],rival_lap=target,rival_place=benefit["rival_place"])
+            plan.update(cut=benefit["cut"],rival_lap=benefit["rival_lap"],rival_place=benefit["rival_place"])
     elif accepted and chosen==accepted.get("target"):
         plan["reason"] = accepted["reason"]
     plan["target"] = plan["stops"][i][0] = chosen
@@ -555,7 +698,7 @@ def auto_plan(frame, me, fuel, rates):
                 count=len(stops), tyres="Шины" in limits)
 
 
-def live_values(frame, me, fuel, rates, plan, marker, advice=None, context=None):
+def live_values(frame, me, fuel, rates, plan, marker, advice=None, context=None, spoken=None):
     import math
     lap = int(me.get("laps") or 0)
     length = frame.get("track_len") or 0
@@ -606,6 +749,8 @@ def live_values(frame, me, fuel, rates, plan, marker, advice=None, context=None)
     if me.get("finish"):
         return values
     if marker:
+        if spoken is not None:
+            spoken["exit_position"] = marker[0]
         values["exit"] = f"P{marker[0]}  ·  {marker[1]:.1f} с"
     visits = int(me.get("pitstops") or 0)
     stops = plan.get("stops", [])[visits:]
@@ -705,7 +850,10 @@ def live_values(frame, me, fuel, rates, plan, marker, advice=None, context=None)
             earliest = max(earliest, math.ceil(end-(capacity-reserve)/burn))
             tank = max(0., available - (target-at)*burn)
             need = max(0., (end-target)*burn+reserve-tank)
-            values["add"] = f"{min(need,max(0.,capacity-tank)):.1f} л"
+            amount = min(need,max(0.,capacity-tank))
+            values["add"] = f"{amount:.1f} л"
+            if spoken is not None and amount>=.05 and need<=capacity-tank+.001:
+                spoken["add_litres"] = amount
             if end-target > (capacity-reserve)/burn+1e-6:
                 values["stops"] = "Нужен ещё пит"
     delta = target-lap-1

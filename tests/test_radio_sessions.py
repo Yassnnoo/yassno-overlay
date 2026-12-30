@@ -41,6 +41,16 @@ class SessionTests(unittest.TestCase):
             self.assertEqual([a.args[1] for a in self.r.player.play.call_args_list],
                              ["qual.start", "qual.end"])
 
+    def test_iracing_test_drive(self):
+        c = self.r.calls
+        self.frame.update(game="iracing",kind="TEST")
+        self.me.update(in_pits=False,speed=30)
+        c.update(self.frame,self.me)
+        self.assertEqual([i for i in range(1,8) if c.practice(["damage.spin"],None)], [1,4,7])
+        self.me["wheels"] = [dict(temp=34,live_surface=False)]*4
+        for now in range(10):
+            self.assertNotIn("tyres.cold",self.r.detector.detect(self.frame,self.me,self.cfg,now))
+
     def test_practice(self):
         c = self.r.calls
         self.frame["kind"] = "PRACTICE"

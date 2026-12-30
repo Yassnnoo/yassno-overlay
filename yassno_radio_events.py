@@ -11,7 +11,7 @@ MODES = ("Минимальная", "Низкая", "Средняя", "Высок
 CATEGORIES = {
     "fuel": "Топливо", "tyres": "Шины", "weather": "Погода", "pit": "Пит-стопы",
     "strategy": "Стратегия", "rivals": "Соперники", "flags": "Флаги", "damage": "Ошибки и повреждения",
-    "lap": "Темп и круги", "race": "Ход гонки", "reactions": "Реакции", "jokes": "Юмор",
+    "lap": "Темп и круги", "race": "Ход гонки", "reactions": "Реакции", "jokes": "Юмор", "coach": "Тренер · практика",
 }
 
 
@@ -36,6 +36,18 @@ def add(group, level, rows):
 
 
 # Session cues follow the reactions switch, with no mid-lap calls in qualifying.
+add("coach", 4, [
+    ("earlier", "Тормози чуть раньше", "Позднее торможение с потерей скорости."),
+    ("light", "Не перетормаживай", "Излишнее торможение на входе."),
+    ("carry", "Сохрани скорость", "Повторная потеря скорости в повороте."),
+    ("wide", "Попробуй зайти шире", "Вход уже быстрого эталона."),
+    ("apex", "Сместись к апексу позже", "Раннее смещение внутрь с широким выходом."),
+    ("brake", "Попробуй тормозить чуть позже", "Повторная потеря на торможении."),
+    ("gas", "Попробуй раньше открыть газ", "Повторная потеря на выходе."),
+    ("release", "Плавнее отпускай тормоз", "Резкий отпуск тормоза."),
+    ("better", "Этот участок уже быстрее", "Улучшение на выбранном участке."),
+    ("done", "Стабильное улучшение", "Два улучшения подряд."),
+])
 add("qual", 2, [
     ("start", "Квалификация. Удачи!", "Первый выезд на квалификацию."),
     ("end", "Квалификация завершена", "Финиш квалификации."),
@@ -176,7 +188,7 @@ def race_left(frame, me):
 class DrivingEvents:
     """One bounded player history, sampled by Team Radio rather than the render loop."""
     def __init__(self):
-        self.samples = deque(maxlen=18)
+        self.samples = deque(maxlen=40)
         self.time = self.impact = None
         self.spin_until = self.hit_until = -1.
         self.slip = {}
@@ -212,7 +224,9 @@ class DrivingEvents:
             return result
         speed = math.hypot(fwd,side)
         angle = abs(math.atan2(side, fwd))
-        while self.samples and t-self.samples[0][0] > 2.2:
+        # Sustained sideways slides on iRacing can last over 3 s before the car faces backwards.
+        window = 3.8 if frame.get("game") == "iracing" else 2.2
+        while self.samples and t-self.samples[0][0] > window:
             self.samples.popleft()
         if speed > 145 or abs(yaw)>20:
             self.samples.clear()
@@ -220,9 +234,12 @@ class DrivingEvents:
         self.samples.append((t,speed,angle,yaw))
         # A hairpin changes world heading, but not the angle to the car's velocity.
         if t >= self.spin_until and speed > 3 and angle > math.radians(100):
-            approach = max((v for _,v,a,_ in self.samples if a<.55), default=0.)
+            limit = .65 if frame.get("game") == "iracing" else .55
+            approach = max((v for _,v,a,_ in self.samples if a<limit), default=0.)
             sideways = any(.75 < a < 2.7 and v>5 for _,v,a,_ in self.samples)
             rotating = sum(abs(y)>.95 for _,_,_,y in self.samples)>=2
+            if frame.get("game") == "iracing" and not rotating:
+                rotating = sum(abs(y)>.65 and a>.55 for _,_,a,y in self.samples)>=4
             if approach >= 10 and speed < .95*approach and sideways and rotating:
                 result.append("damage.spin")
                 self.spin_until = t+4
@@ -414,6 +431,8 @@ class Detector:
             left = [w.get("wear") for w in wheels if w.get("wear_known", True) and
                     isinstance(w.get("wear"), (float, int)) and 0 <= w["wear"] <= 1]
             temps = [w["temp"] for w in wheels if positive(w.get("temp"))]
+            if frame.get("game") == "iracing" and not all(w.get("live_surface") for w in wheels):
+                temps = []
             edge("tyres.critical", left and min(left) <= .10)
             edge("tyres.worn", left and .1 < min(left) <= .25)
             front = len(temps)==4 and max(temps[:2])>118

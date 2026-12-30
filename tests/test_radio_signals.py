@@ -30,6 +30,12 @@ class SignalTests(unittest.TestCase):
         self.assertEqual((m['forward'],m['side'],m['yaw'],m['impact'],m['magnitude']),(36,8,2,9.9,220))
         self.assertEqual(m['wheels'][0],(100.,4.,-33.,4))
 
+    def test_iracing_sustained_slide(self):
+        self.frame["game"]="iracing"
+        for i in range(25):
+            self.assertNotIn("damage.spin",self.sample(i*.125,23-i*.9,-15,.82))
+        self.assertIn("damage.spin",self.sample(3.125,-4,-10,.7))
+
     def test_spin_and_no_false_positives(self):
         for i in range(18):
             self.assertFalse(self.sample(i*.15,18,2,1.7))

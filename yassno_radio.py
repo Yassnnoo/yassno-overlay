@@ -1,12 +1,14 @@
 """Team Radio. Simulation time drives detection, monotonic time drives playback."""
 import queue
+import math
 import threading
 import time
 
 import yassno_intel as intel
+import yassno_coach as coach
 import yassno_radio_audio as audio
 from yassno_radio_events import CATEGORIES, EVENTS, MODES, Detector
-from yassno_radio_packs import Library
+from yassno_radio_packs import Library, voices_dir
 
 DEFAULTS = {
     "radio_enabled": False, "radio_pack": "pizdabol", "radio_mode": 1,
@@ -27,6 +29,144 @@ def button(value):
     return None
 
 
+def spoken_count(value, forms=None, *, seconds=False):
+    """Integer race radio. Match Russian gender and the 11–14 exception."""
+    if not isinstance(value,(int,float)) or not 0<=value<999.5:
+        return []
+    if seconds and value<1:
+        return ["under"]
+    n = int(round(value,8)+.5)
+    if n>999:
+        return []
+    tail = n%100
+    parts = [str(n-tail)] if n>=100 else []
+    if tail>=20:
+        parts.append(str(tail-tail%10))
+        tail %= 10
+    if tail or not parts:
+        parts.append({1:"one",2:"two"}.get(tail,str(tail)) if seconds else str(tail))
+    if seconds:
+        forms = ("sec1","sec2","sec5")
+    if forms:
+        index = 2 if 11<=n%100<=14 else 0 if n%10==1 else 1 if n%10 in (2,3,4) else 2
+        parts.append(forms[index])
+    return parts
+
+
+LITRES = ("liter","liters2","liters5")
+LAPS = ("lap","laps2","laps5")
+PERCENT = ("percent","percent2","percent5")
+
+
+def spoken_answer(q, frame, me):
+    """Build the response from this scoring snapshot, never reuse a stale gap."""
+    parts = []
+    variant = getattr(q,"variant",False)
+    def phrase(*items):
+        if parts:
+            parts.append("|")
+        parts.extend(items)
+
+    def number(label,value,forms=None,seconds=False):
+        tokens = spoken_count(value,forms,seconds=seconds)
+        if tokens:
+            phrase(label,*tokens)
+
+    def pit(lap,offer=False):
+        if lap is None:
+            return
+        left = lap-(me.get("laps") or 0)-1
+        if left==0:
+            phrase("now")
+        elif left>0:
+            if offer:
+                number("offer2" if variant else "offer",lap)
+            elif left==1:
+                phrase("next")
+            else:
+                number("box" if variant else "until",left,LAPS)
+
+    plan = q.plan or {}
+    visits = int(me.get("pitstops") or 0)
+    stops = plan.get("stops") or []
+    target = stops[visits][0] if 0<=visits<len(stops) else None
+    data = getattr(q,"fuel",{})
+    if q.mode in ("auto","estimate","offer"):
+        proposal = getattr(q,"details",{}) if q.mode=="offer" else q.proposal
+        stop = q.offered[1] if q.mode=="offer" else proposal.get("target")
+        if stop:
+            pit(stop,True)
+        elif proposal.get("count")==0:
+            phrase("finish")
+        if proposal.get("gain"):
+            number("gain",proposal["gain"])
+    elif q.mode=="brief":
+        if me.get("place"):
+            number("pos2" if variant else "position",me["place"])
+        if target:
+            pit(target)
+        elif data.get("left"):
+            number("left2" if variant else "left",math.ceil(data["left"]))
+    elif q.mode=="answer":
+        if q.index==0:
+            if target:
+                pit(target)
+                if data.get("add_litres",0)>0:
+                    number("fill",math.ceil(data["add_litres"]-1e-6),LITRES)
+                elif data.get("exit_position"):
+                    number("exit",data["exit_position"])
+            elif plan.get("auto") and plan.get("count")==0:
+                phrase("end" if variant else "finish")
+            elif data.get("left"):
+                number("left2" if variant else "left",math.ceil(data["left"]))
+        elif q.index==1:
+            fuel = data.get("fuel")
+            if fuel is not None and 0<fuel<1:
+                phrase("less")
+            elif fuel is not None:
+                number("lit" if variant else "tank",fuel,LITRES)
+            if data.get("avg") and fuel and fuel>=data["avg"]:
+                number("fuel",int(fuel/data["avg"]),LAPS)
+        elif q.index==2:
+            wheels = me.get("wheels") or []
+            wear = [w.get("wear") if w.get("wear_known",True) else None for w in wheels] or me.get("tyre_wear") or []
+            if len(wear)==4 and all(isinstance(x,(int,float)) and 0<=x<=1 for x in wear):
+                number("tyre2" if variant else "wear",min(wear)*100,PERCENT)
+        elif q.index in (3,4):
+            ahead = q.index==3
+            place = (me.get("place") or 0)+(-1 if ahead else 1)
+            other = next((c for c in frame.get("cars",()) if c.get("place")==place and place>0),None)
+            if other and me.get("place") and not other.get("finish"):
+                if intel.in_lane(other):
+                    phrase("boxed")
+                else:
+                    pace = me.get("last") or me.get("best")
+                    gap = intel.interval(me,other,frame.get("track_len"),pace if intel.valid(pace) else None)
+                    if gap is not None and (gap>0)==ahead and gap:
+                        if abs(gap)<1:
+                            phrase("frontClose" if ahead else "rearClose")
+                        else:
+                            label = ("ahead" if variant else "front") if ahead else ("rear2" if variant else "rear")
+                            number(label,abs(gap),seconds=True)
+        elif q.index==5:
+            rain = frame.get("rain")
+            if rain is not None and 0<=rain<=1:
+                phrase("rain" if rain>=.04 else "cold")
+            temp = frame.get("track_temp")
+            if temp is not None and -50<=temp<=90:
+                phrase("track" if not variant else "track2",*(["minus"] if temp<0 else []),*spoken_count(abs(temp)))
+        if not parts:
+            phrase("none")
+    if parts:
+        q.variant = not variant
+    return tuple(parts)
+
+
+def clear_to_speak(frame):
+    inputs = frame.get("inputs") or {}
+    return abs(inputs.get("steer") or 0)<.24 and (inputs.get("brk") or 0)<.2
+
+
 class Player:
     """One serial playback worker. Cancellation never blocks the Tk thread."""
     def __init__(self):
@@ -41,7 +181,7 @@ class Player:
     def stop(self):
         self.cancel.set()
 
-    def play(self, cfg, key, preview=False, repeat=False):
+    def play(self, cfg, key, preview=False, repeat=False, words=()):
         if self.busy:
             return
         if not self.thread or not self.thread.is_alive():
@@ -50,13 +190,33 @@ class Player:
         self.busy = True
         self.status = ""
         self.cancel = threading.Event()
-        self.jobs.put_nowait((cfg.copy(), key, preview, repeat, self.cancel))
+        self.jobs.put_nowait((cfg.copy(), key, preview, repeat, self.cancel, words))
 
     def worker(self):
         library = Library()
         while True:
-            cfg, key, preview, repeat, cancel = self.jobs.get()
+            cfg, key, preview, repeat, cancel, words = self.jobs.get()
             try:
+                pack = cfg.get("radio_pack")
+                if repeat and isinstance(self.last,tuple):
+                    words = self.last
+                if words and pack in ("katya","pizdabol"):
+                    try:
+                        pcm = audio.compose(voices_dir()/pack/"numbers415",words,cancel)
+                    except (OSError,ValueError):
+                        pcm = None
+                    if cancel.is_set():
+                        continue
+                    if pcm:
+                        def on_air():
+                            self.speaking = True
+                            self.last = words
+                        pcm = audio.prepare(pcm,24000,cfg.get("radio_volume",80),False,cancel)
+                        if pcm and not cancel.is_set():
+                            audio.play_pcm(pcm,24000,1,cfg.get("radio_device",""),cancel,on_air)
+                        continue
+                    if repeat:
+                        continue
                 clip = self.last if repeat else library.choose(cfg, key, preview, defer=True)
                 if clip is None and key == "lap.session_best" and not repeat:
                     clip = library.choose(cfg, "lap.personal_best", defer=True)
@@ -116,6 +276,7 @@ class SessionCalls:
         self.elapsed = -1
         self.started = self.ended = self.saw_pits = False
         self.counts = {}
+        self.test_drive = False
 
     def update(self, frame, me):
         identity = intel.session_key(frame)
@@ -125,6 +286,7 @@ class SessionCalls:
             self.identity = identity
         if elapsed is not None:
             self.elapsed = elapsed
+        self.test_drive = frame.get("game") == "iracing" and frame.get("kind") == "TEST"
         self.saw_pits |= intel.in_lane(me)
         finished = bool(me.get("finish") or frame.get("game_phase") == 8)
         if finished and not self.ended:
@@ -148,7 +310,8 @@ class SessionCalls:
         incident = next((k for k in INCIDENTS if k in events), None)
         if incident:
             self.counts[incident] = self.counts.get(incident, 0) + 1
-            if self.counts[incident] % 3 == 0:
+            first_spin = self.test_drive and incident == "damage.spin"
+            if (self.counts[incident] - int(first_spin)) % 3 == 0:
                 result.append(incident)
         for key in events:
             if key in INCIDENTS or key.startswith(("reactions.", "jokes.", "lap.", "rivals.", "race.")):
@@ -176,6 +339,8 @@ class Contact:
 
     def show(self, mode, now, duration, voice=""):
         self.mode, self.deadline = mode, now + duration
+        if voice:
+            self.refresh = 0
         self.tap, self.held, self.voice = 0, None, voice
 
     def stable_change(self, key, now):
@@ -297,6 +462,8 @@ class TeamRadio:
     def reset(self):
         self.player.stop()
         self.player.last = None
+        self.coach = coach.Practice()
+        self.coach_card = None
         self.detector = Detector()
         self.pending = {}
         self.last_event = -1.
@@ -383,6 +550,16 @@ class TeamRadio:
             self.pending.pop("weather.rain_start", None)
         if level <= 2:
             self.pending = {k:v for k,v in self.pending.items() if priority(k) < 5}
+        if key == "damage.spin" and self.calls.test_drive:
+            self.cooldown[key] = now + 45
+        if key.startswith("coach."):
+            # The coach owns the shared two-lap limit, including praise.
+            self.cooldown[key] = now
+            self.coach_card = self.coach.card if key!="coach.better" else None
+            if self.coach_card:
+                title = "Этот поворот" if key=="coach.done" else "Следующий поворот"
+                self.caption = (7-level,key,title+" · "+self.coach_card[1])
+                self.until = now+4.5
         if not (self.muted or cfg.get("radio_text")):
             self.player.play(cfg, key, repeat=repeat)
 
@@ -408,6 +585,10 @@ class TeamRadio:
             self.session = session
         self.elapsed = elapsed
         kind = frame.get("kind")
+        if not coach.coaching_session(frame) or intel.in_lane(me) or not cfg.get("radio_cat_coach", True):
+            self.pending = {k:v for k,v in self.pending.items() if not k.startswith("coach.")}
+            if self.last and isinstance(self.last, str) and self.last.startswith("coach."):
+                self.last = None
         cue = self.calls.update(frame, me)
         if kind == "QUALIFYING":
             if cue:
@@ -419,7 +600,7 @@ class TeamRadio:
             return
         if kind == "RACE" and (cfg.get("radio_cat_strategy", True) or cfg.get("radio_cat_pit", True)):
             self.plan.refresh(frame, me, now)
-        if self.player.last and not self.player.busy and self.current and self.player.status == "":
+        if self.player.last and not isinstance(self.player.last,tuple) and not self.player.busy and self.current and self.player.status == "":
             self.last = self.current
         if not self.player.busy and now >= self.until:
             self.caption = self.current = None
@@ -431,6 +612,16 @@ class TeamRadio:
         events = self.detector.detect(frame, me, cfg, now, fuel, source)
         if kind in PRACTICE:
             events = self.calls.practice(events, cue)
+            if coach.coaching_session(frame) and cfg.get("radio_cat_coach", True):
+                self.coach.resolve_turn = getattr(self,"resolve_turn",None)
+                free = (not self.contact.mode and not events and not self.pending and not self.player.busy and not self.calls.ended
+                        and not intel.in_lane(me) and now >= max(self.gate, self.until)
+                        and cfg.get("radio_mode", 1) >= 1 and not self.muted)
+                tip = self.coach.tick(frame, dict(me, in_pits=True) if intel.in_lane(me) else me, now, free)
+                if tip:
+                    events.append(tip)
+            else:
+                self.coach = coach.Practice()
             if intel.in_lane(me) or self.calls.ended:
                 allowed = {"practice.hello", "pit.speed"}
                 self.pending = {k:v for k,v in self.pending.items() if k in allowed}

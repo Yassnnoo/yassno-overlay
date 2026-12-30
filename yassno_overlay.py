@@ -38,7 +38,7 @@ Standings Overlay (v5) — таблица результатов поверх Le
     Ctrl+Shift+Y  — вид шин (подробная / компактная / износ)
 Нужен режим игры «Окно без рамки» (Borderless) или «В окне».
 """
-APP_VERSION = "4.1.3"
+APP_VERSION = "4.2.1"
 import argparse
 import bisect
 import collections
@@ -518,6 +518,8 @@ def ir_svg_apply(frame):
     for car in frame["cars"]:
         i = int(max(0.0, min(0.99999, car["lap_dist"] / L)) * n)
         a, b = pts[i], pts[(i + 6) % n]
+        if car.get("player"):
+            car.setdefault("coach_pos",car.get("pos"))
         car["pos"] = a
         d = math.hypot(b[0] - a[0], b[1] - a[1]) or 1.0
         fx, fz = (b[0] - a[0]) / d, (b[1] - a[1]) / d
@@ -5414,7 +5416,7 @@ class LiveEngineerWindow(SimpleWindow):
             if advice is not None and (not plan or plan.get("auto")) and frame.get("kind")=="RACE":
                 candidate = intel.auto_plan(frame, me, data, rates)
                 advice["candidate"] = intel.refine_auto(candidate,radio_state.contact.auto,frame,me,context)
-            values = intel.live_values(frame, me, data, rates, plan, marker, advice, context)
+            values = intel.live_values(frame, me, data, rates, plan, marker, advice, context, spoken=data)
         return values, data, plan
 
     def draw(self, frame):
@@ -5438,6 +5440,28 @@ class LiveEngineerWindow(SimpleWindow):
                 text = text[:-2]+"…"
             c.create_text(14,y,text=label,fill=DIM,font=m.small,anchor="w")
             c.create_text(self.width-14,y,text=text,fill=color,font=m.bold,anchor="e")
+
+
+def coach_turn(frame, distance, target):
+    """Match the full map's automatic numbering. Unknown and intervening turns differ."""
+    length = frame.get("track_len") or 0
+    loop,_,_,_,track,_ = mapper.snapshot()
+    if not loop or track!=frame.get("track") or not length or abs(mapper.length-length)>25:
+        return ""
+    return turn_marker(detect_corners(loop),len(loop),length,distance,target)
+
+
+def turn_marker(corners,count,length,distance,target):
+    points = [(idx*length/count,num) for idx,num,_ in corners]
+    if not points:
+        return ""
+    delta = lambda x: abs((x-target+length/2)%length-length/2)
+    x,num = min(points,key=lambda p:delta(p[0]))
+    if any(12 < (pos-distance)%length < (target-distance)%length-75 for pos,_ in points):
+        return None
+    if delta(x)>75 or sum(delta(pos)<=75 for pos,_ in points)!=1:
+        return ""
+    return f"T{num}"
 
 
 class EngineerWindow(SimpleWindow):
@@ -5476,7 +5500,7 @@ class EngineerWindow(SimpleWindow):
         if now >= getattr(q, "refresh", 0) and (q.mode or frame.get("kind") == "RACE"):
             q.refresh = now + (.5 if q.mode else 2.)
             advice = {}
-            q.values, _, plan = m.live_engineer.snapshot(frame, advice)
+            q.values, q.fuel, plan = m.live_engineer.snapshot(frame, advice)
             candidate = advice.pop("candidate", {})
             key = q.key(plan, me)
             trial = (key,advice["stop"]) if advice else None
@@ -5503,9 +5527,15 @@ class EngineerWindow(SimpleWindow):
                 q.offered = key, advice["stop"], advice["gain"]
                 q.details = advice
                 q.show("offer", now, 9, "offer" if advice["stop"]<key[2] else "status")
-        if q.voice and not r.player.busy and not (r.caption and r.caption[0]>=5):
+        if (q.voice and not r.player.busy and not (r.caption and r.caption[0]>=5)
+                and (q.mode in ("accept","keep","auto_yes","auto_no") or radio.clear_to_speak(frame))):
             if not (r.muted or m.cfg.get("radio_text") or frame.get("kind") == "QUALIFYING"):
-                r.player.play(m.cfg, "strategy."+q.voice)
+                words = radio.spoken_answer(q,frame,me)
+                key = "strategy."+q.voice
+                if words:
+                    r.last = key
+                    r.gate = max(r.gate,now+4)
+                r.player.play(m.cfg,key,words=words)
             q.voice = ""
 
     @staticmethod
@@ -5554,8 +5584,8 @@ class EngineerWindow(SimpleWindow):
                 other = next((c for c in frame["cars"] if c.get("place")==place and place>0), None)
                 if not other or not me.get("place"):
                     return title, tag, [("Соперник","—")], ""
-                gap = intel.interval(me, other, frame.get("track_len") or 0, me.get("last") or me.get("best"))
-                return title, f"P{place}", [("Пилот",other.get("driver") or "—"),("Интервал", f"{abs(gap):.2f} с" if gap is not None else "—")], ""
+                rows = self.main._m.intel.rival_rows(frame,me,other,q.plan)
+                return title,f"P{place}",rows,""
             if q.index == 5:
                 rows = [(label, fmt.format(frame[k]) if frame.get(k) is not None else "—") for label,k,fmt in
                         (("Дождь","rain","{:.0%}"),("Воздух","air","{:.0f}°"),("Трасса","track_temp","{:.0f}°"))]
@@ -5579,6 +5609,21 @@ class EngineerWindow(SimpleWindow):
         title, tag, rows, hint = ("Командная связь", "ТЕКСТ" if r.muted or m.cfg.get("radio_text") else "", [], "")
         if active and not hidden:
             title, tag, rows, hint = self.detail(q, frame, self.me(frame) or {})
+        card = getattr(r,"coach_card",None) if msg and str(msg[1]).startswith("coach.") and not active else None
+        if card and msg[1]=="coach.done":
+            tag,_,gain,previous = card
+            title = "Выигрыш в этом повороте"
+            rows = [("Прошлый круг",f"−{previous:.2f} с".replace(".",",")),
+                    ("Этот круг",f"−{gain:.2f} с".replace(".",","))]
+            hint = "Оба круга быстрее исходного"
+        elif card:
+            tag,action,loss,brake_diff = card
+            title = "Следующий поворот"
+            rows = [("",action)]
+            if loss is not None:
+                rows.append(("Потеря на участке",f"+{loss:.2f} с".replace(".",",")))
+            if brake_diff:
+                rows.append(("Раньше эталона" if brake_diff>0 else "Позже эталона",f"{round(abs(brake_diff))} м"))
         bar = 0
         if active in ("offer","auto","menu") and q.held is not None:
             bar = min(1., round((time.monotonic()-q.held)/(1.2 if active in ("offer","auto") else .65),2))
@@ -5608,9 +5653,9 @@ class EngineerWindow(SimpleWindow):
             pass
         def label(x,y,t,font,color=FG,anchor="w",**kw):
             c.create_text(x,y,text=t,font=font,fill=color,anchor=anchor,**kw)
-        label(x,.65*h,("КАТЯ" if kat else "ПИЗДАБОЛ")+"  ·  TEAM RADIO",f.small,accent)
-        label(x,1.48*h,title,f.bold)
-        label(w-14,.65*h,tag,f.small,DIM,"e")
+        label(x,.65*h,("КАТЯ" if kat else "ПИЗДАБОЛ")+("  ·  ТРЕНЕР" if card else "  ·  TEAM RADIO"),f.small,accent)
+        label(x,1.48*h,title,f.small if card and f.bold.measure(title)>w-x-10 else f.bold)
+        label(w-14,.65*h,tag,f.bold if card and tag.startswith("T") else f.small,accent if card else DIM,"e")
         c.create_line(14,h*2.08,w-14,h*2.08,fill=BORDER)
         if not rows:
             label(14,h*3.32,text,f.bold,width=w-28)
@@ -5619,6 +5664,9 @@ class EngineerWindow(SimpleWindow):
             selected = active=="menu" and q.index==i
             if selected:
                 draw_rrect(c,8,y-h*.54,w-8,y+h*.54,5,fill=accent,outline="")
+            if card and not name:
+                label(14,y,val,f.bold if f.bold.measure(val)<w-28 else f.small,accent)
+                continue
             label(16,y,name,f.bold if selected else f.small,HDR_BG if selected else DIM)
             while len(val)>2 and f.bold.measure(val)>w-44-f.small.measure(name):
                 val = val[:-2]+"…"
@@ -7486,6 +7534,7 @@ class Overlay:
         self.details_visible = False
         self.intel = intel.RaceIntel()
         self.radio = radio.TeamRadio()
+        self.radio.resolve_turn = coach_turn
         for k, v in (("delta", True), ("alerts", True), ("tyres", False), ("pitplan", False), ("gaps", False), ("engine", False),
                      ("sesstime", False), ("clock", False), ("speedo", False), ("live_engineer", False), ("radio_enabled", False), ("bobble", False), ("bobble_model", "pilot"), ("bobble_messages", True), ("laplog", False), ("micro", False), ("bestlap", False), ("aero", False), ("bestlap_hold", 6), ("bestlap_class", False), ("bestlap_plate", False), ("micro_n", 20), ("laplog_count", 5), ("laplog_best", True), ("laplog_delta", True),
                      ("laplog_temp", True), ("laplog_ref", "prev"), ("laplog_newest", True), ("speedo_view", "arc"), ("speedo_max", 340), ("st_session", True), ("st_timer", True), ("st_clock", True),

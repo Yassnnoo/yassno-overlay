@@ -142,6 +142,7 @@ def build(panel, side, wheel):
 
     panel._crew_index = 2 if v["radio_pack"].get()=="katya" else 0
     summaries = {}
+    outdated = set()
     busy = set()
     errors = {}
     completed = queue.SimpleQueue()
@@ -155,6 +156,10 @@ def build(panel, side, wheel):
             label, detail = "Загрузка…", "Устанавливаем пакет фраз"
         elif key not in summaries:
             label, detail = "Проверка…", ""
+        elif key in outdated:
+            label = "Обновить пакет фраз · " + packs.PACK_VERSION
+            detail = errors.get(key) or "Прежняя версия сохранится в резервной копии."
+            disabled = False
         elif summaries[key]:
             label, detail = "Пакет установлен", summaries[key]
         else:
@@ -180,6 +185,7 @@ def build(panel, side, wheel):
             busy.discard(key)
             errors[key] = error
             if count:
+                outdated.discard(key)
                 summaries[key] = f"Установлено реплик · {count}"
             refresh()
         if busy:
@@ -187,7 +193,7 @@ def build(panel, side, wheel):
 
     def start_install():
         key = CREW[panel._crew_index][0]
-        if key in busy or summaries.get(key) is not None:
+        if key in busy or (summaries.get(key) is not None and key not in outdated):
             return
         busy.add(key)
         refresh()
@@ -231,9 +237,12 @@ def build(panel, side, wheel):
     devices = [""]
     def scan():
         summary = {}
+        older = set()
         for key, name, _ in (CREW[0], CREW[2]):
             try:
                 pack = packs.read_pack(packs.voices_dir()/key)
+                if pack.meta.get("version") in {"0.5.0","0.5.1","0.5.2","0.5.3","0.5.4"}:
+                    older.add(key)
                 summary[key] = f"{name}  ·  {pack.count} реплик"
             except (OSError, ValueError):
                 summary[key] = None
@@ -241,7 +250,7 @@ def build(panel, side, wheel):
             names=radio.audio.outputs()
         except Exception:
             names=[]
-        results.put((summary,names))
+        results.put((summary,names,older))
     box = panel.card("Звук и частота", side)
     output = choice("Выход", [], lambda idx: v["radio_device"].set(devices[idx]))
     percent = lambda val: f"{round(val)}%"
@@ -285,7 +294,8 @@ def build(panel, side, wheel):
         if results.empty():
             output.after(200,poll)
             return
-        summary,names=results.get()
+        summary,names,older=results.get()
+        outdated.update(older)
         summaries.update(summary)
         refresh()
         devices[:] = [""] + [name for _, name in names]

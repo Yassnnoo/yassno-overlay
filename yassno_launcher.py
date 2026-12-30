@@ -100,7 +100,8 @@ def _preload_pil():
 
 threading.Thread(target=_preload_pil, daemon=True).start()
 
-APP_VERSION = "4.1.3"
+APP_VERSION = "4.2.1"
+import yassno_coach as coach
 HERE = os.path.dirname(os.path.abspath(__file__))
 OVERLAY = os.path.join(HERE, "yassno_overlay.py")
 PROFILES = os.path.join(HERE, "profiles")
@@ -258,7 +259,7 @@ MODES = {"stand_mode": [("table", "Таблица"), ("compact", "Компакт
                        ("wear", "Износ: остаток и за круг"), ("zones", "Три зоны: температура и остаток")]}
 MAP_RADII = [200, 300, 500, 800, 1200]
 UPDATE_FILES = ("yassno_settings.py", "yassno-start.cmd", "run-launcher.cmd", "run.cmd", "run-launcher-debug.cmd", "diagnose.cmd",
-                "run-demo-lmu.cmd", "run-demo-rf2.cmd", "yassno_lts.py", "lts_engine_bundle.txt", "yassno_ir_setups.py", "iracing_setup_catalog.txt", "yassno_setup_sources.py", "yassno_setups.py", "yassno_move.py", "yassno_strategy.py", "yassno_strategy_ui.py", "yassno_radio.py", "yassno_radio_audio.py", "yassno_radio_events.py", "yassno_radio_packs.py", "yassno_radio_ui.py", "yassno_engineers.png", "yassno_intel.py", "yassno_bobble.py", "yassno_bobble.png", "yassno_overlay.py", "yassno_launcher.py", "yassno_svgmap.py", "yassno_readers.py", "yassno_driver_tags.py", "yassno_tyre_panel.py", "yassno_native_map.py", "yassno-map-rust.exe", "yassno_ets2.py", "yassno_ets2_save.py", "yassno_ets2_stats.py", "yassno_route.py", "ets2_roads.txt", "ets2_cities.txt", "README.txt")
+                "run-demo-lmu.cmd", "run-demo-rf2.cmd", "yassno_lts.py", "lts_engine_bundle.txt", "yassno_ir_setups.py", "iracing_setup_catalog.txt", "yassno_setup_sources.py", "yassno_setups.py", "yassno_move.py", "yassno_strategy.py", "yassno_coach.py", "yassno_strategy_ui.py", "yassno_radio.py", "yassno_radio_audio.py", "yassno_radio_events.py", "yassno_radio_packs.py", "yassno_radio_ui.py", "yassno_engineers.png", "yassno_intel.py", "yassno_bobble.py", "yassno_bobble.png", "yassno_overlay.py", "yassno_launcher.py", "yassno_svgmap.py", "yassno_readers.py", "yassno_driver_tags.py", "yassno_tyre_panel.py", "yassno_native_map.py", "yassno-map-rust.exe", "yassno_ets2.py", "yassno_ets2_save.py", "yassno_ets2_stats.py", "yassno_route.py", "ets2_roads.txt", "ets2_cities.txt", "README.txt")
 BACKUP_DIR = os.path.join(HERE, "backup")
 UPDATE_INTERVAL_MS = 2 * 60 * 1000
 UPDATE_FOCUS_COOLDOWN = 30.0
@@ -9104,6 +9105,7 @@ class TLap:
     def __init__(self, raw):
         self.lap = raw.get("lap")
         self.time = raw.get("time")
+        self.invalid = bool(raw.get("invalid"))
         self.pit = bool(raw.get("pit"))
         self.partial = bool(raw.get("partial"))
         cols = raw.get("cols", {})
@@ -9288,12 +9290,12 @@ def read_ld(path):
     while ptr and guard < 2000 and ptr + struct.calcsize(ch_fmt) <= len(buf):
         guard += 1
         _, nxt, dptr, dlen, _, dta, dtb, freq, shift, mul, scale, dp, name, short, unit = struct.unpack_from(ch_fmt, buf, ptr)
-        code = {(7, 2): "e", (7, 4): "f", (0, 2): "h", (3, 2): "h", (5, 4): "i", (3, 4): "i", (0, 4): "i", (8, 8): "d"}.get((dta, dtb))
+        code = {(3, 1): "b", (7, 2): "e", (7, 4): "f", (0, 2): "h", (3, 2): "h", (5, 4): "i", (3, 4): "i", (0, 4): "i", (8, 8): "d"}.get((dta, dtb))
         if code and freq > 0 and 0 < dlen < 50_000_000 and dptr + dlen * struct.calcsize(code) <= len(buf):
             raw = struct.unpack_from("<%d%s" % (dlen, code), buf, dptr)
             k = 10.0 ** (-dp)
             sc = scale if scale else 1
-            vals = [(v / sc * k + shift) * mul for v in raw]
+            vals = [v / sc * k * mul + shift for v in raw]
             out.append((dec(name), dec(unit), int(freq), vals))
         ptr = nxt
     return info, out
@@ -9362,6 +9364,51 @@ def _resample(vals, hz, n_out, hz_out, nearest=False):
     return out
 
 
+def import_ibt_file(path, stats_dir=None, tel_dir=None):
+    """Reuse the SDK reader's validated timing boundaries and keep player channels."""
+    import yassno_strategy as strategy
+    import uuid
+    import shutil
+    stats_dir, tel_dir = stats_dir or STATS_DIR, tel_dir or TEL_DIR
+    rows = {}
+    def sample(lap,pos,t,get):
+        if 0 <= pos <= 1:
+            rows.setdefault(lap,[]).append((t,pos,get("Speed")*3.6,get("Throttle"),get("Brake"),
+                get("SteeringWheelAngle"),get("Gear"),get("RPM"),get("FuelLevel"),get("Lat"),get("Lon")))
+    data = strategy.ibt_record(path,sample=sample)
+    if not data or not rows:
+        raise ValueError("IBT не содержит полных кругов со скоростью и педалями.")
+    stem = "iracing_ibt_" + uuid.uuid4().hex[:16]
+    folder = Path(tel_dir)/stem
+    folder.mkdir(parents=True)
+    data.update(version=1,kind="IMPORT",car=data["model"],driver="",cls="",results=[],imported=Path(path).stem)
+    try:
+        for record in data["laps"]:
+            no = record["lap"]
+            samples = rows[no]
+            cols = {key:[0.0]*len(samples) for key in TEL_COLS}
+            for key,series in zip(("t","d","spd","thr","brk","str","gear","rpm","fuel","lat","lon"),zip(*samples)):
+                cols[key] = list(series)
+            cols["d"] = [round(x*data["track_len"],2) for x in cols["d"]]
+            cols["t"] = [round(t-samples[0][0],3) for t in cols["t"]]
+            lat,lon = cols.pop("lat"),cols.pop("lon")
+            if all(a or b for a,b in zip(lat,lon)):
+                # Fixed geographic origin per layout, independent of pit stall.
+                la,lo = round(lat[0],2),round(lon[0],2)
+                cols["x"] = [round(5000+(x-lo)*111320*math.cos(math.radians(la)),3) for x in lon]
+                cols["z"] = [round(5000+(x-la)*110574,3) for x in lat]
+            record.update(pit=False,vmax=max(cols["spd"]),s1=None,s2=None,s3=None,at="")
+            with gzip.open(folder/f"lap{no:03d}.json.gz","wt",encoding="utf8") as f:
+                json.dump(dict(v=1,lap=no,time=record["time"],invalid=record["invalid"],
+                               pit=False,partial=False,hz=10,cols=cols),f,separators=(",",":"))
+        spath = str(Path(stats_dir)/(stem+".json"))
+        write_json(spath,data)
+        return spath
+    except Exception:
+        shutil.rmtree(folder,ignore_errors=True)
+        raise
+
+
 def import_ld_file(path, stats_dir=None, tel_dir=None):
     """Файл .ld -> новая сессия в статистике: делит на круги по каналу номера круга, дистанцию считает сама при необходимости."""
     import datetime
@@ -9397,8 +9444,13 @@ def import_ld_file(path, stats_dir=None, tel_dir=None):
     if "lat" in found and "lon" in found and not any(cols["x"]):
         la = _resample(found["lat"][2], found["lat"][1], n, hz_out)
         lo = _resample(found["lon"][2], found["lon"][1], n, hz_out)
-        cols["x"] = [(b - lo[0]) * 111320.0 * math.cos(math.radians(la[0])) for b in lo]
-        cols["z"] = [(a - la[0]) * 110540.0 for a in la]
+        # DAMPlugin encodes local metres around a synthetic GPS origin.
+        if abs(la[0]) < 0.1 and abs(lo[0] + 135) < 0.1:
+            cols["x"] = [(b + 135) * 111195.0 for b in lo]
+            cols["z"] = [a * 111195.0 for a in la]
+        else:
+            cols["x"] = [(b - lo[0]) * 111320.0 * math.cos(math.radians(la[0])) for b in lo]
+            cols["z"] = [(a - la[0]) * 110540.0 for a in la]
     laps = [(0, n)]
     if "lapno" in found:
         ln = _resample(found["lapno"][2], found["lapno"][1], n, hz_out, nearest=True)
@@ -9423,6 +9475,11 @@ def import_ld_file(path, stats_dir=None, tel_dir=None):
         t0 = seg["t"][0]
         seg["t"] = [round(v - t0, 2) for v in seg["t"]]
         if "d" in found and any(cols["d"][a:b]):
+            # DAM may update Lap Number one sample before Lap Distance wraps.
+            for j in range(1, min(6, len(seg["d"]))):
+                if seg["d"][j-1] > 500 and abs(seg["d"][j]) < 50:
+                    seg["d"][:j] = [0.0] * j
+                    break
             seg["d"] = [round(v, 1) for v in seg["d"]]
         else:
             dist, acc = [], 0.0
@@ -9560,6 +9617,130 @@ class Cam3:
                 k = (self.NEAR - vs[i][2]) / (o[2] - vs[i][2])
                 vs[i] = tuple(vs[i][j] + (o[j] - vs[i][j]) * k for j in range(3))
         return self.scr(vs[0]) + self.scr(vs[1]), min(vs[0][2], vs[1][2])
+
+
+def coach_model(engine,root,info,lap):
+    """Use a matching LTS calibration and recorded setup, never extrapolate across cars."""
+    import shutil
+    node = shutil.which("node")
+    if not node or not root or info.get("game") not in ("rf2","import"):
+        return
+    src = info.get("imported","")
+    if not src:
+        return
+    for path in Path(engine).glob("result-auto~*.json"):
+        data = read_json(path)
+        report = data.get("report",{})
+        if not report.get("validated") or abs(data.get("length",0)-lap.length)>40:
+            continue
+        base = next((s for s in data.get("sessions",[]) if Path(s.get("file","")).stem==src and s.get("z")),None)
+        if not base:
+            continue
+        aiw = next((f for f in (Path(engine)/"data/tracks").glob("*/*/*.AIW") if f.stem==data["id"]),None)
+        if not aiw:
+            continue
+        script = """
+        const input=JSON.parse(require('fs').readFileSync(0,'utf8'))
+        require('./physics.cjs').prepare(input.car)
+        const m=require('./model.cjs'),line=require('./track.cjs')(input.file)
+        m.setReference(input.z)
+        const sim=m.plan(line,input.cal.scale,input.cal,[{fuel:input.fuel}])(input.z,0,true)
+        let t=0
+        console.log(JSON.stringify(line.map((p,i)=>{
+          const row=[p.d,p.x,p.z,t,sim.v[i]]
+          t+=sim.times[i]
+          return row
+        })))
+        """
+        params = dict(file=str(aiw.resolve()),car=data["car"],z=base["z"],cal=report["cal"],fuel=base["fuel"])
+        proc = subprocess.run([node,"-e",script],input=json.dumps(params),text=True,encoding="utf8",
+                    cwd=engine,env=dict(os.environ,RF2_ROOT=str(root)),capture_output=True,timeout=12,
+                    creationflags=getattr(subprocess,"CREATE_NO_WINDOW",0),check=True)
+        points = json.loads(proc.stdout)
+        cols = {k:[0.]*len(points) for k in TEL_COLS}
+        for key,values in zip(("d","x","z","t","spd"),zip(*points)):
+            cols[key] = list(values)
+        model = TLap(dict(lap="LTS",time=cols["t"][-1],cols=cols))
+        if not coach.valid(model,lap.length):
+            continue
+        model.model = True
+        return ("LTS · расчёт",None,model)
+
+
+def aiw_road(engine, session, lap):
+    """Match LTS main waypoints to a lap using a rigid transform, including mirrored GPS axes."""
+    info = read_json(session)
+    if info.get("game") not in ("import", "rf2"):
+        return
+    name = info.get("track", "").strip().casefold()
+    for gdb in (Path(engine) / "data/tracks").glob("*/*/*.[gG][dD][bB]"):
+        if not name or not any(k.strip().lower() == "trackname" and v.strip().casefold() == name
+                               for k, _, v in (row.partition("=") for row in gdb.read_text("latin1").splitlines())):
+            continue
+        path = gdb.with_suffix(".AIW")
+        if not path.exists():
+            path = gdb.with_suffix(".aiw")
+        if not path.exists():
+            continue
+        points = []
+        for block in path.read_text("latin1").split("wp_pos=(")[1:]:
+            def values(key):
+                return list(map(float, block.split("wp_" + key + "=(", 1)[1].split(")", 1)[0].split(",")))
+            if values("branchID")[0]:
+                continue
+            x, y, z = map(float, block.split(")", 1)[0].split(","))
+            u, v, w = values("perp")
+            left, right = values("width")[:2]
+            points.append((values("score")[1], complex(x,z), y, complex(u,w), v, left, right))
+        points.sort(key=lambda p: p[0])
+        if len(points) < 40:
+            continue
+        length = points[-1][0] + abs(points[-1][1]-points[0][1]) - points[0][0]
+        if not 0.60 * length < lap.length < 1.02 * length:
+            continue
+        points.append((length + points[0][0], *points[0][1:]))
+        ds = [p[0] for p in points]
+        pairs = []
+        for d,x,z in zip(lap.c["d"], lap.c["x"], lap.c["z"]):
+            if not ds[0] <= d < ds[-1]:
+                continue
+            i = bisect.bisect_right(ds,d)-1
+            a,b = points[i][1],points[i+1][1]
+            pairs.append((a+(b-a)*((d-ds[i])/(ds[i+1]-ds[i])), complex(x,z)))
+        if len(pairs) < 80:
+            continue
+        ca,cb = (sum(col)/len(pairs) for col in zip(*pairs))
+        def fit(mirror):
+            def orient(p):
+                return p.conjugate() if mirror else p
+            r = sum(orient(a-ca).conjugate()*(b-cb) for a,b in pairs)
+            r /= abs(r) or 1
+            def world(a):
+                return cb + r*orient(a-ca)
+            errors = sorted(abs(world(a)-b) for a,b in pairs)
+            return errors[len(errors)*9//10], world
+        # Preserve native world coordinates whenever the track already matches.
+        error = sorted(abs(a-b) for a,b in pairs)[len(pairs)*9//10]
+        if error <= 12:
+            world = lambda a: a
+        elif lap.length >= 0.94 * length:
+            error, world = min(fit(False), fit(True), key=lambda f: f[0])
+        if error > 12:
+            continue
+        def xy(p):
+            return p.real,p.imag
+        rib = dict(d=ds,c=[],L=[],R=[],y=[],ly=[],ry=[],length=length)
+        for d,pos,y,side,slope,left,right in points:
+            rib["c"].append(xy(world(pos)))
+            rib["L"].append(xy(world(pos-left*side)))
+            rib["R"].append(xy(world(pos+right*side)))
+            rib["y"].append(y)
+            rib["ly"].append(y-left*slope)
+            rib["ry"].append(y+right*slope)
+        speeds = lap.c["spd"]
+        rib.update(v=[speeds[min(len(speeds)-1,bisect.bisect_left(lap.c["d"],d))] for d in ds],
+                   vlo=min(speeds),vhi=max(speeds))
+        return rib
 
 
 class TrackPanel(ttk.Frame):
@@ -9702,11 +9883,14 @@ class TrackPanel(ttk.Frame):
                 "THR": out["thr"], "BRK": out["brk"], "GEAR": out["gear"]}
 
     def reload(self):
+        self.loop,self.offset = None,0.0
         a, b = self.laps()
         self.data = {"A": self.prep(a), "B": self.prep(b)}
         base = next((self.data[k] for k in ("A", "B") if self.data[k] and self.data[k]["ok"]), None)
         self.rib = None
+        self._road_job = object()
         self._rib_new = None
+        self._poll_n = 0
         self.sec = []
         if base:
             self.rib = self.build_ribbon(base["lap"])
@@ -9769,11 +9953,21 @@ class TrackPanel(ttk.Frame):
         """Уточняем дорогу по кругам из других сессий на этой трассе — в фоне, чтобы окно не подвисало."""
         sess = getattr(self.tv, "session", None)
 
+        job = self._road_job
+        engine = getattr(getattr(self.tv.app, "lts_client", None), "path", None) or lts.DEFAULT_LTS
+
         def work():
             try:
-                extra = other_track_laps(sess)
-                if extra:
-                    self._rib_new = self.build_ribbon(lap, extra)
+                road = aiw_road(engine, sess, lap)
+            except (OSError, ValueError, IndexError, TypeError, AttributeError, ArithmeticError):
+                road = None
+            try:
+                if not road:
+                    extra = other_track_laps(sess)
+                    if extra:
+                        road = self.build_ribbon(lap, extra)
+                if job is self._road_job:
+                    self._rib_new = road
             except Exception:
                 pass
         threading.Thread(target=work, daemon=True).start()
@@ -9795,7 +9989,7 @@ class TrackPanel(ttk.Frame):
         dd = self.data.get(key)
         if not dd or not dd["ok"]:
             return None
-        f = max(0.0, min(dd["n"] - 1.0, (self.t - dd["t0"]) / dd["dt"]))
+        f = max(0.0, min(dd["n"] - 1.0, (self.t + (self.offset if key=="B" else 0) - dd["t0"]) / dd["dt"]))
         i = min(dd["n"] - 2, int(f)) if dd["n"] > 1 else 0
         u = f - i
         j = min(dd["n"] - 1, i + 1)
@@ -9841,6 +10035,8 @@ class TrackPanel(ttk.Frame):
         if getattr(self, "_set", False):
             return
         self.t = float(v)
+        if self.loop:
+            self.t = max(self.loop[0],min(self.loop[1],self.t))
         self.draw()
         self.sync_chart()
 
@@ -9851,6 +10047,8 @@ class TrackPanel(ttk.Frame):
         now = time.time()
         self.t += (now - self._last) * float(self.spd.get() or 1)
         self._last = now
+        if self.loop and self.t >= self.loop[1]:
+            self.t = self.loop[0]
         if self.t >= self.tmax:
             self.t = self.tmax
             self.playing = False
@@ -9963,6 +10161,23 @@ class TrackPanel(ttk.Frame):
         else:
             self.draw_3d(W, H, cars, m)
         self.draw_hud(W, H, cars)
+        if self.loop:
+            label = "↻  Повтор участка    ·    A — твой круг" + ("    B — эталон" if self.data.get("B") else "")
+            c.create_text(14,H-20,anchor="w",fill="#dcff7b",text=label,font=("Segoe UI Semibold",10))
+        if "y" in self.rib:
+            y = self.rib["y"]
+            c.create_rectangle(W-169,H-34,W-10,H-9,fill="#101a22",outline="#364854")
+            c.create_text(W-89,H-22,text=f"LTS  ·  AIW    Δh {max(y)-min(y):.1f} м",
+                          fill="#d3ef76",font=("Segoe UI Semibold",10))
+
+    def height_at(self, d):
+        r = self.rib
+        if "y" not in r:
+            return 0.0
+        ds = r["d"]
+        d = (d-ds[0]) % r["length"] + ds[0]
+        j = bisect.bisect_right(ds,d)-1
+        return r["y"][j] + (r["y"][j+1]-r["y"][j])*(d-ds[j])/(ds[j+1]-ds[j])
 
     def hud_text(self, cars):
         a = next((x for x in cars if x["key"] == "A"), None)
@@ -9972,7 +10187,7 @@ class TrackPanel(ttk.Frame):
             tb = b["lap"].at("t", a["d"])
             ta = a["lap"].at("t", a["d"])
             if tb is not None and ta is not None:
-                g = tb - ta
+                g = tb - ta - self.offset
                 gap = (tr("B позади на ") if g > 0 else tr("B впереди на ")) + f"{abs(g):.3f} с"
         return gap
 
@@ -9981,6 +10196,8 @@ class TrackPanel(ttk.Frame):
         y = 10
         for car in cars:
             txt = f"{car['key']}   {car['spd']:.0f} км/ч   {car['gear']}-я   газ {car['thr'] * 100:.0f}%   тормоз {car['brk'] * 100:.0f}%"
+            if getattr(car["lap"],"model",False):
+                txt = f"B   LTS · расчёт   {car['spd']:.0f} км/ч"
             c.create_rectangle(10, y, 22, y + 12, fill=car["col"], outline="")
             c.create_text(30, y + 6, text=txt, fill=UI_FG, anchor="w", font=("Segoe UI Semibold", 10))
             y += 20
@@ -10100,13 +10317,17 @@ class TrackPanel(ttk.Frame):
             if not tgt:
                 return None
             fx, fz = tgt["cx"], tgt["cz"]
-            return Cam3(tgt["x"] - fx * 15.0, 5.0, tgt["z"] - fz * 15.0, fx, fz, 0.2, W, H, W * 0.95)
+            y = self.height_at(tgt["d"]-15)
+            grade = (self.height_at(tgt["d"]+15)-y)/30
+            return Cam3(tgt["x"] - fx * 15.0, y + 5.0, tgt["z"] - fz * 15.0, fx, fz, 0.2 - math.atan(grade), W, H, W * 0.95)
         xs = [p[0] for p in self.rib["c"]]
         zs = [p[1] for p in self.rib["c"]]
         cx, cz = (min(xs) + max(xs)) / 2, (min(zs) + max(zs)) / 2
+        y = 0
         if self.fv["orbit"] and cars:
             tgt = next((x for x in cars if x["key"] == self.follow.get()), cars[0])
             cx, cz = tgt["x"], tgt["z"]
+            y = self.height_at(tgt["d"])
         R = max(max(xs) - min(xs), max(zs) - min(zs), 200.0) * self.od
         fx, fz = math.cos(self.oy), math.sin(self.oy)
         cx, cz = cx + fz * self.pan[0] + fx * self.pan[1], cz - fx * self.pan[0] + fz * self.pan[1]
@@ -10114,7 +10335,7 @@ class TrackPanel(ttk.Frame):
         self._wpp = dist / (min(W, H * 1.4) * 0.95)
         self._cs = max(1.0, min(3.0, dist / 60.0))
         hz_ = dist * math.cos(self.op)
-        return Cam3(cx - fx * hz_, dist * math.sin(self.op), cz - fz * hz_, fx, fz, self.op, W, H, min(W, H * 1.4) * 0.95)
+        return Cam3(cx - fx * hz_, y + dist * math.sin(self.op), cz - fz * hz_, fx, fz, self.op, W, H, min(W, H * 1.4) * 0.95)
 
     def draw_3d(self, W, H, cars, mode):
         c, rib = self.cv, self.rib
@@ -10127,6 +10348,17 @@ class TrackPanel(ttk.Frame):
             y0, y1 = hy * b_ / bands, hy * (b_ + 1) / bands
             c.create_rectangle(0, y0, W, y1 + 1, fill=mix("#2d5a8e", "#b4d3ea", (b_ / (bands - 1)) ** 1.3), outline="")
         c.create_rectangle(0, hy, W, H, fill=GRASS_FAR, outline="")
+        if mode == "chase" and "length" in rib:
+            # Extend visible road across the timing line, leaving the lap itself unchanged.
+            d = rib["d"]
+            length = rib["length"]
+            left = bisect.bisect_left(d, length - 85)
+            right = bisect.bisect_right(d, 450)
+            rib = dict(rib)
+            for key in ("c", "L", "R", "y", "ly", "ry"):
+                arr = rib[key]
+                rib[key] = arr[left:-1] + arr + arr[1:right]
+            rib["d"] = [v-length for v in d[left:-1]] + d + [v+length for v in d[1:right]]
         n = len(rib["c"])
         i0, i1 = 0, n - 1
         if mode == "chase":
@@ -10138,6 +10370,11 @@ class TrackPanel(ttk.Frame):
             step = 2 if n > 700 else 1
         wide = 1.0 if mode == "chase" else 1.0 + 1.4 * (self._cs - 1.0) / 2.0      # издали дорога шире, вблизи — как есть
         gw = 34.0 if mode == "chase" else 22.0 * wide               # ширина газона по обе стороны дороги
+
+        def elevation(E, i):
+            if "y" not in rib:
+                return 0.0
+            return rib["ly" if E is rib["L"] else "ry"][i]
 
         def edge(E, i):
             cx, cz = rib["c"][i]
@@ -10160,7 +10397,7 @@ class TrackPanel(ttk.Frame):
             ids = list(range(i, j + 1, step))
             if ids[-1] != j:
                 ids.append(j)
-            pts = [(f1(k)[0], 0.0, f1(k)[1]) for k in ids] + [(f2(k)[0], 0.0, f2(k)[1]) for k in reversed(ids)]
+            pts = [(f1(k)[0], elevation(E1, k), f1(k)[1]) for k in ids] + [(f2(k)[0], elevation(E2, k), f2(k)[1]) for k in reversed(ids)]
             return cam.poly(pts)
 
         quads, grass = [], []
@@ -10189,21 +10426,21 @@ class TrackPanel(ttk.Frame):
                 pts = []
                 for k in range(i, j + 1, step):
                     ex, ez = edge(E, k)
-                    pts.append((ex, 0.0, ez))
+                    pts.append((ex, elevation(E,k), ez))
                 self.polyline(cam, pts, kerb, 2)
             ln = []
             for k in range(i0, i1 + 1, step):
                 ex, ez = edge(E, k)
                 cx, cz = rib["c"][min(k, n - 1)]
-                ln.append((ex + (cx - ex) * 0.05, 0.0, ez + (cz - ez) * 0.05))
+                ln.append((ex + (cx - ex) * 0.05, elevation(E,k), ez + (cz - ez) * 0.05))
             self.polyline(cam, ln, "#aeb4bd", 1)
         # старт/финиш
         for dd in (0.0,):
             j = bisect.bisect_left(rib["d"], dd)
             if i0 <= j < i1 or mode != "chase":
                 if j < n - 1:
-                    q = cam.poly([(rib["L"][j][0], 0.01, rib["L"][j][1]), (rib["R"][j][0], 0.01, rib["R"][j][1]),
-                                  (rib["R"][j + 1][0], 0.01, rib["R"][j + 1][1]), (rib["L"][j + 1][0], 0.01, rib["L"][j + 1][1])])
+                    q = cam.poly([(rib["L"][j][0], elevation(rib["L"], j) + 0.01, rib["L"][j][1]), (rib["R"][j][0], elevation(rib["R"], j) + 0.01, rib["R"][j][1]),
+                                  (rib["R"][j + 1][0], elevation(rib["R"], j + 1) + 0.01, rib["R"][j + 1][1]), (rib["L"][j + 1][0], elevation(rib["L"], j + 1) + 0.01, rib["L"][j + 1][1])])
                     if q:
                         c.create_polygon(*q[0], fill="#ffffff", outline="")
         # траектории
@@ -10232,7 +10469,11 @@ class TrackPanel(ttk.Frame):
                 j = i
                 while j < hi - st and (br[j] > 0.1) == bk:
                     j += st
-                self.polyline(cam, [(xs[k], 0.03, zs[k]) for k in list(range(i, min(j + st, nn - 1) + 1, st))], "#ff3b30" if bk else col, tw)
+                if self.loop and key=="A" and not bk and dd["THR"][i]>.75:
+                    col = "#e7d754"
+                else:
+                    col = COL_A if key == "A" else COL_B
+                self.polyline(cam, [(xs[k], self.height_at(ds[k]) + 0.03, zs[k]) for k in list(range(i, min(j + st, nn - 1) + 1, st))], "#ff3b30" if bk else col, tw)
                 i = j
         self.marks_3d(cam, mode)
         for car in sorted(cars, key=lambda x: -cam.to(x["x"], 0, x["z"])[2]):
@@ -10265,19 +10506,20 @@ class TrackPanel(ttk.Frame):
         hgt = 6.0 if mode == "chase" else 6.0 * self._cs
         for d, label, col in sector_marks(getattr(self, "sec", [])):
             j = self.mark_pos(d)
+            ground = self.height_at(d)
             Lj, Rj = rib["L"][j], rib["R"][j]
             Lk, Rk = rib["L"][j + 1], rib["R"][j + 1]
-            q = cam.poly([(Lj[0], 0.02, Lj[1]), (Rj[0], 0.02, Rj[1]), (Rk[0], 0.02, Rk[1]), (Lk[0], 0.02, Lk[1])])
+            q = cam.poly([(Lj[0], ground + 0.02, Lj[1]), (Rj[0], ground + 0.02, Rj[1]), (Rk[0], ground + 0.02, Rk[1]), (Lk[0], ground + 0.02, Lk[1])])
             if q:
                 c.create_polygon(*q[0], fill=col, outline=col)
             for E in (Lj, Rj):
-                s_ = cam.line((E[0], 0.0, E[1]), (E[0], hgt, E[1]))
+                s_ = cam.line((E[0], ground, E[1]), (E[0], ground + hgt, E[1]))
                 if s_:
                     c.create_line(*s_[0], fill=col, width=3)
-            s_ = cam.line((Lj[0], hgt, Lj[1]), (Rj[0], hgt, Rj[1]))
+            s_ = cam.line((Lj[0], ground + hgt, Lj[1]), (Rj[0], ground + hgt, Rj[1]))
             if s_:
                 c.create_line(*s_[0], fill=col, width=4)
-            mid = cam.to((Lj[0] + Rj[0]) / 2, hgt, (Lj[1] + Rj[1]) / 2)
+            mid = cam.to((Lj[0] + Rj[0]) / 2, ground + hgt, (Lj[1] + Rj[1]) / 2)
             if mid[2] > cam.NEAR:
                 sx, sy = cam.scr(mid)
                 for dx, dy in ((1, 1), (-1, 1), (1, -1), (-1, -1)):          # тень, чтобы надпись читалась на светлом небе
@@ -10355,13 +10597,15 @@ class TrackPanel(ttk.Frame):
         s = 1.0 if mode == "chase" else self._cs   # издали машины крупнее, иначе их не видно; вблизи — реальный размер
         col = car["col"]
         braking = car["brk"] > 0.1
+        ground = self.height_at(car["d"])
+        grade = (self.height_at(car["d"]+2)-self.height_at(car["d"]-2))/4
         groups = []
         for part in self.parts(self.model_kind()):
             base = part["col"] or col
             off, secs = part["off"], part["secs"]
 
             def pt(lf, lr, h, _o=off):
-                return (car["x"] + (fx * lf + rx * (lr + _o)) * s, h * s, car["z"] + (fz * lf + rz * (lr + _o)) * s)
+                return (car["x"] + (fx * lf + rx * (lr + _o)) * s, ground + (h + lf * grade) * s, car["z"] + (fz * lf + rz * (lr + _o)) * s)
 
             rings = []
             for lf, w, hb, hs, ht, wt in secs:
@@ -10388,8 +10632,9 @@ class TrackPanel(ttk.Frame):
         groups.sort(key=lambda g: -g[0])
         for cd, out in groups:
             for dep, flat, fill in out:
-                c.create_polygon(*flat, fill=fill, outline=fill)
-        top = cam.to(car["x"], 1.3 * s + 0.9, car["z"])
+                c.create_polygon(*flat, fill=fill, outline=fill,
+                                 stipple="gray50" if self.loop and car["key"]=="B" else "")
+        top = cam.to(car["x"], ground + 1.3 * s + 0.9, car["z"])
         if top[2] > cam.NEAR:
             sx, sy = cam.scr(top)
             c.create_text(sx, sy - 6, text=car["key"], fill=col, font=("Segoe UI Semibold", 11))
@@ -10456,6 +10701,7 @@ class TelemetryView(ttk.Frame):
         self.track = None
         self.track_btn = ttk.Button(bar, text=tr("Трасса 3D ▸"), command=self.open_track)
         self.track_btn.pack(side="left", padx=(8, 0))
+        ttk.Button(bar,text="Тренер",command=self.open_coach).pack(side="left",padx=6)
         self.legend = ttk.Label(bar, text=tr("Колесо — масштаб, перетаскивание — сдвиг, двойной щелчок — весь круг"), style="Dim.TLabel")
         self.legend.pack(side="left", padx=12)
         self.cv = tk.Canvas(right, bg=UI_FIELD, highlightthickness=1, highlightbackground=UI_BORDER, height=420)
@@ -10499,7 +10745,7 @@ class TelemetryView(ttk.Frame):
     def set_default_a(self):
         best = None
         for no, fp, lap in self.items:
-            if lap and lap.time and not lap.pit and not lap.partial and (best is None or lap.time < best[1].time):
+            if lap and lap.time and not lap.invalid and not lap.pit and not lap.partial and (best is None or lap.time < best[1].time):
                 best = (fp, lap)
         first = next(((fp, lap) for no, fp, lap in self.items if lap and not lap.partial), None)
         pick = best or first
@@ -10516,7 +10762,7 @@ class TelemetryView(ttk.Frame):
     def fill_tree(self):
         for i in self.tree.get_children():
             self.tree.delete(i)
-        times = [l.time for _, _, l in self.items if l and l.time and not l.pit and not l.partial]
+        times = [l.time for _, _, l in self.items if l and l.time and not l.invalid and not l.pit and not l.partial]
         best = min(times) if times else None
         for no, fp, lap in self.items:
             tags = []
@@ -10529,6 +10775,8 @@ class TelemetryView(ttk.Frame):
             elif lap and lap.time and lap.time == best:
                 tags.append("best")
             mark = "A" if fp == self.A else "B" if fp == self.B else (tr("пит") if lap and lap.pit else tr("часть") if lap and lap.partial else "")
+            if lap and lap.invalid:
+                mark += " ×"
             self.tree.insert("", "end", iid=fp, values=(no, fmt_time(lap.time) if lap and lap.time else "-", mark), tags=tags)
         for fp, (short, _full) in self.ext.items():
             lap = self.lap(fp)
@@ -10680,6 +10928,191 @@ class TelemetryView(ttk.Frame):
         self.redraw()
         if getattr(self, "track", None) is not None:
             self.track.reload()
+
+    def open_coach(self):
+        if not self.session or not self.A:
+            self.msg.configure(text="Сначала выбери записанный круг.")
+            return
+        win = tk.Toplevel(self)
+        win.title("Персональный тренер · 4.2")
+        win.geometry("840x540")
+        win.minsize(720,460)
+        win.transient(self.winfo_toplevel())
+        win.configure(bg=UI_FIELD)
+        host = ttk.Frame(win,padding=16)
+        host.pack(fill="both",expand=True)
+        session,selected = self.session,self.A
+        info = read_json(session)
+        ttk.Label(host,text=info.get("track") or "Тренировка",style="Head.TLabel").pack(anchor="w")
+        status = ttk.Label(host,text="Сравниваю записи трассы и машины…",wraplength=680)
+        status.pack(anchor="w",pady=6)
+        result = []
+        engine = getattr(getattr(self.app,"lts_client",None),"path",None) or lts.DEFAULT_LTS
+        root = self.app.cfg.get("rf2_dir")
+        def collect():
+            try:
+                entries = self.coach_entries(session,info)
+                model = None
+                if entries and info.get("imported"):
+                    try:
+                        model = coach_model(engine,root or find_rf2_dir(),info,entries[0][2])
+                    except (OSError,ValueError,TypeError,KeyError,IndexError,subprocess.SubprocessError):
+                        pass
+                result.append((entries,model))
+            except Exception as exc:
+                result.append(str(exc))
+        def poll():
+            if not result:
+                win.after(100,poll)
+                return
+            entries = result[0]
+            if isinstance(entries,str):
+                status.configure(text=entries)
+                return
+            entries,model = entries
+            if len(entries)<2 or not any(e[0]==info.get("started","") for e in entries):
+                status.configure(text="Нужны два полных зачётных круга на одной машине и трассе. Круги с пит-стопами, пропусками и отметкой invalid исключены.")
+                return
+            self.coach_view(host,win,status,entries,session,selected,info,model)
+        threading.Thread(target=collect,daemon=True).start()
+        win.after(80,poll)
+
+    @staticmethod
+    def coach_entries(session,info):
+        def identity(s):
+            return (s.get("game"),s.get("track"),s.get("model") or s.get("car"),s.get("driver"))
+        key = identity(info)
+        sessions = [(session,info)]
+        if key[0] in ("rf2","lmu","iracing") and key[1] and key[2]:
+            sessions.extend((p,i) for p,i in load_sessions() if p!=session and identity(i)==key)
+        entries = []
+        length = info.get("track_len") or 0
+        for path,item in sessions:
+            bad = {r.get("lap") for r in item.get("laps",[]) if r.get("invalid") or r.get("pit")}
+            for no,fp in tel_files(path):
+                if no in bad:
+                    continue
+                try:
+                    with gzip.open(fp,"rt",encoding="utf8") as f:
+                        lap = TLap(json.load(f))
+                    if coach.valid(lap,length or lap.length):
+                        length = length or lap.length
+                        entries.append((item.get("started",""),fp,lap))
+                except (OSError,ValueError,TypeError,EOFError):
+                    continue
+        return entries
+
+    def coach_view(self,host,win,status,entries,session,selected,info,model):
+        bar = ttk.Frame(host)
+        bar.pack(fill="x",pady=(0,8))
+        mode = win.coach_mode = tk.StringVar(value="Личный рекорд")
+        box = ttk.Combobox(bar,state="readonly",textvariable=mode,width=23,values=("Личный рекорд","Лучшие участки")+(("Модель LTS",) if model else ()))
+        box.pack(side="left")
+        summary = ttk.Label(bar,style="Dim.TLabel")
+        summary.pack(side="left",padx=12)
+        tree = ttk.Treeview(host,columns=("z","d","loss","cause"),show="headings",height=8)
+        for k,title,width in zip(("z","d","loss","cause"),("Зона","Дистанция","Δ времени","Что изменилось"),(62,126,104,385)):
+            tree.heading(k,text=title)
+            tree.column(k,width=width,stretch=k=="cause")
+        tree.tag_configure("loss",foreground="#ff9977")
+        tree.tag_configure("gain",foreground="#b7e765")
+        tree.pack(fill="both",expand=True)
+        tip = ttk.Label(host,wraplength=670,justify="left")
+        tip.pack(anchor="w",pady=8)
+        progress = ttk.Label(host,style="Dim.TLabel",wraplength=690)
+        progress.pack(anchor="w",pady=3)
+        foot = ttk.Frame(host)
+        foot.pack(fill="x",pady=6)
+        ttk.Label(foot,text="Зоны определены по скорости. Двойной щелчок — повтор.",style="Dim.TLabel").pack(side="left")
+        state = {}
+        def choose(event=None):
+            if not tree.selection():
+                return
+            row = state["rows"][int(tree.selection()[0])]
+            loss,z,target,cue,notes = row
+            msg = coach.TIPS.get(cue,"Сравни вход и выход на повторе.") if loss>.08 else "Здесь потери в пределах 0,08 с." if loss>=0 else "На этом участке ты быстрее эталона."
+            if loss>.08 and cue is None and notes:
+                if notes[0].startswith("Торможение") and "позже" in notes[0]:
+                    msg = "Попробуй тормозить чуть раньше и сравни скорость на выходе."
+                elif notes[0].startswith("Минимум -"):
+                    msg = "Проверь, где начинаешь терять скорость на входе. Сравни траектории."
+                elif any("Линии" in n for n in notes):
+                    msg = "Сравни положение машины в самой медленной точке и на выходе."
+            tip.configure(text=f"{msg}\nЭталон · {target[0][:16]} · круг {target[2].lap}   |   " + " · ".join(notes))
+        def refresh(event=None):
+            tree.delete(*tree.get_children())
+            current = [e for e in entries if e[0]==info.get("started","")]
+            pick = next((e for e in current if e[1]==selected),current[-1])
+            ref = min(entries,key=lambda e:e[2].time)
+            if pick==ref and len(current)>1 and box.current()==0:
+                pick = next(e for e in reversed(current) if e!=ref)
+            a,b,rows,hist = coach.report(entries,pick[1],box.current()==1,model if box.current()==2 else None)
+            state.update(a=a,rows=rows)
+            status.configure(text=f"Разбор · {a[0][:16]} · круг {a[2].lap}   {fmt_time(a[2].time)}     /     {box.get() if box.current()==2 else 'Рекорд'}   {fmt_time(b[2].time)}     ·     {len(entries)} кругов")
+            summary.configure(text=f"Потери в зонах   +{sum(max(0,r[0]) for r in rows):.3f} с")
+            ordered = sorted(r[1] for r in rows)
+            if box.current()==1 and ordered:
+                gates = [0]+[(u[2]+v[0])/2 for u,v in zip(ordered,ordered[1:])]+[None]
+                def split(lap,x,y):
+                    return (lap.time if y is None else lap.at("t",y))-(lap.at("t",x) if x else 0)
+                ideal = sum(min(split(e[2],x,y) for e in entries) for x,y in zip(gates,gates[1:]))
+                summary.configure(text=f"Составной круг   ≈ {fmt_time(ideal)}")
+            elif box.current()==2:
+                summary.configure(text="Прогноз по сетапу LTS · педали не моделируются")
+            for i,(loss,z,target,cue,notes) in enumerate(rows):
+                tree.insert("","end",iid=str(i),values=(f"№ {ordered.index(z)+1}",f"{z[0]}–{z[2]} м",f"{loss:+.3f} с",
+                            " · ".join(notes) or "Близкие показатели"),tags=("loss" if loss>.08 else "gain" if loss<-.08 else "",))
+            progress.configure(text="Лучшие круги по сессиям   " + "   →   ".join(f"{d[5:10]}  {fmt_time(t)}" for d,t in hist[-4:]))
+            if rows:
+                tree.selection_set("0")
+                choose()
+            else:
+                tip.configure(text="Выраженных зон замедления нет.")
+        def replay(event=None):
+            if not tree.selection() or self.session!=session:
+                return
+            _,zone,b,_,_ = state["rows"][int(tree.selection()[0])]
+            a = state["a"]
+            win.destroy()
+            self.coach_replay(a,b,zone)
+        ttk.Button(foot,text="Повтор участка  ▶",command=replay).pack(side="right")
+        tree.bind("<<TreeviewSelect>>",choose)
+        tree.bind("<Double-1>",replay)
+        box.bind("<<ComboboxSelected>>",refresh)
+        refresh()
+
+    def coach_replay(self,a,b,zone):
+        self.close_track()
+        self.A,self.B = a[1],b[1] if b!=a else None
+        for date,fp,lap in (a,b):
+            if fp and fp not in self.files:
+                self.ext[fp] = (f"↗ {lap.lap}",date[:16])
+        self.fill_tree()
+        self.after_select()
+        start,mid,end = zone
+        self.view = (start,end)
+        self.redraw()
+        if not all(max(e[2].c["x"])-min(e[2].c["x"])>10 for e in (a,b)):
+            self.msg.configure(text="Нет координат для 3D. Участок открыт на графиках.")
+            return
+        self.open_track()
+        panel = self.track
+        if getattr(b[2],"model",False):
+            panel.data["B"] = panel.prep(b[2])
+        panel.mode.set("chase")
+        panel.follow.set("A")
+        panel.fol_var.set(panel.fv.get("chase",False))
+        panel.loop = (a[2].at("t",start),a[2].at("t",end))
+        panel.offset = b[2].at("t",start)-panel.loop[0]
+        if panel.data.get("B") and panel.data["B"].get("ok"):
+            # Sessions can have different GPS origins. Translate only large displacements.
+            for axis in ("x","z"):
+                delta = sorted(a[2].at(axis,x)-b[2].at(axis,x) for x in range(0,int(a[2].length),30))
+                shift = delta[len(delta)//2]
+                if abs(shift)>15:
+                    panel.data["B"][axis.upper()] = [x+shift for x in panel.data["B"][axis.upper()]]
+        panel.seek(panel.loop[0])
+        panel.toggle()
 
     def open_track(self):
         if getattr(self, "track", None) is not None:
@@ -10983,14 +11416,15 @@ class TelemetryView(ttk.Frame):
     # ---- экспорт и i2 Pro
     def load_files(self):
         paths = filedialog.askopenfilenames(parent=self, title=tr("Файлы телеметрии"),
-                                            filetypes=[(tr("Телеметрия"), "*.ld *.gz *.csv"), ("MoTeC .ld", "*.ld"),
+                                            filetypes=[(tr("Телеметрия"), "*.ld *.ibt *.gz *.csv"), ("MoTeC .ld", "*.ld"), ("iRacing .ibt", "*.ibt"),
                                                        (tr("Круги оверлея"), "*.gz *.csv"), (tr("Все файлы"), "*.*")])
         if not paths:
             return
         try:
             lds = [p for p in paths if p.lower().endswith(".ld")]
             made = [import_ld_file(p) for p in lds]
-            others = [p for p in paths if not p.lower().endswith(".ld")]
+            made.extend(import_ibt_file(p) for p in paths if p.lower().endswith(".ibt"))
+            others = [p for p in paths if not p.lower().endswith((".ld",".ibt"))]
             if others:
                 made.append(import_lap_files(others))
         except Exception as e:
@@ -16543,7 +16977,7 @@ class HomePage(tk.Frame):
                 continue
             times = [x["time"] for x in d.get("laps", []) if isinstance(x, dict) and isinstance(x.get("time"), (int, float)) and x["time"] > 20]
             cur = best.get(d["track"])
-            if times and (cur is None or min(times) < cur[0]):
+            if times and (cur is None or cur[0] is None or min(times) < cur[0]):
                 best[d["track"]] = (min(times), str(d.get("car") or d.get("cls") or ""))
             elif d["track"] not in best:
                 best[d["track"]] = (None, "")

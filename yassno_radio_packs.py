@@ -145,9 +145,10 @@ def scan():
     return packs, issues
 
 
+PACK_VERSION = '0.6.0'
 CATALOG = {
-    "katya": ("Katya-0.5.1.zip", 6670892, "c293079a05353c9ff51db2993624a6ff0de219fbb1d1d7850d415c7c8d93348f"),
-    "pizdabol": ("Pizdabol-0.5.1.zip", 6721943, "8a38f66cc52a867db07763a101aa8fb9ea6cb01d3e9f46cff0119811f6a69a1a"),
+    'katya': ('Katya-0.6.0.zip', 7759970, '83772c39e69ba64a27302ad5965ae846c9bc8873a6a3de76489db5933eaf10ec'),
+    'pizdabol': ('Pizdabol-0.6.0.zip', 7815160, 'f8395c89ada5849df4f66db7aaf7419e346f9761189429d686355568d8db7ccd'),
 }
 
 
@@ -166,10 +167,10 @@ def install_voice(key):
         if archive.tell() != size or digest.hexdigest() != expected:
             raise ValueError("Архив не прошёл проверку")
         archive.seek(0)
-        return import_pack(archive, expected_id=key)
+        return import_pack(archive, expected_id=key, update=True)
 
 
-def import_pack(zip_path, *, expected_id=None):
+def import_pack(zip_path, *, expected_id=None, update=False):
     root = voice_path()
     with zipfile.ZipFile(zip_path) as z, tempfile.TemporaryDirectory(dir=root, prefix=".import-") as tmp:
         entries = [e for e in z.infolist() if not e.is_dir()]
@@ -194,12 +195,22 @@ def import_pack(zip_path, *, expected_id=None):
         if expected_id and ident != expected_id:
             raise ValueError("Архив другого инженера")
         dest = root/ident
-        if dest.exists():
+        if dest.exists() and not (update and expected_id and not dest.is_symlink() and dest.is_dir()):
             raise ValueError("Пакет уже установлен. Существующие записи сохранены.")
         count, errors = inspect_pack(pack, True)
         if errors or not count:
             raise ValueError("; ".join(errors[:3]) or "Нет записей")
-        Path(tmp).rename(dest)
+        previous = None
+        if dest.exists():
+            import uuid
+            previous = root/(".backup-"+ident+"-"+uuid.uuid4().hex)
+            dest.rename(previous)
+        try:
+            Path(tmp).rename(dest)
+        except OSError:
+            if previous:
+                previous.rename(dest)
+            raise
         return ident
 
 

@@ -133,7 +133,7 @@ def lts_session(run):
     return Session(f"{when}  ·  DAM  ·  {Path(str(run.get('file') or '')).stem}", samples)
 
 
-def ibt_record(path, choice=None):
+def ibt_record(path, choice=None, *, sample=None):
     """Read completed line-to-line laps from the disk SDK buffer, never the live map."""
     import mmap
     import struct
@@ -176,6 +176,8 @@ def ibt_record(path, choice=None):
         # Sample at 10 Hz. Interpolate time and fuel at the timing line.
         for i in range(base,base+count*stride,stride*max(1,hz//10)):
             lap, pos, tm, fuel = get("Lap"),get("LapDistPct"),get("SessionTime"),get("FuelLevel")
+            if sample and all(k in fields for k in ("Throttle","Brake","Speed")):
+                sample(lap,pos,tm,get)
             incident = get("PlayerCarMyIncidentCount")
             bad = bool(get("OnPitRoad") or get("PlayerTrackSurface",3)!=3 or get("IsInGarage")
                        or not real(pos,0,1) or not real(fuel,.001,1500) or not real(tm,0,1e8))
