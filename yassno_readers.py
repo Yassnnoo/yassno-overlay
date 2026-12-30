@@ -872,6 +872,10 @@ class IracingReader:
                 car["fuel"] = fuel if 0.0 <= fuel <= 500.0 else 0.0
                 car["fuel_cap"] = fuel / fpct if fpct > 0.01 else 0.0
                 car["wheels"], car["tyre_wear"] = self._wheels(f)
+                car["ir_incidents"] = int(f("PlayerCarMyIncidentCount",0,0))
+                car["ir_compound"] = int(f("PlayerTireCompound",0,-1))
+                if all(t+"TiresUsed" in V for t in ("LF","RF","LR","RR")):
+                    car["ir_sets"] = tuple(int(f(t+"TiresUsed")) for t in ("LF","RF","LR","RR"))
             out.append(car)
         if not out:
             raise LayoutMismatch("в сессии iRacing нет машин")

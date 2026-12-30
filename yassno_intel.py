@@ -729,16 +729,21 @@ def live_values(frame, me, fuel, rates, plan, marker, advice=None, context=None,
         limits.append(energy)
     wheels = me.get("wheels") or []
     wear = [w.get("wear") if w.get("wear_known", True) else None for w in wheels] or me.get("tyre_wear") or []
+    estimated = fuel.get("ir_tread") if frame.get("game")=="iracing" else None
+    if frame.get("game")=="iracing":
+        wear = [v/100 for v in estimated["pct"]] if estimated else []
+        rates = estimated["rates"] if estimated else None
     if len(wear) == 4 and all(isinstance(v, (int, float)) and 0 <= v <= 1 for v in wear):
         def tyres(nums):
-            return "  ".join(str(round(max(0., v))) for v in nums[:2]) + "  /  " + "  ".join(str(round(max(0., v))) for v in nums[2:])
+            return ("≈ " if estimated else "")+"  ".join(str(round(max(0., v))) for v in nums[:2]) + "  /  " + "  ".join(str(round(max(0., v))) for v in nums[2:])
         pct = [v*100 for v in wear]
         values["wear"] = tyres(pct)
         if rates and len(rates)==4 and max(rates)>0:
             limit = plan.get("minimum", 10.)
             life = max(0., min((w-limit)/r for w,r in zip(pct,rates) if r>0))
-            values["life"] = f"{life:.1f} кр."
-            limits.append(life)
+            values["life"] = ("≈ " if estimated else "")+f"{life:.1f} кр."
+            if not estimated:
+                limits.append(life)
             if left is not None:
                 values["finish"] = tyres([w-left*r for w,r in zip(pct,rates)])
     if frame.get("kind") != "RACE":

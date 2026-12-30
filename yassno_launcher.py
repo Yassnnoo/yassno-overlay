@@ -11,6 +11,7 @@ import array
 import struct
 import bisect
 import gzip
+from functools import lru_cache
 import hashlib
 import uuid
 import json
@@ -100,7 +101,7 @@ def _preload_pil():
 
 threading.Thread(target=_preload_pil, daemon=True).start()
 
-APP_VERSION = "4.2.1"
+APP_VERSION = "4.2.2"
 import yassno_coach as coach
 HERE = os.path.dirname(os.path.abspath(__file__))
 OVERLAY = os.path.join(HERE, "yassno_overlay.py")
@@ -363,7 +364,8 @@ def rf2_plugin_state(root):
     dll = os.path.isfile(os.path.join(root, "Bin64", "Plugins", RF2_DLL))
     on = False
     try:
-        data = json.load(open(rf2_json_path(root), encoding="utf-8-sig"))
+        with open(rf2_json_path(root), encoding="utf-8-sig") as src:
+            data = json.load(src)
         ent = data.get(RF2_DLL) or {}
         on = any(str(k).strip() == "Enabled" and int(v) == 1 for k, v in ent.items())
     except Exception:
@@ -377,7 +379,8 @@ def rf2_enable_json(root):
     data = {}
     if os.path.isfile(path):
         try:
-            data = json.load(open(path, encoding="utf-8-sig"))
+            with open(path, encoding="utf-8-sig") as src:
+                data = json.load(src)
         except Exception:
             raise RuntimeError("CustomPluginVariables.JSON не читается — исправьте файл вручную или удалите его.")
         shutil.copyfile(path, path + ".bak")
@@ -9399,8 +9402,8 @@ def import_ibt_file(path, stats_dir=None, tel_dir=None):
                 cols["z"] = [round(5000+(x-la)*110574,3) for x in lat]
             record.update(pit=False,vmax=max(cols["spd"]),s1=None,s2=None,s3=None,at="")
             with gzip.open(folder/f"lap{no:03d}.json.gz","wt",encoding="utf8") as f:
-                json.dump(dict(v=1,lap=no,time=record["time"],invalid=record["invalid"],
-                               pit=False,partial=False,hz=10,cols=cols),f,separators=(",",":"))
+                f.write(json.dumps(dict(v=1,lap=no,time=record["time"],invalid=record["invalid"],
+                               pit=False,partial=False,hz=10,cols=cols),separators=(",",":")))
         spath = str(Path(stats_dir)/(stem+".json"))
         write_json(spath,data)
         return spath
@@ -9492,7 +9495,7 @@ def import_ld_file(path, stats_dir=None, tel_dir=None):
                 seg[k] = [round(v, 3) for v in seg[k]]
         dt_ = seg["t"][-1]
         with gzip.open(os.path.join(folder, f"lap{li:03d}.json.gz"), "wt", encoding="utf-8") as f:
-            json.dump({"v": 1, "lap": li, "time": round(dt_, 3), "pit": False, "partial": False, "hz": hz_out, "cols": seg}, f, separators=(",", ":"))
+            f.write(json.dumps({"v": 1, "lap": li, "time": round(dt_, 3), "pit": False, "partial": False, "hz": hz_out, "cols": seg}, separators=(",", ":")))
         recs.append({"lap": li, "time": round(dt_, 3), "s1": None, "s2": None, "s3": None, "fuel_used": None, "fuel_left": None,
                      "tyres": None, "tyre_used": None, "vmax": max(seg["spd"]) or None, "vmin": None, "pit": False, "at": ""})
     data = {"version": 1, "game": "import", "track": info.get("venue") or base, "kind": "IMPORT", "label": tr("Импорт"), "car": info.get("vehicle", ""),
@@ -9541,7 +9544,7 @@ def import_lap_files(paths, stats_dir=None, tel_dir=None):
     for x in laps:
         no = int(x.get("lap") or len(recs) + 1)
         with gzip.open(os.path.join(folder, f"lap{no:03d}.json.gz"), "wt", encoding="utf-8") as f:
-            json.dump(x, f, separators=(",", ":"))
+            f.write(json.dumps(x, separators=(",", ":")))
         recs.append({"lap": no, "time": x.get("time"), "s1": None, "s2": None, "s3": None, "fuel_used": None, "fuel_left": None,
                      "tyres": None, "tyre_used": None, "vmax": max(x["cols"].get("spd") or [0]) or None, "vmin": None,
                      "pit": bool(x.get("pit")), "at": ""})
@@ -15435,6 +15438,26 @@ class Sidebar(tk.Frame):
                 pass
 
 
+@lru_cache(maxsize=2)
+def _cover_shade(compact):
+    from PIL import Image
+    shade = Image.new("RGBA", (160, 64))
+    pixels = shade.load()
+    for y in range(64):
+        fy = y / 63
+        for x in range(160):
+            fx = x / 159
+            if compact:
+                alpha = int(38 + 180 * fy ** 1.8 + 90 * (1 - fx) ** 2)
+            else:
+                left = max(0, 1 - fx / .48) ** 1.3
+                right = max(0, (fx - .64) / .36) ** 1.1
+                bottom = max(0, (fy - .58) / .42) ** 1.4
+                alpha = int(20 + 183 * left + 194 * right + 103 * bottom)
+            pixels[x, y] = (10, 15, 22, min(242, alpha))
+    return shade
+
+
 class HomePage(tk.Frame):
     """2.15: экран «Главная» — свой заголовок с вкладками, ряд игр, карточка выбранной игры с кнопками запуска, статус,
     последняя сессия, сетапы и программы, которые стартуют вместе с игрой. Шапка с играми и левое меню здесь скрыты, верхняя панель вкладок — общая для всех страниц."""
@@ -16539,6 +16562,13 @@ class HomePage(tk.Frame):
     def make_home_cover(self, width, height, path, accent, compact=False, car_path=""):
         try:
             from PIL import Image, ImageDraw, ImageOps, ImageTk
+            # Keep rendered thumbnails on this Tk instance, never full source images.
+            cache = self.__dict__.setdefault("_cover_cache", {})
+            key = (width, height, accent, compact, tuple(
+                (p, os.stat(p).st_mtime_ns) if p else None for p in (path,car_path)))
+            if key in cache:
+                cache[key] = cache.pop(key)
+                return cache[key]
             base = Image.new("RGB", (width, height), mix("#10161e", accent, .10))
             if path:
                 with Image.open(path) as source:
@@ -16554,20 +16584,7 @@ class HomePage(tk.Frame):
                     left = int(width * .59 - car.width / 2)
                     top = int(height * .87 - car.height)
                     base.paste(car, (left, top), car)
-            shade = Image.new("RGBA", (160, 64))
-            pixels = shade.load()
-            for y in range(64):
-                fy = y / 63
-                for x in range(160):
-                    fx = x / 159
-                    if compact:
-                        alpha = int(38 + 180 * fy ** 1.8 + 90 * (1 - fx) ** 2)
-                    else:
-                        left = max(0, 1 - fx / .48) ** 1.3
-                        right = max(0, (fx - .64) / .36) ** 1.1
-                        bottom = max(0, (fy - .58) / .42) ** 1.4
-                        alpha = int(20 + 183 * left + 194 * right + 103 * bottom)
-                    pixels[x, y] = (10, 15, 22, min(242, alpha))
+            shade = _cover_shade(compact)
             base = Image.alpha_composite(base.convert("RGBA"), shade.resize((width, height), Image.BILINEAR))
             # Supersampling даёт чистый полупрозрачный край скруглённого изображения.
             scale = 2
@@ -16580,7 +16597,12 @@ class HomePage(tk.Frame):
             ImageDraw.Draw(border).rounded_rectangle(bounds, radius=radius, outline=(175, 191, 212, 82), width=scale)
             base = Image.alpha_composite(base, border.resize((width, height), Image.LANCZOS))
             base.putalpha(mask.resize((width, height), Image.LANCZOS))
-            return ImageTk.PhotoImage(base, master=self.hero)
+            photo = ImageTk.PhotoImage(base, master=self.hero)
+            if width*height <= 400_000:
+                cache[key] = photo
+                while len(cache)>40 or sum(k[0]*k[1] for k in cache)>2_000_000:
+                    del cache[next(iter(cache))]
+            return photo
         except (ImportError, OSError, ValueError, tk.TclError):
             return None
 

@@ -133,7 +133,7 @@ def lts_session(run):
     return Session(f"{when}  ·  DAM  ·  {Path(str(run.get('file') or '')).stem}", samples)
 
 
-def ibt_record(path, choice=None, *, sample=None):
+def ibt_record(path, choice=None, *, sample=None, tread_key=None):
     """Read completed line-to-line laps from the disk SDK buffer, never the live map."""
     import mmap
     import struct
@@ -155,6 +155,8 @@ def ibt_record(path, choice=None, *, sample=None):
         if choice and (choice[1] != (driver["short"] or driver["car"]) or
                        choice[2] != f'{info["track"]} · {round(info["track_len"])} м'):
             return None
+        if tread_key and (driver["short"] or driver["car"],info["track_id"],info["track_config"],round(info["track_len"])) != tread_key[:4]:
+            return
         fields = {}
         for i in range(table,table+144*n,144):
             t,offset,num = struct.unpack_from("<iii",buf,i)
@@ -170,6 +172,23 @@ def ibt_record(path, choice=None, *, sample=None):
                 return default
             read, offset = fields[name]
             return read(buf,i+offset)[0]
+        if tread_key:
+            points = []
+            channels = [k+"wear"+s for k in IR_CORNERS for s in "LMR"]
+            if not set(channels)<=fields.keys():
+                return
+            for i in range(base,base+count*stride,stride*hz):
+                if get("PlayerTireCompound",-1)!=tread_key[-1]:
+                    return
+                if points and not get("OnPitRoad"):
+                    continue
+                wear = tuple(sum(get(k+"wear"+s) for s in "LMR")/3 for k in IR_CORNERS)
+                sets = tuple(get(k+"TiresUsed",-1) for k in IR_CORNERS)
+                if points and points[-1][2:4]==(wear,sets):
+                    continue
+                points.append((get("SessionTime"),get("Lap")+get("LapDistPct"),wear,sets,
+                               (get("SessionNum"),get("SessionUniqueID")),get("PlayerCarMyIncidentCount"),get("OnPitRoad")))
+            return points
         laps = []
         prev = first = None
         dirty = True
@@ -928,3 +947,201 @@ def read_race(inputs, rows):
         raise ValueError("Укажи погрешность в секундах от 0 до 3600.")
     race.validate(compounds)
     return race, tuple(compounds), tolerance
+
+
+# iRacing exposes the last inspected tread, not a live wear reading.
+IR_CORNERS = ("LF","RF","LR","RR")
+
+
+def ir_stint_rate(distance, start, end):
+    """Fraction of tread consumed per lap. Never train on an unchanged pit snapshot."""
+    if not real(distance, 3, 250) or len(start)!=4 or len(end)!=4:
+        return
+    if not all(real(v,.01,1) for v in (*start,*end)):
+        return
+    rates = tuple((a-b)/distance for a,b in zip(start,end))
+    if min(rates)>0 and max(rates)<.08:
+        return rates
+
+
+def ir_wear_identity(frame, car):
+    return (car.get("model"),frame.get("track_id"),frame.get("track_config",""),
+            round(frame.get("track_len") or 0),car.get("ir_compound"))
+
+
+@lru_cache(maxsize=256)
+def _tread_points(path, size, modified, key):
+    # File size and nanosecond mtime invalidate recordings still being written.
+    return ibt_record(path,tread_key=key)
+
+
+def ir_ibt_rates(folder, key):
+    """Read pit snapshots within a file and across contiguous SDK recordings."""
+    out = []
+    last = None
+    for p in sorted(folder.glob("*.ibt"),key=lambda x:x.stem[-19:])[-200:]:
+        stamp = re.search(r"(\d{4}-\d\d-\d\d \d\d-\d\d-\d\d)$",p.stem)
+        if not stamp:
+            continue
+        try:
+            wall = datetime.strptime(stamp[1],"%Y-%m-%d %H-%M-%S").timestamp()
+            st = p.stat()
+            points = _tread_points(p,st.st_size,st.st_mtime_ns,key)
+            if not points:
+                continue
+            for point in points:
+                t,d,wear,sets,session,incidents,pit = point
+                if last:
+                    clock,old = last
+                    t0,d0,w0,s0,sid0,i0,_ = old
+                    # Offline sessions can all have ID 0. Require both clocks to agree.
+                    if (pit and session==sid0 and sets==s0 and 0<=incidents-i0<=4
+                            and t>t0 and abs((wall+t-points[0][0]-clock)-(t-t0))<8):
+                        rate = ir_stint_rate(d-d0,w0,wear)
+                        if rate:
+                            out.append(rate)
+                last = wall+t-points[0][0],point
+        except (ValueError,TypeError,OSError,IndexError,KeyError,OverflowError,ArithmeticError):
+            last = None
+    return out
+
+
+def ir_rate_summary(rates):
+    # Avoid double-counting a stint seen in both live logging and IBT.
+    unique = {}
+    for rate in rates:
+        if len(rate)==4 and all(real(x,.00001,.08) for x in rate):
+            unique[tuple(round(x,5) for x in rate)] = rate
+    sample = list(unique.values())[-24:]
+    if not sample:
+        return None,0
+    return tuple(stat.median(col) for col in zip(*sample)),len(sample)
+
+
+class IrTread:
+    """One session at a time. Disk I/O is outside the overlay render loop."""
+    def __init__(self,stats,folder=None):
+        self.stats = Path(stats)/"tyre-history"
+        self.folder = Path(folder) if folder else Path.home()/"Documents"/"iRacing"/"telemetry"
+        self.session = None
+        self.progress = None
+        self.reader = None
+
+    def begin(self,key,session):
+        import hashlib,threading
+        self.session = session
+        self.progress = self.snapshot = self.sets = self.anchor = None
+        self.base = [None]*4
+        self.at = [0.]*4
+        self.changed = set()
+        self.distance = 0.
+        self.local = []
+        self.table = ()
+        self.filename = self.stats/(hashlib.sha256(json.dumps(key).encode()).hexdigest()+".json")
+        filename = self.filename
+        def read():
+            try:
+                saved = json.loads(filename.read_text("utf8"))
+                if not isinstance(saved,list):
+                    saved = []
+            except (OSError,ValueError):
+                saved = []
+            try:
+                table = ir_ibt_rates(self.folder,key)
+            except OSError:
+                table = []
+            if session==self.session:
+                self.table = tuple(row for row in saved+table if isinstance(row,(tuple,list)))
+        self.reader = threading.Thread(target=read,daemon=True,name="iRacing-tyre-history")
+        self.reader.start()
+
+    def remember(self,rate):
+        import threading
+        self.local.append(rate)
+        filename,reader = self.filename,self.reader
+        def write():
+            if reader:
+                reader.join()
+            try:
+                filename.parent.mkdir(parents=True,exist_ok=True)
+                try:
+                    rows = json.loads(filename.read_text("utf8"))
+                except (OSError,ValueError):
+                    rows = []
+                if not isinstance(rows,list):
+                    rows = []
+                tmp = filename.with_suffix(".tmp")
+                tmp.write_text(json.dumps(rows[-39:]+[rate]),"utf8")
+                tmp.replace(filename)
+            except OSError:
+                pass
+        self.writer = threading.Thread(target=write,daemon=True,name="iRacing-tyre-log")
+        self.writer.start()
+
+    def update(self,frame,me):
+        self.available = False
+        key = ir_wear_identity(frame,me)
+        sets = me.get("ir_sets")
+        if not key[0] or not key[1] or key[3]<300 or key[4] is None or key[4]<0:
+            return
+        session = (key,frame.get("session_start"),frame.get("kind"),me.get("key"))
+        if self.session!=session:
+            self.begin(key,session)
+        incidents = me.get("ir_incidents",0)
+        if any(not wheel.get("wear_known",True) for wheel in me.get("wheels") or () if wheel):
+            return
+        raw = me.get("tyre_wear") or ()
+        if len(raw)!=4 or not all(real(v,.01,1) for v in raw):
+            return
+        raw = tuple(raw)
+        pit = me.get("garage") or me.get("in_pits")
+        progress = (me.get("laps") or 0)+min(1,max(0,(me.get("lap_dist") or 0)/key[3]))
+        if self.progress is None:
+            # Mid-stint attachment without a known tyre age must not invent fresh tyres.
+            first = frame.get("kind")=="RACE" and not me.get("pitstops") and sets and max(sets)<=1
+            if first or pit or progress<.15:
+                self.base = list(raw)
+                if first and not pit and (me.get("laps") or 0)>0:
+                    self.distance = progress
+            self.snapshot,self.sets = raw,sets
+            if pit:
+                self.anchor = (0.,raw,incidents)
+        else:
+            change = progress-self.progress
+            if .95<abs(change)<1.05 and (progress%1<.1 or progress%1>.9):
+                change -= round(change)
+            if 0<change<.15:
+                self.distance += change
+            elif change<-.1 or change>=.15:
+                self.anchor = None
+                if not pit:
+                    self.base = [None]*4
+            replaced = [bool(sets and self.sets and sets[i]>self.sets[i]) for i in range(4)]
+            if raw!=self.snapshot or any(replaced):
+                if self.anchor and not any(replaced) and pit and 0<=incidents-self.anchor[2]<=4:
+                    rate = ir_stint_rate(self.distance-self.anchor[0],self.anchor[1],raw)
+                    if rate:
+                        self.remember(rate)
+                for i in range(4):
+                    if replaced[i]:
+                        self.changed.add(i)
+                    if replaced[i] or (i not in self.changed and raw[i]!=self.snapshot[i]):
+                        self.base[i] = 1. if replaced[i] else raw[i]
+                        self.at[i] = self.distance
+                self.anchor = (self.distance,tuple(self.base),incidents) if pit and all(self.base) else None
+                self.snapshot = raw
+            if sets:
+                self.sets = sets
+        if not pit:
+            self.changed.clear()
+        self.progress = progress
+        self.available = True
+
+    def estimate(self):
+        if not getattr(self,"available",False) or not all(self.base):
+            return
+        rates,count = ir_rate_summary(list(self.table)+self.local)
+        if not count:
+            return
+        pct = [100*max(0.,w-(self.distance-at)*r) for w,at,r in zip(self.base,self.at,rates)]
+        return dict(pct=pct,rates=[100*r for r in rates],count=count)

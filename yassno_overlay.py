@@ -38,7 +38,7 @@ Standings Overlay (v5) — таблица результатов поверх Le
     Ctrl+Shift+Y  — вид шин (подробная / компактная / износ)
 Нужен режим игры «Окно без рамки» (Borderless) или «В окне».
 """
-APP_VERSION = "4.2.1"
+APP_VERSION = "4.2.2"
 import argparse
 import bisect
 import collections
@@ -1191,8 +1191,8 @@ class SessionRecorder:
             os.makedirs(folder, exist_ok=True)
             fp = os.path.join(folder, f"lap{lapno:03d}.json.gz")
             with gzip.open(fp + ".tmp", "wt", encoding="utf-8") as f:
-                json.dump({"v": 1, "lap": lapno, "time": rec.get("time"), "pit": bool(rec.get("pit") or tb["pit"]),
-                           "partial": tb["partial"], "hz": TEL_HZ, "cols": tb["cols"]}, f, separators=(",", ":"))
+                f.write(json.dumps({"v": 1, "lap": lapno, "time": rec.get("time"), "pit": bool(rec.get("pit") or tb["pit"]),
+                           "partial": tb["partial"], "hz": TEL_HZ, "cols": tb["cols"]}, separators=(",", ":")))
             os.replace(fp + ".tmp", fp)
         except OSError as e:
             if not self.error_shown:
@@ -1393,7 +1393,7 @@ class SessionRecorder:
             os.makedirs(STATS_DIR, exist_ok=True)
             tmp = self.path + ".tmp"
             with open(tmp, "w", encoding="utf-8") as f:
-                json.dump(self.data, f, ensure_ascii=False)
+                f.write(json.dumps(self.data, ensure_ascii=False, separators=(",", ":")))
             os.replace(tmp, self.path)
         except OSError as e:
             if not self.error_shown:
@@ -5398,6 +5398,11 @@ class LiveEngineerWindow(SimpleWindow):
             if (not plan or plan.get("auto")) and getattr(self,"history",None):
                 import yassno_strategy as strategy
                 rates = strategy.seed_history(frame,me,data,rates,self.history)
+            if frame.get("game")=="iracing":
+                rates = None
+                tracker = getattr(m._m,"ir_tread",None)
+                if tracker and not frame.get("teammate_driving"):
+                    data["ir_tread"] = tracker.estimate()
             if data.get("n", 0) < 2 and not data.get("history"):
                 data["avg"] = data["stops"] = None
             if data.get("left") is not None and m.cfg.get("live_extra") and frame.get("end_et") and not 0 < (frame.get("max_laps") or 0) < 100000:
@@ -5579,6 +5584,19 @@ class EngineerWindow(SimpleWindow):
             return ("Меняем план" if ok else "Едем по плану"), tag, [("Пит-стоп",f"{stop if ok else key[2]} кр.")], ""
         if q.mode == "answer":
             title = radio.TOPICS[q.index]
+            if q.index==2 and frame.get("game")=="iracing":
+                estimate = getattr(q,"fuel",{}).get("ir_tread")
+                if not estimate:
+                    return title,"iRacing",[("Остаток","Недостаточно данных")],"Нужны замеры в боксах и дистанция"
+                pct = estimate["pct"]
+                labels = ("Передняя левая","Передняя правая","Задняя левая","Задняя правая")
+                idx = min(range(4),key=pct.__getitem__)
+                rows = [(labels[idx],f"≈ {int(pct[idx]+.5)} %"),
+                        ("Передние · Л / П",f"{pct[0]:.0f} / {pct[1]:.0f} %"),
+                        ("Задние · Л / П",f"{pct[2]:.0f} / {pct[3]:.0f} %")]
+                if "finish" in v:
+                    rows.append(("Финиш без смены",v["finish"]))
+                return "Остаток шин","ОЦЕНКА",rows,f"Отрезков в расчёте · {estimate['count']}"
             if q.index in (3,4):
                 place = (me.get("place") or 0) + (-1 if q.index == 3 else 1)
                 other = next((c for c in frame["cars"] if c.get("place")==place and place>0), None)
@@ -7533,6 +7551,8 @@ class Overlay:
         self.cfg = cfg
         self.details_visible = False
         self.intel = intel.RaceIntel()
+        from yassno_strategy import IrTread
+        self.ir_tread = IrTread(STATS_DIR)
         self.radio = radio.TeamRadio()
         self.radio.resolve_turn = coach_turn
         for k, v in (("delta", True), ("alerts", True), ("tyres", False), ("pitplan", False), ("gaps", False), ("engine", False),
@@ -9645,6 +9665,15 @@ class Overlay:
                 ver, frame = state["ver"], state["frame"]
                 ok_, ts_ = state["ok"], state["frame_ts"]
             self.update_visibility(None if (frame is None or (not ok_ and time.time() - ts_ > 6.0)) else frame)   # скрытие/появление проверяем на каждом тике
+            if frame and ok_ and frame.get("game")=="iracing" and not frame.get("teammate_driving"):
+                driver = next((car for car in frame.get("cars",()) if car.get("player")),None)
+                event = (frame.get("session_start"),frame.get("scoring_event"))
+                if driver and event != getattr(self,"_ir_tread_event",None):
+                    self._ir_tread_event = event
+                    try:
+                        self.ir_tread.update(frame,driver)
+                    except (ValueError,TypeError,IndexError,OverflowError):
+                        self.ir_tread.available = False
             if self.cfg.get("radio_enabled") or self.radio.session is not None:
                 try:
                     valid = frame if ok_ and time.time() - ts_ < 1.5 else None
@@ -9711,7 +9740,10 @@ class Overlay:
                     self.stretch_stand(True)
             else:
                 self._sig = None
-            self.decorate()
+            # A locked HUD only needs one cleanup when leaving edit mode.
+            if not self.locked or not getattr(self,"_decor_clean",False):
+                self.decorate()
+                self._decor_clean = self.locked
             self.update_move_panel()
         except Exception as e:                   # оверлей не должен падать из-за одной кривой записи
             if SELFTEST is not None and len(SELFTEST) < 8:

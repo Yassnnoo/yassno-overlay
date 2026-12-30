@@ -130,7 +130,11 @@ def spoken_answer(q, frame, me):
         elif q.index==2:
             wheels = me.get("wheels") or []
             wear = [w.get("wear") if w.get("wear_known",True) else None for w in wheels] or me.get("tyre_wear") or []
-            if len(wear)==4 and all(isinstance(x,(int,float)) and 0<=x<=1 for x in wear):
+            if frame.get("game")=="iracing":
+                estimate = data.get("ir_tread")
+                if estimate:
+                    number("wearEstimate",min(estimate["pct"]),PERCENT)
+            elif len(wear)==4 and all(isinstance(x,(int,float)) and 0<=x<=1 for x in wear):
                 number("tyre2" if variant else "wear",min(wear)*100,PERCENT)
         elif q.index in (3,4):
             ahead = q.index==3
