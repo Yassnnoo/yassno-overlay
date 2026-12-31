@@ -10,6 +10,37 @@ DEMO_WHEELS = tuple({"wear": wear, "brake": brake} for wear, brake in
                     ((.944, 216), (.932, 578), (.922, 846), (.912, 973)))
 
 
+def tread_visible(wheel):
+    return wheel.get("wear_known",True) or wheel.get("wear_start_km") is not None
+
+
+def tread_label(wheel):
+    value = wheel.get("wear")
+    if not tread_visible(wheel) or value is None or not math.isfinite(value):
+        return "—"
+    return ("≈" if wheel.get("wear_estimated") else "") + f"{min(1,max(0,value))*100:.0f}%"
+
+
+def draw_ir_tread(canvas, x, y, width, height, wheels, font, value_font, dim, track, compact=False):
+    """The iRacing live feed has no current tyre temperatures."""
+    cw, rh = width/2, height/2
+    for i,w in enumerate(wheels[:4]):
+        left, top = x+(i%2)*cw, y+(i//2)*rh
+        text = tread_label(w)
+        pct = max(0.,min(1.,w["wear"])) if text!="—" else 0.
+        color = dim if text=="—" else "#2ee26d" if pct>.5 else "#ffc107" if pct>.25 else "#ff5249"
+        labels = ("ПЛ","ПП","ЗЛ","ЗП") if compact else ("ПЕРЕДНЯЯ ЛЕВАЯ","ПЕРЕДНЯЯ ПРАВАЯ","ЗАДНЯЯ ЛЕВАЯ","ЗАДНЯЯ ПРАВАЯ")
+        canvas.create_text(left+4,top+rh*.16,text=labels[i],fill=dim,anchor="w",font=font)
+        canvas.create_text(left+4,top+rh*.49,text=text,fill=color,anchor="w",font=value_font)
+        km = w.get("wear_start_km")
+        if km is not None:
+            canvas.create_text(left+cw-10,top+rh*(.16 if compact else .49),text=f"{km:g} км",fill=dim,anchor="e",font=font)
+        by = top+rh*.75
+        for frac,fill in ((1.,track),(pct,color)):
+            if frac:
+                canvas.create_rectangle(left+4,by,left+4+(cw-14)*frac,by+max(3,int(rh*.07)),fill=fill,outline="")
+
+
 def brake_color(temperature):
     if temperature < 250:
         return "#4da3ff"
@@ -30,13 +61,14 @@ def draw_tyre_wear(canvas, x, y, width, height, wheels, per_lap, font, value_fon
         left = x + (i % 2) * (cell + gap)
         cy = y + (i // 2 + .24) * row_h
         by = cy + row_h * .44
-        bx0, bx1 = left + cell * .28, left + cell * .75
+        estimated = wheel.get("wear_estimated",False)
+        bx0, bx1 = left + cell * (.39 if estimated else .28), left + cell * .75
         top, bottom = cy - row_h * .115, cy + row_h * .115
         wear = wheel.get("wear")
-        known = wheel.get("wear_known", True) and wear is not None and math.isfinite(wear)
+        known = tread_visible(wheel) and wear is not None and math.isfinite(wear)
         remain = min(1.0, max(0.0, wear)) if known else 0
         color = ("#2ee26d" if remain > .5 else "#ffc107" if remain > .25 else "#ff5249") if known else dim
-        canvas.create_text(left, cy, text=f"{remain * 100:.1f}" if known else "—", fill=color, anchor="w", font=value_font)
+        canvas.create_text(left, cy, text=(("≈" if estimated else "")+f"{remain * 100:.1f}") if known else "—", fill=color, anchor="w", font=value_font)
         canvas.create_rectangle(bx0, top, bx1, bottom, fill=track, outline="")
         if remain:
             canvas.create_rectangle(bx0, top, bx0 + (bx1 - bx0) * remain, bottom, fill=color, outline="")
@@ -89,7 +121,7 @@ def draw_tyre_zones(canvas, x, y, width, height, wheels, font, text_color, label
             xx = left + zone * tile_w / 3
             canvas.create_line(xx, top + 1, xx, bottom - 1, fill="#131b25", width=1)
         canvas.create_text(left + 2, top - label_h / 2, text=label, fill=text_color, font=font, anchor="w")
-        canvas.create_text(right - 2, top - label_h / 2, text=f"{pct}%" if pct is not None else "—",
+        canvas.create_text(right - 2, top - label_h / 2, text=tread_label(wheel),
                            fill=color, font=font, anchor="e")
         temps = wheel.get("temps") or (None, None, None)
         for zone, temperature in enumerate(temps):

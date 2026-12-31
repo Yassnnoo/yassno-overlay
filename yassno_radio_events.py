@@ -6,6 +6,7 @@ import random
 import re
 
 import yassno_intel as intel
+from yassno_coach import coaching_session
 
 MODES = ("Минимальная", "Низкая", "Средняя", "Высокая", "Максимальная")
 CATEGORIES = {
@@ -54,6 +55,10 @@ add("qual", 2, [
 ])
 add("practice", 2, [
     ("hello", "Начинаем тренировку", "Первый выезд на тренировку."),
+])
+
+add("practice", 4, [
+    ("slump", "Три круга подряд теряем больше двух секунд", "Три чистых круга подряд более чем в двух секундах от личного лучшего в сессии."),
 ])
 
 add("fuel", 1, [
@@ -706,7 +711,18 @@ class Detector:
         else:
             self.driver_pos = me.get("place")
 
+        practice = coaching_session(frame)
         personal = me.get("best")
+        compromised = False
+        if practice:
+            compromised = (not live or neutral or frame.get("safety_flag") or frame.get("red_flag")
+                           or me.get("local_yellow") or me.get("lap_invalid") or me.get("off_track")
+                           or self.rain or speed < 5)
+            if compromised or (prev and prev.get("laps") != me.get("laps") and not new_lap):
+                self.bad_lap = True
+                self.sequence.clear()
+            if new_lap and not (positive(me.get("last")) and positive(personal)):
+                self.sequence.clear()
         if positive(personal):
             if positive(self.best) and personal < self.best - .003 and not self.bad_lap and live and not me.get("lap_invalid"):
                 out.append("lap.personal_best")
@@ -723,15 +739,20 @@ class Detector:
                         edge("lap.sector", True)
                     self.pb_sectors[part] = min(value,self.pb_sectors.get(part,value))
             if positive(personal):
+                already_slow = len(self.sequence)==3 and min(self.sequence)>2.
                 self.sequence.append(me["last"] - personal)
                 self.sequence = self.sequence[-3:]
                 if len(self.sequence)==3:
                     edge("reactions.good_run",max(self.sequence)<1)
-                    edge("reactions.bad_run",min(self.sequence)>2.)
+                    if practice:
+                        if not already_slow and min(self.sequence)>2.:
+                            out.append("practice.slump")
+                    else:
+                        edge("reactions.bad_run",min(self.sequence)>2.)
         if new_lap:
             if self.bad_lap:
                 self.sequence.clear()
-            self.bad_lap = False
+            self.bad_lap = bool(compromised)
         self.bad_lap |= bool(intel.in_lane(me) or neutral or me.get("lap_invalid") or me.get("off_track"))
         current_best = min((c["best"] for c in frame["cars"] if positive(c.get("best"))),default=None)
         if current_best:
@@ -764,7 +785,7 @@ class Detector:
             self.chase=approaching
         inputs = frame.get("inputs") or {}
         self.quiet = bool(running and speed > 34 and not crowded and not neutral and not me.get("off_track")
-                          and not me.get("local_yellow") and phase == 5 and not me.get("flag")
+                          and not me.get("local_yellow") and (phase == 5 or (practice and phase==4 and frame.get("game")=="iracing")) and not me.get("flag")
                           and abs(inputs.get("steer", 1) or 0) < .09 and (inputs.get("brk") or 0) < .05)
         if not self.quiet:
             self.since.pop("straight", None)

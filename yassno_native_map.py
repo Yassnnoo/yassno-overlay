@@ -17,8 +17,8 @@ from tempfile import NamedTemporaryFile
 _KINDS = {"create_line": 1, "create_polygon": 2, "create_rectangle": 3, "create_oval": 4}
 RENDERER_FILE = "yassno-map-rust.exe"
 _RENDERER_URL = ("https://api.github.com/repos/Yassnnoo/yassno-overlay/git/blobs/"
-                 "0ae723bd1add3512f30716d149868ba572ef98b7")
-_RENDERER_SHA256 = "e4c55397c90a8776199d461d750c016092340407a762dba367baca0d599ce7dc"
+                 "f380b2dff389839b6c1e96a80c5f498eba32c39f")
+_RENDERER_SHA256 = "ac44a3841d1b52159064c019a8dc5a60ccc6269e3145a46a0541b8dba8f7ebcd"
 
 
 def install_renderer(path):
@@ -163,7 +163,31 @@ class NativeMap:
                     result.extend(struct.pack("<BIfffBH", 5, _color(cfg["fill"]), *args, px, anchor, len(label) // 2))
                 result.extend(label)
                 continue
+            if name == "create_graph":
+                x0,x1,bottom,height,rate,t0,hist = args
+                result.extend(struct.pack("<B4I5fH",10,*map(_color,cfg["colors"]),x0,x1,bottom,height,rate,len(hist)))
+                sample = struct.Struct("<4f?").pack
+                result.extend(b"".join(sample(t-t0,gas,brake,clutch,active) for t,gas,brake,clutch,active,_ in hist))
+                continue
+            if name == "create_sprite":
+                x,y,w,h,angle,pixels = args
+                if len(pixels)!=w*h*4:
+                    raise ValueError("Размер текстуры")
+                result.extend(struct.pack("<BIffHHf",9,0,x,y,w,h,angle))
+                result.extend(pixels)
+                continue
+            if name == "create_glow":
+                x,y,color,mx,my = args
+                result.extend(struct.pack("<BIffHHf",11,_color(color),x,y,len(mx),len(my),0))
+                result.extend(mx)
+                result.extend(my)
+                continue
             kind = _KINDS.get(name)
+            if name == "create_arc" and cfg.get("style")=="arc":
+                kind = 7
+                args = (*args,cfg["start"],cfg["extent"])
+            elif kind == 1 and cfg.get("dash")==(3,4):
+                kind = 8
             if kind is None:
                 if strict:
                     raise ValueError(f"команда {name} ещё не поддерживается")
@@ -194,6 +218,10 @@ class NativeMap:
         width, height = size
         packed = width | (height << 16) | (channel << 27)
         frame = self.encode(commands.ops, background, bg_alpha, strict=True)
+        if getattr(commands,"scale",None):
+            frame = struct.pack("<Bff",12,*commands.scale)+frame
+        if len(frame)>1_000_000:
+            raise ValueError("Кадр панели слишком большой")
         self._queue((0, xy, packed, opacity, b"", frame))
 
     def hide_panel(self, channel):

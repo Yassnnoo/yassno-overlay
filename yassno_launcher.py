@@ -46,7 +46,7 @@ import tkinter as tk
 import tkinter.font as tkfont
 from yassno_driver_tags import PRESETS as DRIVER_TAG_PRESETS, driver_identity, tag_kind
 from yassno_tyre_panel import (
-    DEMO_WEAR, DEMO_WHEELS, PREVIEW_SIZE as TYRE_ZONES_SIZE, WEAR_PREVIEW_SIZE, brake_color, draw_tyre_wear, draw_tyre_zones,
+    DEMO_WEAR, DEMO_WHEELS, PREVIEW_SIZE as TYRE_ZONES_SIZE, WEAR_PREVIEW_SIZE, brake_color, draw_tyre_wear, draw_tyre_zones, tread_label, draw_ir_tread,
 )
 from tkinter import colorchooser, filedialog, messagebox, ttk
 try:
@@ -101,7 +101,7 @@ def _preload_pil():
 
 threading.Thread(target=_preload_pil, daemon=True).start()
 
-APP_VERSION = "4.3.4"
+APP_VERSION = "4.4.1"
 import yassno_coach as coach
 HERE = os.path.dirname(os.path.abspath(__file__))
 OVERLAY = os.path.join(HERE, "yassno_overlay.py")
@@ -135,7 +135,7 @@ PAGES = [("general", "Раскладка и вид", None), ("standings", "Та�
          ("apps", "Доп. программы", None)]
 PAGE_GROUPS = [("", ("general",)), ("Таблицы", ("standings", "relative", "gaps")),
                ("Машина", ("pedals", "speedo", "bobble", "delta", "micro", "fuel", "tyres", "engine", "aero", "limiter", "pitplan")),
-               ("Трасса", ("trackmap", "radar", "weather", "lights")), ("Информация", ("laplog", "live_engineer", "radio_enabled", "bestlap", "alerts", "sesstime", "clock"))]
+               ("Трасса", ("trackmap", "radar", "weather", "lights")), ("Информация", ("laplog", "live_engineer", "bestlap", "alerts", "sesstime", "clock"))]
 PAGE_WORDS = {"general": "шрифт цвета тема светлая тёмная стиль окон раскладки наборы пресеты эндуро спринт стрим минимум прозрачность",
               "standings": "тайминг стендинг позиции колонки шины ирейтинг лидер круг", "relative": "релатив соседи впереди сзади гэпы",
               "pedals": "руль педали газ тормоз сцепление передача шифт лайт обороты", "trackmap": "карта трасса ветер направление",
@@ -327,7 +327,8 @@ def steam_libraries():
             libs.append(r)
         vdf = os.path.join(r, "steamapps", "libraryfolders.vdf")
         try:
-            txt = open(vdf, encoding="utf-8", errors="ignore").read()
+            with open(vdf, encoding="utf-8", errors="ignore") as stream:
+                txt = stream.read()
         except OSError:
             continue
         for m in re.finditer(r'"path"\s+"([^"]+)"', txt):
@@ -948,10 +949,24 @@ def read_locked(game):
     return d.get("locked") if isinstance(d.get("locked"), bool) else None
 
 
+_telemetry_cache = {}
+
+
 def telemetry_status(game):
     """Статус связи из файла оверлея. Старые версии могли не писать отметку времени."""
     path = os.path.join(HERE, "yassno_ets2.state") if game == "ets2" else os.path.splitext(profile_path(game))[0] + ".state"
-    state = read_json(path)
+    try:
+        info = os.stat(path)
+        key = (info.st_mtime_ns,info.st_size)
+    except OSError:
+        return "unknown"
+    cached = _telemetry_cache.get(path)
+    if cached and cached[0]==key:
+        state = cached[1]
+    else:
+        state = read_json(path)
+        if state:
+            _telemetry_cache[path] = key,state
     stamp = state.get("ts")
     if type(stamp) in (int, float) and time.time() - stamp > 6:
         return "stale"
@@ -1862,7 +1877,8 @@ class HomeViewport(LauncherBackdrop):
                 return
             if isinstance(widget, tk.Canvas):
                 if not widget.find_withtag("launcher_bg"):
-                    mirror.create_rectangle(x, y, x + w, y + h, fill=widget.cget("bg"), outline="")
+                    color = widget.cget("highlightbackground" if getattr(widget,"_mirror_border",False) else "bg")
+                    mirror.create_rectangle(x, y, x + w, y + h, fill=color, outline="")
                 ox, oy = x - widget.canvasx(0), y - widget.canvasy(0)
                 for item in widget.find_all():
                     kind = widget.type(item)
@@ -1951,7 +1967,7 @@ class HomeViewport(LauncherBackdrop):
                     pass
                 tx = x + padx if anchor in ("w", "nw", "sw") else x + w - padx if anchor in ("e", "ne", "se") else x + w / 2
                 ty = y + pady if anchor in ("n", "nw", "ne") else y + h - pady if anchor in ("s", "sw", "se") else y + h / 2
-                if image and not text:
+                if image and (not text or str(option("compound","none"))=="none"):
                     try:
                         mirror.create_image(tx, ty, image=image, anchor=anchor)
                     except tk.TclError:
@@ -2844,29 +2860,72 @@ def make_tray(on_show, on_stop, on_quit, running_game):
     return pystray.Icon("yassno", img, "Yassno Overlay", menu)
 
 
+RADIO_TIPS = {
+    "fuel":"Запас топлива, расход и необходимость дозаправки.",
+    "tyres":"Сообщения о состоянии шин и сцеплении с трассой.",
+    "weather":"Изменения погоды, включая начало и усиление дождя.",
+    "pit":"Напоминания об остановках и сообщения о пит-лейне.",
+    "strategy":"Предложения инженера по изменению плана гонки.",
+    "rivals":"Интервалы до соперников и борьба за позицию.",
+    "flags":"Предупреждения о флагах на трассе.",
+    "damage":"Реакция на развороты, контакты и вылеты.",
+    "lap":"Результаты кругов, личные рекорды и изменения темпа.",
+    "race":"Сообщения о старте, ходе гонки и финише.",
+    "reactions":"Короткие эмоциональные комментарии к событиям заезда.",
+    "jokes":"Необязательные шутки и подколы инженера.",
+    "coach":"Подсказки по прохождению поворотов в практике и тест-драйве iRacing.",
+}
+
+
+def setting_tip(widget, label):
+    text = TIPS.get(label)
+    if text:
+        Tip(widget,text)
+    return widget
+
+
 class Tip:
     """Подсказка при наведении: появляется через полсекунды, пропадает при уходе курсора."""
     def __init__(self, widget, text):
+        previous = getattr(widget,"_hint",None)
+        if previous is not None:
+            previous.text = text
+            return
+        widget._hint = self
         self.w, self.text, self.tw, self.job = widget, text, None, None
         widget.bind("<Enter>", self.on_enter, add="+")
         widget.bind("<Leave>", self.hide, add="+")
-        widget.bind("<ButtonPress>", self.hide, add="+")
+        for event in ("<ButtonPress>", "<MouseWheel>", "<Unmap>", "<Destroy>", "<KeyPress>"):
+            widget.bind(event, self.hide, add="+")
 
     def on_enter(self, e=None):
         self.hide()
-        self.job = self.w.after(450, self.show)
+        if not e or not isinstance(e.state,int) or not (e.state & 0x0700):
+            self.job = self.w.after(450, self.show)
 
     def show(self):
-        if self.tw is not None or not self.text:
+        self.job = None
+        if self.tw is not None or not self.text or not self.w.winfo_viewable():
             return
         try:
             x, y = self.w.winfo_pointerx() + 14, self.w.winfo_pointery() + 18
             self.tw = tw = tk.Toplevel(self.w)
             tw.overrideredirect(True)
             tw.attributes("-topmost", True)
-            tk.Label(tw, text=tr(self.text), bg="#fff7d6", fg="#1b1f26", relief="solid", bd=1, justify="left",
-                     wraplength=320, font=("Segoe UI", 9), padx=8, pady=5).pack()
+            tw.withdraw()
+            tk.Label(tw,text=tr(self.text),bg=UI_FIELD,fg=UI_FG,bd=0,highlightthickness=1,
+                     highlightbackground=UI_BORDER,justify="left",wraplength=310,
+                     font=("Segoe UI",10),padx=12,pady=8).pack()
+            tw.update_idletasks()
+            if self.tw is not tw:
+                return
+            root = self.w.winfo_toplevel()
+            if x+tw.winfo_reqwidth()>root.winfo_rootx()+root.winfo_width():
+                x = max(root.winfo_rootx(),root.winfo_rootx()+root.winfo_width()-tw.winfo_reqwidth()-8)
+            if y+tw.winfo_reqheight()>root.winfo_rooty()+root.winfo_height():
+                y = self.w.winfo_pointery()-tw.winfo_reqheight()-12
             tw.geometry(f"+{x}+{y}")
+            tw.deiconify()
         except tk.TclError:
             self.tw = None
 
@@ -2886,8 +2945,137 @@ class Tip:
 
 
 TIPS = {
+    "Показывать эту панель": "Включает это окно в игре для выбранного симулятора.",
+    "Скрывать, когда машина в гараже": "Окно вернётся при выезде из гаража.",
+    "Напарник за рулём — скрыть": "Прячет панель в командной гонке, пока машиной управляет другой пилот.",
+    "Скрывать оверлей в меню LMU и на паузе (Esc)": "При возвращении на трассу панели появятся снова.",
+    "Размер": "Масштаб панели. 100% соответствует обычному размеру.",
+    "Размер окна": "Меняет масштаб этого окна независимо от остальных.",
+    "Размер таблицы": "Масштабирует таблицу вместе с текстом.",
+    "Непрозрачность": "Что становится прозрачным, зависит от режима прозрачности в общих настройках.",
+    "Непрозрачность всех панелей": "Задаёт общий уровень для панелей, кроме радара, стартовых огней и ограничителя скорости.",
+    "Вид тайминга": "Выбери обычную таблицу или бегущую строку.",
+    "Строк в таблице": "Сколько позиций одновременно видно в таблице.",
+    "Только мой класс": "Исключает из расчёта или списка машины других классов.",
+    "Ширина, пикселей": "Длина видимой части бегущей строки.",
+    "Скорость, пикселей в секунду": "Чем больше значение, тем быстрее движется строка.",
+    "Машин впереди": "Сколько ближайших машин впереди показывать по положению на трассе.",
+    "Машин позади": "Сколько ближайших машин позади показывать по положению на трассе.",
+    "График, секунд": "Длина истории педалей. Чем больше интервал, тем плотнее график.",
+    "Скорость в милях в час (иначе км/ч)": "Переключает единицы скорости между mph и км/ч.",
+    "Полоса огней по оборотам": "Подсказывает момент переключения передачи по оборотам двигателя.",
+    "Начало": "При какой доле максимальных оборотов загорается первый индикатор.",
+    "Мигание": "При какой доле максимальных оборотов начинает мигать вся полоса.",
+    "Вид карты": "Вся трасса или ближайший участок вокруг машины.",
+    "Стиль карты": "Меняет оформление схемы и маркеров машин.",
+    "Поворот карты": "Разворачивает схему трассы на выбранный угол.",
+    "Размер карты": "Увеличивает или уменьшает окно со схемой.",
+    "Показывать ветер на карте": "Добавляет указатель ветра, если игра передаёт данные.",
+    "Подложка под картой": "Добавляет фон для лучшей читаемости схемы на светлой трассе.",
+    "Один цвет соперников в классическом стиле": "В классическом виде все соперники получат одинаковый цвет.",
+    "Радиус, м": "Какой участок трассы вокруг машины виден на ближней карте.",
+    "«Вперёд» всегда вверх (иначе север сверху)": "Карта поворачивается вместе с машиной.",
+    "Номера мест на машинах": "Подписывает маркеры текущими позициями пилотов.",
+    "Номера поворотов (полная карта)": "Показывает доступную нумерацию на полной схеме трассы.",
+    "Машины на пит-лейне": "Оставляет на карте соперников, которые находятся в боксах.",
+    "Разделение по секторам и линия старта": "Отмечает старт и границы секторов на схеме.",
+    "Зеркально отразить карту": "Помогает, если схема трассы отображается зеркально.",
+    "Схема трассы с сайта iRacing (скачивается сама; нет схемы — карта по вашей траектории)": "Если готовой схемы нет, карта построится по пройденному пути.",
+    "Размер машин соперников": "Масштаб маркеров других машин на карте.",
+    "Размер вашей машины": "Масштаб твоего маркера на карте.",
+    "Шкала, секунд (±)": "Разница во времени, при которой полоса дельты заполняется до края.",
+    "Тема": "Выбирает оформление этой панели.",
+    "Полоска дельты внизу": "Добавляет под секторами индикатор выигрыша или потери времени.",
+    "Шкала циферблата, км/ч": "Верхняя граница шкалы скорости на циферблате.",
+    "Сколько кругов показывать": "Число последних кругов в журнале.",
+    "Показывать, секунд": "Через сколько секунд сообщение исчезнет с экрана.",
+    "Сколько кусков в круге": "Делит трассу на короткие участки для сравнения темпа.",
+    "Средний расход за": "Сколько кругов брать для расчёта среднего расхода топлива.",
+    "Запас, кругов": "Добавляет топливо на указанную часть круга или несколько кругов.",
+    "Запас энергии, кругов": "Учитывает дополнительный запас виртуальной энергии.",
+    "Показывать блок энергии и её расчёт": "Выводит виртуальную энергию и прогноз, если они доступны.",
+    "Пит-стоп: топлива меньше, кругов": "Порог остатка топлива для предупреждения о заезде в боксы.",
+    "Показывать дельту": "Показывает разницу времени круга с выбранным ориентиром.",
+    "Показывать температуру трассы": "Добавляет к кругам температуру асфальта.",
+    "Показывать строку «Лучший круг»": "Выводит лучший результат отдельной строкой.",
+    "Рекорд машины на этой трассе": "Показывает сохранённый лучший круг для этой машины и трассы.",
+    "Новые круги сверху": "Последний завершённый круг окажется в начале списка.",
+    "Плашка под надписью (вместо прозрачного вида)": "Добавляет контрастный фон под сообщением.",
+    "Показывать секунды": "Добавляет секунды к часам и минутам.",
+    "Доп. круг в гонке на время": "Учитывает ещё один круг после окончания таймера.",
+    "Среднее за": "Сколько последних кругов использовать для прогноза.",
+    "Дельта считается": "Выбирает круг, с которым сравнивается время в журнале.",
+    "Фигурка": "Меняет персонажа на экране.",
+    "Подсказки пилоту": "Показывает сообщения рядом с фигуркой.",
+    "Чистых кругов": "Сколько кругов без помех брать для оценки темпа.",
+    "Показать PIT EXIT": "Оценивает позицию после выезда из боксов.",
+    "Потеря, с": "Сколько секунд занимает пит-стоп с учётом проезда по пит-лейну.",
+    "Потеря на пите, с": "Полная потеря времени с обслуживанием. При нуле инженер берёт план или замер в гонке.",
+    "Сессия": "Выбери источник списка пилотов для назначения тегов.",
+    "Пилот": "Кому присвоить выбранную метку.",
+    "Тег": "Отметка пилота в списке соперников.",
+    "Закрывать эти программы вместе с оверлеем": "При остановке оверлея завершает связанные программы, которые запустил лаунчер.",
+    "Показывать это окно": "Включает выбранную панель в текущей раскладке.",
+    "Анимация заставки при запуске лаунчера": "Отключи, чтобы сразу перейти к главному окну.",
+    "Анимации интерфейса (плавные переходы, подсветка, статус)": "Отключи для мгновенного переключения страниц.",
+    "Цвет интерфейса под выбранную игру": "Акцентный цвет меняется при выборе симулятора.",
+    "Тени у карточек (со следующего запуска лаунчера)": "Добавляет объём карточкам после перезапуска.",
+    "Запускать лаунчер вместе с Windows": "Открывает лаунчер при входе в Windows.",
+    "Запускать свёрнутым": "При старте главное окно не перекроет рабочий стол.",
+    "Сворачивать в трей (значок у часов)": "При сворачивании ищи лаунчер рядом с часами Windows.",
+    "Крестик окна сворачивает в трей, а не закрывает": "После нажатия × лаунчер продолжит работать в фоне.",
+    "Запускать оверлей вместе с игрой (кнопка «Запустить игру»)": "Действует при запуске игры кнопкой в лаунчере.",
+    "Сам определять игру и запускать оверлей": "Подхватывает запущенную игру, даже если ты открыл её из Steam.",
+    "Автозапуск оверлея": "При обнаружении игры открывает оверлей с её настройками.",
+    "Закрывать оверлей вместе с игрой": "Останавливает автоматически запущенный оверлей при выходе из игры.",
+    "Закрывать с игрой": "Останавливает автоматически запущенный оверлей при выходе из игры.",
+    "Останавливать оверлей при выходе из лаунчера": "Закрывает панели при полном выходе из лаунчера.",
+    "Записывать телеметрию (скорость, педали, шины…)": "Сохраняет подробные данные для последующего разбора кругов.",
+    "Замер скорости оверлея (после перезапуска пишет logs/perf-*.log)": "После перезапуска пишет в logs время отрисовки панелей и нагрузку Python и Rust.",
+    "Автоматически проверять обновления": "Лаунчер сам проверит, доступна ли новая версия.",
+    "Круги гонки": "Общая дистанция гонки в кругах.",
+    "Расход, л/кр.": "Средний расход топлива за один круг.",
+    "Бак, л": "Сколько литров машина может взять на один отрезок.",
+    "Потери за пит, с": "Время, которое теряешь при остановке относительно круга без пита.",
+    "Старт, л  ·  пусто = авто": "Начальный объём топлива. Оставь пустым для автоматического расчёта.",
+    "Прогрев, л": "Топливо до старта. Вычитается один раз.",
+    "Резерв на отрезок, л": "Сколько топлива должно остаться перед каждым питом и на финише.",
+    "Остаток шин, мин. %": "Минимально допустимый остаток резины в конце отрезка.",
+    "Минимум питов": "Сколько остановок требует регламент.",
+    "Максимум питов": "Планы с большим числом остановок исключаются.",
+    "Лимит отрезка, кр.": "Сколько кругов можно проехать подряд. Пустое поле снимает ограничение.",
+    "Мин. разных составов": "Сколько разных составов шин нужно использовать за гонку.",
+    "Работа в боксах": "Выбери, как учитывать время заправки и смены шин.",
+    "Заправка, л/с": "Сколько литров добавляется за секунду обслуживания.",
+    "Смена комплекта": "Должна ли машина менять шины при остановке.",
+    "Смена комплекта, с": "Сколько времени занимает смена шин.",
+    "Штраф за 10 л, с/кр.": "На сколько медленнее круг с дополнительными 10 литрами топлива.",
+    "Допуск по времени, с": "Допустимая разница с самым быстрым планом.",
+    "Круг, мин:с": "Ожидаемое время чистого круга на этом составе.",
+    "Потеря, с/кр.": "Сколько секунд добавляет каждый следующий круг на комплекте.",
+    "Износ": "На сколько процентных пунктов уменьшается остаток резины за круг.",
+    "Симулятор": "Выбирает историю заездов для расчёта стратегии.",
+    "Машина": "Фильтрует данные по модели машины.",
+    "Трасса и конфигурация": "Выбери точный вариант трассы для сопоставления кругов.",
+    "Язык": "Язык интерфейса лаунчера.",
+    "Включить инженера": "Включает сообщения и ответы инженера для выбранного симулятора.",
+    "Субтитры": "Показывают суть реплики и карточки подсказок в игре. Голос остаётся включённым.",
+    "Только текст": "Отключает голос и включает субтитры.",
+    "Громкость рации": "Громкость инженера независимо от звука игры.",
+    "Разговорчивость": "Определяет, какие сообщения инженер может произносить помимо важных предупреждений.",
+    "Частота реплик": "Чем выше значение, тем короче паузы между обычными сообщениями.",
+    "Разрешить мат": "Разрешает записи с ненормативной лексикой, если они есть в пакете.",
+    "Эффект рации для чистых записей": "Добавляет обработку только к записям без готового эффекта рации.",
+    "Сила эффекта": "Насколько заметна обработка чистых записей при включённом эффекте.",
+    "Проверить звук": "Воспроизводит пробную реплику выбранного инженера.",
+    "Выход рации": "Устройство, через которое слышно инженера.",
+    "Постоянная телеметрия": "Отдельная панель с топливом, шинами и стратегией. Для работы рации она необязательна.",
+    "Пакет фраз": "Показывает состояние записей выбранного инженера и позволяет загрузить недостающий пакет.",
+    "Связь с инженером": "Одно нажатие вызывает сводку, два открывают меню запросов.",
+    "Выключить или вернуть голос": "Назначь кнопку руля для временного отключения и возврата голоса.",
+    "Повтор сообщения": "Кнопка для повтора последней доступной голосовой реплики.",
     "Отрисовка карты": "Rust используется в закреплённой полной карте, когда схема трассы готова.",
-    "Отрисовка панелей": "Rust используется в закреплённых панелях: микро-сектора, шины, часы, таймер сессии, журнал кругов, пит-стоп и соперники.",
+    "Отрисовка панелей": "Rust рисует поддерживаемые закреплённые панели, включая педали, радар, дельту и спидометр. Для перемещения используется Python.",
     "Шрифт": "Шрифт всех панелей оверлея. «(авто)» — Bahnschrift или Segoe UI.",
     "Размер шрифта": "Базовый размер текста. Остальные размеры панелей считаются от него.",
     "Скрывать оверлей, когда машина в гараже": "Оверлей пропадает в гараже и в меню и возвращается на трассе.",
@@ -3085,15 +3273,25 @@ class HomeRoundBox(RoundBox):
         if width < 8 or height < 8:
             return
         key = (width, height, self.rad, self.fill, self.border)
+        if key == getattr(self,"_surface_key",None) and self.find_withtag("box"):
+            return
         if key != getattr(self, "_surface_key", None):
             try:
                 from PIL import Image, ImageDraw, ImageTk
-                scale = 2
-                size = (width * scale, height * scale)
-                surface = Image.new("RGBA", size, (0, 0, 0, 0))
-                ImageDraw.Draw(surface).rounded_rectangle((2, 2, size[0] - 3, size[1] - 3),
-                    radius=self.rad * scale, fill=self.fill, outline=self.border, width=scale)
-                self._surface = ImageTk.PhotoImage(surface.resize((width, height), Image.LANCZOS), master=self)
+                root = self.winfo_toplevel()
+                cache = root.__dict__.setdefault("_card_surfaces",{})
+                self._surface = cache.get(key)
+                if self._surface is None:
+                    scale = 2
+                    size = (width * scale, height * scale)
+                    surface = Image.new("RGBA", size, (0, 0, 0, 0))
+                    ImageDraw.Draw(surface).rounded_rectangle((2, 2, size[0] - 3, size[1] - 3),
+                        radius=self.rad * scale, fill=self.fill, outline=self.border, width=scale)
+                    self._surface = ImageTk.PhotoImage(surface.resize((width, height), Image.LANCZOS), master=self)
+                    if width*height<=150000:
+                        if len(cache)>=32:
+                            cache.pop(next(iter(cache)))
+                        cache[key] = self._surface
                 self._surface_key = key
             except (ImportError, OSError, ValueError, tk.TclError):
                 super()._redraw(e)
@@ -3370,6 +3568,10 @@ def overlay_nav_status(status, on):
 
 def overlay_nav_select(row, label, selected):
     if isinstance(row, HomeRoundBox):
+        state = (selected,UI_PANEL,UI_ACCENT,UI_FG,UI_DIM)
+        if getattr(row,"_selection_state",None)==state:
+            return
+        row._selection_state = state
         row._selected = selected
         bg = mix(UI_PANEL, UI_ACCENT, .12) if selected else UI_PANEL
         row.fill = bg
@@ -3423,6 +3625,10 @@ class ModernNavGroup(HomeRoundBox):
         return self.button.invoke()
 
     def mark(self, expanded, selected=False):
+        state = (expanded,selected,UI_PANEL,UI_ACCENT,UI_FIELD,UI_BORDER)
+        if getattr(self,"_group_state",None)==state:
+            return
+        self._group_state = state
         color = mix(UI_PANEL, UI_ACCENT, .09) if expanded or selected else UI_FIELD
         self.fill = color
         self.border = mix(UI_ACCENT, UI_PANEL, .45) if selected else UI_BORDER
@@ -3600,6 +3806,7 @@ class Toggle(tk.Canvas):
         self.bind("<Configure>", lambda e: self.draw(), add="+")
         self._tid = var.trace_add("write", lambda *a: self.on_var())
         self.bind("<Destroy>", self.on_destroy)
+        setting_tip(self,text)
         ACCENT_DRAWN.add(self)
         if backdrop:
             watch_launcher_backdrop(self)
@@ -3978,7 +4185,7 @@ class Ets2Page(ttk.Frame):
         row = tk.Frame(f, bg=UI_BG)
         row.pack(fill="x", pady=(4, 0))
         tk.Label(row, text=tr("Непрозрачность окон"), bg=UI_BG, fg=UI_FG, font=("Segoe UI", 10)).pack(side="left")
-        ttk.Scale(row, from_=0.0, to=1.0, variable=self.alpha_var, length=122, command=lambda v: self.after_idle(self.save_quiet)).pack(side="left", padx=(10, 0))
+        setting_tip(ttk.Scale(row, from_=0.0, to=1.0, variable=self.alpha_var, length=122, command=lambda v: self.after_idle(self.save_quiet)),"Непрозрачность").pack(side="left", padx=(10, 0))
         row = tk.Frame(f, bg=UI_BG)
         row.pack(fill="x", pady=(6, 0))
         tk.Label(row, text=tr("Стиль окон"), bg=UI_BG, fg=UI_FG, font=("Segoe UI", 10)).pack(side="left")
@@ -4766,7 +4973,8 @@ class ProfilePanel(ttk.Frame):
     def __init__(self, parent, app, game):
         super().__init__(parent)
         self.app, self.game = app, game
-        self.modern = game in ("lmu", "iracing")
+        self.modern = game in GAMES
+        self.extra_pages = set()
         self._open, self._cards = {}, []
         st = load_settings(game)
         self.v = {}
@@ -5302,17 +5510,27 @@ class ProfilePanel(ttk.Frame):
             head.configure(height=bottom + 2)
 
     def show_page(self, key):
+        if key=="radio_enabled":
+            self.app.show_lts("radio")
+            return
         changed = key != self.page
         self._preview_entering = False
         animate(self.canvas, "enter", 0, lambda _: None)
         self.page = key
         if changed:
+            query = self.q.get()
             for group, (_, items) in self._nav_sections.items():
                 if group and key in items:
+                    rebuild = group in self._nav_search_folded if query.strip() else group not in self._nav_expanded
                     self._nav_expanded.add(group)
                     self._nav_search_folded.discard(group)
+                    if rebuild:
+                        self.nav_filter(query)
                     break
-            self.nav_filter(self.q.get())
+            for group, (heading, items) in self._nav_sections.items():
+                if heading is not None:
+                    expanded = group not in self._nav_search_folded if query.strip() else group in self._nav_expanded
+                    heading.mark(expanded,key in items)
         self.mark_view(self.game)
         try:
             self.app.mark_tabs()
@@ -5344,7 +5562,11 @@ class ProfilePanel(ttk.Frame):
             w.destroy()
         self.swatches, self.value_lbls, self._cards = [], [], []
         self.build_settings(key)
+        self.compact = key not in ("general","radio_enabled","bobble","apps") and len(self._cards)>2
         self.finish_cards(key)
+        if self.compact and key not in self.extra_pages:
+            for card in self._cards[2:]:
+                card["wrap"].pack_forget()
         if self.modern:
             style_card_tree(self.settings)
         self.sync_open_btn()
@@ -5362,7 +5584,7 @@ class ProfilePanel(ttk.Frame):
         heavy = (t_built - t_build) > 0.11
         if not self.modern:
             slide_in(self.scroll, self._swin, still=key == "general" or heavy)
-        if getattr(self, "_armed", False) and read_json(LAUNCHER_CFG).get("perf_log"):     # замер включён: отдельно меряем раскладку и отрисовку (без замера её не форсируем — иначе окно показывается раньше заставки)
+        if getattr(self, "_armed", False) and self.app.cfg.get("perf_log"):     # замер включён: отдельно меряем раскладку и отрисовку (без замера её не форсируем — иначе окно показывается раньше заставки)
             t_idle = time.perf_counter()
             self.update_idletasks()
             self.log_page_time(key, t_built - t_build, t_ref - t_built, heavy, time.perf_counter() - t_idle)
@@ -5437,7 +5659,7 @@ class ProfilePanel(ttk.Frame):
                 c["hdr"].pack_forget()
                 c["body"].pack(fill="x", padx=2, pady=2)
                 continue
-            self._open.setdefault(c["key"], page in ("radio_enabled", "bobble") or i == 0 or c["key"][1].startswith("Сетапы"))
+            self._open.setdefault(c["key"], page in ("radio_enabled", "bobble") or i == 0 or (self.compact and i==1) or c["key"][1].startswith("Сетапы"))
             self.apply_card(c)
 
     @staticmethod
@@ -5468,6 +5690,7 @@ class ProfilePanel(ttk.Frame):
             label.bind("<Button-1>", toggle.flip)
             if text in TIPS:
                 Tip(label, TIPS[text])
+                Tip(toggle,TIPS[text])
             return
         t_ = Toggle(parent, text, var, bg=bg or (UI_PANEL if modern else None))
         t_.set_wrap(250)
@@ -5477,7 +5700,7 @@ class ProfilePanel(ttk.Frame):
 
     def slider(self, parent, r, label, var, lo, hi, fmt, cmd=None):
         r = self.lab(parent, r, label)
-        sc = PanelSlider(parent,var,lo,hi,cmd)
+        sc = setting_tip(PanelSlider(parent,var,lo,hi,cmd),label)
         sc.grid(row=r, column=1, sticky="w", pady=2)
         try:
             is_size = fmt(1.5).endswith("×")
@@ -5485,7 +5708,7 @@ class ProfilePanel(ttk.Frame):
             is_size = False
         if is_size:                                   # размер окна: можно вписать число руками (1.00 = обычный)
             sp = ttk.Spinbox(parent, from_=lo, to=hi, increment=0.05, textvariable=var, width=6, format="%.2f")
-            sp.grid(row=r, column=2, sticky="w", padx=(8, 0))
+            setting_tip(sp,label).grid(row=r, column=2, sticky="w", padx=(8, 0))
             sp.bind("<FocusOut>", lambda e, v=var, a=lo, b=hi: self._clamp_var(v, a, b))
             sp.bind("<Return>", lambda e, v=var, a=lo, b=hi: self._clamp_var(v, a, b))
             return
@@ -5516,18 +5739,18 @@ class ProfilePanel(ttk.Frame):
 
     def spin(self, parent, r, label, key, lo, hi, hint=""):
         r = self.lab(parent, r, label)
-        ttk.Spinbox(parent, from_=lo, to=hi, textvariable=self.v[key], width=6).grid(row=r, column=1, sticky="w", pady=2)
+        setting_tip(ttk.Spinbox(parent, from_=lo, to=hi, textvariable=self.v[key], width=6),label).grid(row=r, column=1, sticky="w", pady=2)
         if hint:
             ttk.Label(parent, text=hint, style="Dim.TLabel").grid(row=r, column=2, sticky="w", padx=(8, 0))
 
     def combo(self, parent, r, label, key, values, width=9):
         r = self.lab(parent, r, label)
-        ttk.Combobox(parent, textvariable=self.v[key], values=values, state="readonly", width=width).grid(row=r, column=1, sticky="w", pady=2)
+        setting_tip(ttk.Combobox(parent, textvariable=self.v[key], values=values, state="readonly", width=width),label).grid(row=r, column=1, sticky="w", pady=2)
 
     def mcombo(self, parent, label, key, width=24):
         r = self.lab(parent, None, label)
-        ttk.Combobox(parent, textvariable=self.v[key], values=[tr(lab) for _, lab in MODES[key]], state="readonly",
-                     width=14).grid(row=r, column=1, columnspan=2, sticky="ew", pady=2)
+        setting_tip(ttk.Combobox(parent, textvariable=self.v[key], values=[tr(lab) for _, lab in MODES[key]], state="readonly",
+                     width=14),label).grid(row=r, column=1, columnspan=2, sticky="ew", pady=2)
         parent.columnconfigure(1, weight=1)
 
     def driver_tags_card(self, parent):
@@ -5692,6 +5915,8 @@ class ProfilePanel(ttk.Frame):
         r0 = self.nr(box)
         for i, (k, name) in enumerate(items):
             toggle = Toggle(box, name, vars_[k])
+            if name not in TIPS:
+                Tip(toggle, "Показывает элемент «"+name+"» на этой панели.")
             toggle.set_wrap(94 if ncols == 2 else 250)
             toggle.grid(row=r0 + i // ncols, column=i % ncols, sticky="w", padx=(0, 5), pady=2)
         box._r = r0 + (len(items) + ncols - 1) // ncols
@@ -5708,6 +5933,7 @@ class ProfilePanel(ttk.Frame):
             sw._no_tint = True
             sw.grid(row=r, column=c + 1, padx=(0, 6))
             sw.bind("<Button-1>", lambda e, k=key: self.pick(k))
+            Tip(sw,"Нажми, чтобы выбрать цвет для «"+THEME_NAMES[key]+"».")
             ttk.Button(parent, text="…", width=3, command=lambda k=key: self.pick(k)).grid(row=r, column=c + 2, padx=(0, 22))
             self.swatches.append((key, sw))
         parent._r = start_row + min(per, len(keys))
@@ -5728,29 +5954,6 @@ class ProfilePanel(ttk.Frame):
             f = self.card(title, L)
             if elem:
                 self.tg(f, None, "Включить инженера" if key == "radio_enabled" else "Показывать эту панель", self.v[elem])
-                if key == "radio_enabled":
-                    captions = self.v["radio_captions"]
-                    text_only = self.v["radio_text"]
-                    self.tg(f, None, "Показывать субтитры", captions)
-                    details = ttk.Frame(f)
-                    details.grid(row=self.nr(f), column=0, columnspan=3, sticky="ew")
-                    details.columnconfigure(0, minsize=124)
-                    self.tg(details, None, "Только текст без голоса", text_only)
-
-                    def sync_captions(*_):
-                        if captions.get():
-                            details.grid()
-                        else:
-                            details.grid_remove()
-                            if text_only.get():
-                                text_only.set(False)
-
-                    if text_only.get() and not captions.get():
-                        captions.set(True)
-                    trace = captions.trace_add("write", sync_captions)
-                    details.bind("<Destroy>", lambda _: captions.trace_remove("write", trace))
-                    sync_captions()
-                    f = details
                 self.slider(f, None, "Непрозрачность фигурки" if key == "bobble" else "Непрозрачность", self.v["op_" + key], 0.0, 1.0, pct)
                 if ("hg_" + key) in self.v:
                     self.tg(f, None, "Скрывать, когда машина в гараже", self.v["hg_" + key])
@@ -5764,7 +5967,7 @@ class ProfilePanel(ttk.Frame):
             f = self.card("Шрифт и вид", L)
             r = self.lab(f, None, "Шрифт")
             fams = ["(авто)"] + sorted({x for x in tkfont.families() if not x.startswith("@")})
-            ttk.Combobox(f, textvariable=self.v["family"], values=fams, state="readonly", width=17).grid(row=r, column=1, columnspan=2, sticky="ew", pady=4)
+            setting_tip(ttk.Combobox(f, textvariable=self.v["family"], values=fams, state="readonly", width=17),"Шрифт").grid(row=r, column=1, columnspan=2, sticky="ew", pady=4)
             self.spin(f, None, "Размер шрифта", "font", 8, 28)
             self.tg(f, None, "Скрывать оверлей, когда машина в гараже", self.v["hide_garage"])
             if self.game == "lmu":
@@ -5928,9 +6131,6 @@ class ProfilePanel(ttk.Frame):
         elif key in ("alerts", "tyres", "pitplan", "gaps", "engine", "sesstime", "clock", "speedo", "live_engineer", "radio_enabled", "bobble", "laplog", "micro", "bestlap", "aero"):
             f = main_card()
             self.slider(f, None, "Размер", self.v["scale_" + key], 0.5, 2.5, mult)
-            if key == "radio_enabled":
-                self.tg(f, None, "Постоянная телеметрия", self.v["live_engineer"])
-                radio_ui.build(self, L, StandingsWheel)
             if key == "live_engineer":
                 self.mcombo(f, "Вид", "live_view", width=16)
                 self.mcombo(f, "Среднее за", "live_samples", width=16)
@@ -6621,7 +6821,7 @@ class ProfilePanel(ttk.Frame):
         if self.page == "apps":
             self.update_app_status()
         for key, _, elem in self.pages():
-            if elem is None:
+            if elem is None or key not in self.rows_ui:
                 continue
             overlay_nav_status(self.rows_ui[key][2], bool(self.v[elem].get()))
         self.draw_preview()
@@ -6702,6 +6902,17 @@ class ProfilePanel(ttk.Frame):
 
     def toggle_all(self):
         cards = self._cards
+        if self.compact:
+            show = self.page not in self.extra_pages
+            (self.extra_pages.add if show else self.extra_pages.discard)(self.page)
+            for card in cards[2:]:
+                if show:
+                    card["wrap"].pack(fill="x",pady=(0,10))
+                else:
+                    card["wrap"].pack_forget()
+            self.sync_open_btn()
+            self.fit_later()
+            return
         self.open_all(not (cards and all(self._open.get(c["key"], False) for c in cards)))
 
     def sync_open_btn(self):
@@ -6716,6 +6927,8 @@ class ProfilePanel(ttk.Frame):
                 return
             all_open = all(self._open.get(c["key"], False) for c in cards)
             btn.config(text=tr("▸▸ Свернуть всё") if all_open else tr("▾▾ Развернуть всё"))
+            if getattr(self,"compact",False):
+                btn.config(text=tr("Скрыть детали") if self.page in self.extra_pages else tr("Дополнительно")+f" ({len(cards)-2})")
             if not btn.winfo_manager():
                 btn.pack(side="right", padx=(0, 5))
         except tk.TclError:
@@ -8312,6 +8525,11 @@ class ProfilePanel(ttk.Frame):
         view = self.mode_val("tyres_view")
         live = self.live or {}
         wheels = live.get("wheels")
+        baseline = self.game=="iracing" and any(w.get("wear_start_km") is not None for w in wheels or ())
+        if self.game=="iracing" and view=="zones":
+            sample = [dict(w,wear_estimated=True) for w in DEMO_WHEELS]
+            c.create_text(x+14,y+12,text=tr("ШИНЫ · ИСХОДНО" if baseline else "ОСТАТОК ШИН"),fill=th["text"],anchor="w",font=self.f_t)
+            return draw_ir_tread(c,x+6,y+24,w-12,h-24,wheels or sample,self.f_t,self.f_b,th["dim"],"#262d38",compact=True)
         if view == "zones":
             self.mark(c, x + 6, y + 6, x + 9, y + 18)
             c.create_text(x + 14, y + 12, text=tr("ТЕМПЕРАТУРА И ОСТАТОК"), fill=th["text"], anchor="w", font=self.f_t)
@@ -8323,20 +8541,29 @@ class ProfilePanel(ttk.Frame):
             return
         if view == "wear":
             self.mark(c, x + 6, y + 6, x + 9, y + 18)
-            c.create_text(x + 14, y + 12, text="ИЗНОС ШИН", fill=th["text"], anchor="w", font=self.f_t)
-            c.create_text(x + w - 8, y + 12, text="M/M", fill=th["dim"], anchor="e", font=self.f_t)
-            draw_tyre_wear(c, x + 8, y + 24, w - 16, h - 38, wheels if wheels is not None else DEMO_WHEELS,
+            c.create_text(x + 14, y + 12, text="ШИНЫ · ИСХОДНО" if baseline else "ИЗНОС ШИН", fill=th["text"], anchor="w", font=self.f_t)
+            demo = DEMO_WHEELS
+            if self.game=="iracing":
+                demo = [dict(w,brake=0,wear_estimated=True) for w in demo]
+            else:
+                c.create_text(x + w - 8, y + 12, text="M/M", fill=th["dim"], anchor="e", font=self.f_t)
+            draw_tyre_wear(c, x + 8, y + 24, w - 16, h - 38, wheels if wheels is not None else demo,
                            live.get("tyre_loss") if wheels is not None else DEMO_WEAR,
                            self.f_t, self.f_s, th["text"], th["dim"], "#262d38")
             c.create_text(x + w - 8, y + h - 8, text="остаток % и износ за круг", fill=th["dim"], anchor="e", font=self.f_t)
             return
         if wheels is None:
-            wheels = [{"temp": t, "wear": wear, "press": pr, "brake": br} for t, wear, pr, br in (
+            wheels = [{"temp": t, "wear": wear, "press": pr, "brake": br,
+                       "wear_estimated": self.game=="iracing"} for t, wear, pr, br in (
                 (92, .93, 168, 498), (96, .91, 171, 509), (88, .92, 173, 668), (101, .9, 175, 829))]
+        if self.game=="iracing" and view!="compact":
+            self.mark(c, x + 6, y + 6, x + 9, y + 18)
+            c.create_text(x+14,y+12,text=tr("ШИНЫ · ИСХОДНО" if baseline else "ОСТАТОК ШИН"),fill=th["text"],anchor="w",font=self.f_t)
+            return draw_ir_tread(c,x+6,y+24,w-12,h-24,wheels,self.f_t,self.f_b,th["dim"],"#262d38",compact=True)
         if view == "compact":
             self.mark(c, x + 6, y + 6, x + 9, y + 18)
             c.create_text(x + 14, y + 12, text="ШИНЫ", fill=th["text"], anchor="w", font=self.f_t)
-            c.create_text(x + w - 8, y + 12, text="M/M", fill=th["dim"], anchor="e", font=self.f_t)
+            c.create_text(x + w - 8, y + 12, text="исходно" if baseline else "" if self.game=="iracing" else "M/M", fill=th["dim"], anchor="e", font=self.f_t)
             tw, thh = (w - 24) * 0.40, (h - 40) / 2
             c.create_rectangle(x + w / 2 - tw * 0.3, y + 34, x + w / 2 + tw * 0.3, y + 34 + 2 * thh, fill="#161d27", outline=th["border"] if "border" in th else "#2a3340")
             for i, wheel in enumerate(wheels):
@@ -8350,9 +8577,12 @@ class ProfilePanel(ttk.Frame):
                 if wear is not None:
                     c.create_rectangle(x0 + 4, y0 + thh - 4 - (thh - 8) * wear, x0 + 7, y0 + thh - 4, fill="#2ee26d", outline="")
                 cx = x0 + tw / 2 + 3
+                if self.game=="iracing":
+                    c.create_text(cx,y0+thh*.5,text=tread_label(wheel),fill=th["text"],font=self.f_s)
+                    continue
                 c.create_text(cx, y0 + thh * 0.22, text=f"{t:.0f}°" if t else "—", fill=col, font=self.f_s)
                 c.create_text(cx, y0 + thh * 0.48, text=f"{pr / 100:.2f}" if pr else "—", fill=th["text"], font=self.f_t)
-                c.create_text(cx, y0 + thh * 0.68, text=f"{wear * 100:.0f}%" if wear is not None else "—", fill="#2ee26d", font=self.f_t)
+                c.create_text(cx, y0 + thh * 0.68, text=tread_label(wheel), fill="#2ee26d", font=self.f_t)
                 c.create_text(cx, y0 + thh * 0.86, text=f"т{br:.0f}" if br else "—", fill=brake_color(br) if br else th["dim"], font=self.f_t)
             return
         self.mark(c, x + 6, y + 6, x + 9, y + 18)
@@ -8369,8 +8599,11 @@ class ProfilePanel(ttk.Frame):
             c.create_rectangle(cx0, cy0 + 14, cx0 + w / 2 - 14, cy0 + 19, fill="#262d38", outline="")
             if wear is not None:
                 c.create_rectangle(cx0, cy0 + 14, cx0 + (w / 2 - 14) * wear, cy0 + 19, fill="#2ee26d", outline="")
-            c.create_text(cx0, cy0 + 28, text=f"тормоз {br:.0f}°" if br else "тормоз —",
-                          fill=brake_color(br) if br else th["dim"], anchor="w", font=self.f_t)
+            c.create_text(cx0,cy0+28,text=tr("остаток")+" "+tread_label(wheel),
+                          fill=th["text"],anchor="w",font=self.f_t)
+            if br:
+                c.create_text(cx0,cy0+42,text=f"тормоз {br:.0f}°",
+                              fill=brake_color(br),anchor="w",font=self.f_t)
 
     def d_pitplan(self, x, y, w, h):
         c, th = self.canvas, self.th
@@ -8845,14 +9078,15 @@ def load_sessions():
     """Список сохранённых сессий: [(путь, данные)] от новых к старым."""
     out = []
     try:
-        names = [n for n in os.listdir(STATS_DIR) if n.lower().endswith(".json")]
+        with os.scandir(STATS_DIR) as entries:
+            names = [e for e in entries if e.name.lower().endswith(".json")]
     except OSError:
         return out
     cache, fresh = _SESS_CACHE, {}
-    for n in names:
-        path = os.path.join(STATS_DIR, n)
+    for entry in names:
+        path = entry.path
         try:
-            st = os.stat(path)
+            st = entry.stat()
         except OSError:
             continue
         stamp = (st.st_mtime, st.st_size)
@@ -12355,6 +12589,7 @@ class SettingsPage(ttk.Frame):
         cb2 = ttk.Combobox(lang, textvariable=self.lang_var, values=[n for _, n in self.LANGS], state="readonly", width=16)
         cb2.pack(side="right")
         cb2.bind("<<ComboboxSelected>>", self.on_lang)
+        setting_tip(cb2,"Язык")
 
         box = self.settings_card(look, "Анимации и оформление")
         box.grid(row=1, column=0, sticky="new", padx=(0, 6), pady=(0, 12))
@@ -12402,7 +12637,9 @@ class SettingsPage(ttk.Frame):
         box.pack(fill="x", pady=(0, 10))
         for i, (g, name) in enumerate(GAMES.items()):
             ttk.Label(box, text=name).grid(row=i, column=0, sticky="w", padx=(0, 8), pady=3)
-            ttk.Entry(box, textvariable=app.game_vars[g], width=34).grid(row=i, column=1, pady=3)
+            path = ttk.Entry(box, textvariable=app.game_vars[g], width=34)
+            path.grid(row=i,column=1,pady=3)
+            Tip(path,"Путь к игре или ярлыку. Оставь пустым для запуска через Steam.")
             ttk.Button(box, text="Обзор…", command=lambda g=g: app.browse_game(g)).grid(row=i, column=2, padx=(6, 0))
         ttk.Label(box, text="Пусто — игра запускается через Steam.", style="Dim.TLabel").grid(row=len(GAMES), column=0, columnspan=3, sticky="w", pady=(4, 0))
 
@@ -12425,6 +12662,8 @@ class SettingsPage(ttk.Frame):
             c1.grid(row=i, column=1, padx=(0, 4))
             c2 = ttk.Combobox(box, textvariable=kv, values=HK_KEYS, state="readonly", width=5)
             c2.grid(row=i, column=2)
+            Tip(c1,"Клавиши, которые нужно зажать вместе с основной клавишей.")
+            Tip(c2,"Основная клавиша для выполнения действия.")
             c1.bind("<<ComboboxSelected>>", lambda e: self.save_hotkeys())
             c2.bind("<<ComboboxSelected>>", lambda e: self.save_hotkeys())
         ttk.Button(box, text="Стандартные", command=self.reset_hotkeys).grid(row=len(HOTKEYS), column=0, sticky="w", pady=(6, 0))
@@ -12447,7 +12686,9 @@ class SettingsPage(ttk.Frame):
         ttk.Label(box, text="Путь к i2.exe").grid(row=0, column=0, sticky="w")
         r2 = ttk.Frame(box)
         r2.grid(row=1, column=0, sticky="w", pady=(2, 0))
-        ttk.Entry(r2, textvariable=self.i2_var, width=40).pack(side="left")
+        path = ttk.Entry(r2,textvariable=self.i2_var,width=40)
+        path.pack(side="left")
+        Tip(path,"Путь к программе MoTeC i2 для открытия телеметрии.")
         ttk.Button(r2, text="Обзор…", command=self.browse_i2).pack(side="left", padx=(6, 0))
         self.i2_var.trace_add("write", lambda *a: (self.app.cfg.__setitem__("i2_path", self.i2_var.get().strip()), self.app.save_cfg()))
 
@@ -12643,6 +12884,8 @@ class SettingsPage(ttk.Frame):
         label = tk.Label(row, text=tr(text), bg=UI_PANEL, fg=UI_FG, font=("Segoe UI", 10), anchor="w", justify="left", wraplength=250, cursor="hand2")
         label.pack(side="left", fill="x", expand=True)
         label.bind("<Button-1>", toggle.flip)
+        setting_tip(label,text)
+        setting_tip(toggle,text)
         def wrap(event):
             width = max(80, event.width - 58)
             if int(label.cget("wraplength")) != width:
@@ -13378,13 +13621,13 @@ class PilotView(ttk.Frame):
 
 class LTSPage(ScrollPage):
     TITLE = "Инженер"
-    SUB = "Стратегия для LMU, rFactor 2 и iRacing по твоим выездам. Аналитика и подбор сетапа LTS работают с rFactor 2."
+    SUB = "Рация и стратегия для всех трёх симуляторов. Аналитика LTS и подбор сетапа доступны для rFactor 2."
     MODERN = True
     MODES = {"Pilot": "По отзыву", "Race": "Гонка", "Qualifying": "Квалификация", "Stable": "Стабильный", "Personal": "Под тебя", "Experimental": "Эксперимент"}
 
     def __init__(self, parent, app):
         from concurrent.futures import ThreadPoolExecutor
-        self.section = "analysis" if getattr(app, "selected", "rf2") == "rf2" else "strategy"
+        self.section = "radio"
         self.race_pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="engineer")
         self.last_sim = getattr(app, "selected", "rf2")
         self.race_edits = {}
@@ -13418,7 +13661,12 @@ class LTSPage(ScrollPage):
                           activebackground=UI_ACCENT, activeforeground=UI_BG)
             if not selected:
                 self.parts[key].pack_forget()
-        if section == "pilot":
+        if section == "radio":
+            self.source_strip.pack_forget()
+            host = self.parts["radio"]
+            if not host.winfo_children():
+                self.build_radio(host)
+        elif section == "pilot":
             self.source_strip.pack_forget()
             self.parts["pilot"].refresh()
         elif section == "strategy":
@@ -13433,6 +13681,203 @@ class LTSPage(ScrollPage):
         if reset:
             self.sc.yview_moveto(0)
 
+    def build_radio(self, host):
+        """Use the active profile's Tk variables and its normal live-save path."""
+        panel = self.app.panels[self.app.selected]
+        v = panel.v
+        header = LauncherBackdrop(host)
+        header.pack(fill="x", pady=(2,12))
+        launcher_caption(header, "Гоночный инженер  ·  "+GAMES[panel.game],
+                         ("Segoe UI Semibold",14),UI_FG).pack(side="left")
+        Toggle(header,"Включить инженера",v["radio_enabled"]).pack(side="right")
+        people = LauncherBackdrop(host)
+        people.pack(fill="x")
+        choices = {}
+        def select(index):
+            key = radio_ui.CREW[index][0]
+            v["radio_pack"].set(key)
+            for name, card in choices.items():
+                card.configure(highlightbackground=UI_ACCENT if name==key else UI_BORDER)
+                card.itemconfigure("chosen",state="normal" if name==key else "hidden")
+        def draw(card,index):
+            w,h = card.winfo_width()-4,card.winfo_height()-4
+            if w<10 or h<10:
+                return
+            key,name,_ = radio_ui.CREW[index]
+            card.delete("all")
+            try:
+                card.photo = radio_ui.portrait(panel,index,w,height=max(1,h-61))
+                card.create_image(2,2,anchor="nw",image=card.photo)
+            except (ImportError,OSError,tk.TclError):
+                pass
+            card.create_rectangle(2,h-59,w+2,h+2,fill=UI_PANEL,outline="")
+            card.create_text(16,h-41,anchor="w",text=name,fill=UI_FG,font=("Segoe UI Semibold",13))
+            desc = {"pizdabol":"Хриплый голос и подколы","pro":"Спокойно и по делу","katya":"С теплом и лёгкой иронией"}
+            card.create_text(16,h-16,anchor="w",text=tr(desc[key]),fill=UI_DIM,font=("Segoe UI",10))
+            card.create_oval(w-46,14,w-14,46,fill=UI_ACCENT,outline="",tags="chosen")
+            card.create_text(w-30,30,text="✓",fill=UI_ACCENT_FG,font=("Segoe UI Symbol",14,"bold"),tags="chosen")
+            if v["radio_pack"].get()!=key:
+                card.itemconfigure("chosen",state="hidden")
+        for i,(key,name,_) in enumerate(radio_ui.CREW):
+            if key not in radio_ui.packs.CATALOG:
+                continue
+            col = len(choices)
+            people.columnconfigure(col,weight=1,uniform="crew")
+            card = tk.Canvas(people,width=1,height=261,bg=UI_PANEL,bd=0,highlightthickness=2,
+                             highlightcolor=UI_FG,takefocus=True,cursor="hand2",
+                             highlightbackground=UI_ACCENT if key==v["radio_pack"].get() else UI_BORDER)
+            card.grid(row=0,column=col,sticky="ew",padx=(12 if col else 0,0))
+            card._mirror_border = True
+            choices[key]=card
+            Tip(card,radio_ui.CREW[i][2])
+            card.bind("<Configure>",lambda e,n=i:draw(e.widget,n))
+            for event in ("<Button-1>","<Return>","<space>"):
+                card.bind(event,lambda e,n=i:select(n))
+        self.crew_cards = choices
+        box = launcher_card_section(host,"Связь")
+        box.pack(fill="x",pady=(16,10))
+        row = ttk.Frame(box,style="Card.TFrame")
+        row.pack(fill="x",pady=6)
+        setting_tip(ttk.Label(row,text=tr("Громкость рации"),style="Card.TLabel"),"Громкость рации").pack(side="left")
+        volume = ttk.Label(row,text=str(v["radio_volume"].get())+"%",style="Card.TLabel",width=6)
+        slider = PanelSlider(row,v["radio_volume"],0,100,lambda x:volume.configure(text=f"{float(x):.0f}%"))
+        slider.configure(width=190)
+        slider.pack(side="left",padx=14)
+        volume.pack(side="left")
+        player = radio.Player()
+        def listen():
+            if player.busy:
+                return
+            cfg = {key:var.get() for key,var in v.items() if key.startswith("radio_") and key!="radio_mode"}
+            player.play(cfg,"strategy.brief",preview=True)
+            test.configure(state="disabled")
+            def poll():
+                if player.busy:
+                    test.after(120,poll)
+                else:
+                    test.configure(state="normal")
+                    if player.status:
+                        mb_info("Проверка звука",player.status)
+            test.after(120,poll)
+        host.bind("<Unmap>",lambda e:player.stop())
+        test = ttk.Button(row,text=tr("▶  Проверить звук"),command=listen)
+        test.pack(side="right")
+        output = ttk.Combobox(row,width=27,state="readonly")
+        output.set(v["radio_device"].get() or tr("По умолчанию"))
+        output.pack(side="right",padx=12)
+        devices = queue.Queue()
+        def scan():
+            try:
+                devices.put([name for _,name in radio.audio.outputs()])
+            except Exception:
+                devices.put([])
+        def populate():
+            try:
+                names = devices.get_nowait()
+            except queue.Empty:
+                output.after(150,populate)
+                return
+            output.configure(values=[tr("По умолчанию")]+names)
+            output.bind("<<ComboboxSelected>>",lambda e:v["radio_device"].set(output.get() if output.current()>0 else ""))
+        threading.Thread(target=scan,daemon=True).start()
+        output.after(150,populate)
+        row = ttk.Frame(box,style="Card.TFrame")
+        row.pack(fill="x",pady=6)
+        setting_tip(ttk.Label(row,text=tr("Разговорчивость"),style="Card.TLabel"),"Разговорчивость").pack(side="left")
+        modes = ttk.Combobox(row,textvariable=v["radio_mode"],state="readonly",width=18,
+                             values=[panel.mode_label("radio_mode",i) for i in range(len(radio.MODES))])
+        modes.pack(side="left",padx=14)
+        Toggle(row,"Субтитры",v["radio_captions"],bg=UI_PANEL,command=lambda:None if v["radio_captions"].get() else v["radio_text"].set(False)).pack(side="right")
+        Toggle(row,"Только текст",v["radio_text"],bg=UI_PANEL,command=lambda:v["radio_text"].get() and v["radio_captions"].set(True)).pack(side="right",padx=18)
+        ttk.Label(box,text=tr("Субтитры показывают суть реплики в игре. «Только текст» отключает голос."),
+                  style="CardDim.TLabel",wraplength=700).pack(anchor="w",pady=(2,4))
+        for widget,title in ((slider,"Громкость рации"),(output,"Выход рации"),(test,"Проверить звук"),(modes,"Разговорчивость")):
+            setting_tip(widget,title)
+
+        grid = LauncherBackdrop(host)
+        grid.pack(fill="x",pady=(0,15))
+        for i in range(2):
+            grid.columnconfigure(i,weight=1,uniform="radio")
+        def section(title,col,line):
+            card = launcher_card_section(grid,title)
+            card.grid(column=col,row=line,sticky="nsew",padx=(0,6) if not col else (6,0),pady=6)
+            return card
+
+        def switch(parent,title,key,i,col=0):
+            control = Toggle(parent,title,v[key],bg=UI_PANEL)
+            control.set_wrap(162 if key.startswith("radio_cat_") else 320)
+            control.grid(row=i,column=col,sticky="w",pady=4)
+            return control
+
+        def level(parent,i,title,key,low=0,high=100):
+            line = ttk.Frame(parent,style="Card.TFrame")
+            line.grid(row=i,column=0,sticky="ew",pady=5)
+            line.columnconfigure(1,weight=1)
+            label = ttk.Label(line,text=tr(title),style="Card.TLabel",width=18)
+            label.grid(row=0,column=0,sticky="w")
+            out = ttk.Label(line,style="Card.TLabel",width=6,anchor="e")
+            out.grid(row=0,column=2)
+            def value(x):
+                x = float(x)
+                out.configure(text=f"{x*100:.0f}%" if high<=3 else f"{x:.0f}%")
+            slider = PanelSlider(line,v[key],low,high,value)
+            slider.grid(row=0,column=1,sticky="ew",padx=8)
+            value(v[key].get())
+            for widget in (label,slider,out):
+                setting_tip(widget,title)
+
+        events = section("События",0,0)
+        for col in range(2):
+            events.columnconfigure(col,weight=1,uniform="events")
+        for i in range((len(radio.CATEGORIES)+1)//2):
+            events.rowconfigure(i,weight=1)
+        for i,(category,title) in enumerate(radio.CATEGORIES.items()):
+            control = switch(events,title,"radio_cat_"+category,i//2,i%2)
+            Tip(control,RADIO_TIPS[category])
+
+        bindings = section("Кнопки руля",1,0)
+        Binding = radio_ui.wheel_control(panel,StandingsWheel)
+        for i,(title,key) in enumerate((("Связь с инженером","radio_contact"),("Выключить или вернуть голос","radio_mute"),
+                                         ("Повтор сообщения","radio_repeat"))):
+            line = ttk.Frame(bindings,style="Card.TFrame")
+            line.grid(row=i,column=0,sticky="ew",pady=5)
+            line.columnconfigure(0,weight=1)
+            lbl = ttk.Label(line,text=tr(title),style="Card.TLabel")
+            lbl.grid(row=0,column=0,sticky="w")
+            control = Binding(line,key)
+            control.label.configure(wraplength=310)
+            control.grid(row=1,column=0,sticky="ew")
+            for widget in (lbl,control.label,control.assign):
+                setting_tip(widget,title)
+            Tip(control.clear,"Убирает назначение этой кнопки.")
+        ttk.Label(bindings,style="CardDim.TLabel",wraplength=410,
+                  text=tr("Нажатие — сводка, двойное — меню. В меню нажимай для выбора и удерживай для ответа. Для принятия нового плана удерживай 1,2 с.")).grid(row=3,column=0,sticky="w",pady=(4,0))
+
+        voice = section("Голос и частота",0,1)
+        level(voice,0,"Частота реплик","radio_frequency")
+        switch(voice,"Разрешить мат","radio_explicit",1)
+        switch(voice,"Эффект рации для чистых записей","radio_fx",2)
+        level(voice,3,"Сила эффекта","radio_strength")
+        packs = ttk.Frame(voice,style="Card.TFrame")
+        packs.grid(row=4,column=0,sticky="ew",pady=(10,0))
+        setting_tip(radio_ui.pack_controls(packs,v["radio_pack"]),"Пакет фраз")
+        ttk.Label(events,text=tr("Разговорчивость и частота влияют на то, как часто звучат выбранные сообщения."),
+                  wraplength=405,style="CardDim.TLabel").grid(row=7,column=0,columnspan=2,sticky="w",pady=(6,0))
+
+        view = section("Панель в игре",1,1)
+        level(view,0,"Размер","scale_radio_enabled",.5,2.5)
+        level(view,1,"Непрозрачность","op_radio_enabled",0,1)
+        for i,(title,key) in enumerate((("Скрывать, когда машина в гараже","hg_radio_enabled"),
+                                        ("Напарник за рулём — скрыть","ht_radio_enabled"),
+                                        ("Постоянная телеметрия","live_engineer")),2):
+            if key in v and (not key.startswith("ht_") or panel.game=="iracing"):
+                switch(view,title,key,i)
+        pit = ttk.Frame(view,style="Card.TFrame")
+        pit.grid(row=5,column=0,sticky="ew",pady=6)
+        panel.spin(pit,0,"Потеря на пите, с","st_pit_loss",0,3600,"0 — авто")
+        style_card_tree(grid)
+        translate_tree(grid)
+
     def refresh_visible_graphs(self):
         if self.winfo_exists() and self.section == "analysis" and hasattr(self, "graph"):
             self.draw_comparison()
@@ -13445,7 +13890,8 @@ class LTSPage(ScrollPage):
         self.nav = LauncherBackdrop(body)
         self.nav.pack(fill="x", pady=(0, 14))
         self.sections_nav = {}
-        for tag, title in (("analysis", "Аналитика"), ("strategy", "Стратегия"), ("setup", "Подбор сетапа"), ("pilot", "Карточка пилота")):
+        for tag, title in (("radio", "Рация"), ("strategy", "Стратегия"), ("pilot", "Карточка пилота"),
+                           ("analysis", "Аналитика LTS"), ("setup", "Подбор сетапа")):
             btn = tk.Button(self.nav, text=tr(title), font=("Segoe UI Semibold", 11), cursor="hand2",
                             relief="flat", borderwidth=0, highlightthickness=0, padx=17, pady=8,
                             command=lambda t=tag: self.show_section(t))
@@ -13457,7 +13903,7 @@ class LTSPage(ScrollPage):
         self.race_view = strategy_ui.StrategyView(self.tab_host, self, sys.modules[__name__])
         analytics_page = LauncherBackdrop(self.tab_host)
         setup_page = LauncherBackdrop(self.tab_host)
-        self.parts = {"analysis": analytics_page, "setup": setup_page, "strategy": self.race_view,
+        self.parts = {"radio": LauncherBackdrop(self.tab_host), "analysis": analytics_page, "setup": setup_page, "strategy": self.race_view,
                       "pilot": PilotView(self.tab_host,self)}
         row = launcher_card_section(self.source_strip, "rFactor 2  ·  Телеметрия LTS")
         row.pack(fill="x", pady=(0, 12))
@@ -13846,7 +14292,7 @@ class LTSPage(ScrollPage):
         except queue.Empty: pass
         if self.winfo_viewable() and hasattr(self, "tel_var") and self.tel_var.get() != self.app.cfg.get("telemetry", True):
             self.tel_var.set(self.app.cfg.get("telemetry", True))
-        if (self.section not in ("strategy","pilot") and self.winfo_viewable() and hasattr(self, "status")
+        if (self.section not in ("strategy","pilot","radio") and self.winfo_viewable() and hasattr(self, "status")
                 and not self.busy and not self.saved and time.monotonic() >= self.next_poll):
             self.scan()
         self.after(350, self.poll)
@@ -15650,7 +16096,7 @@ class Sidebar(tk.Frame):
         self.games = {}
         games = [(g, "LMU" if g == "lmu" else name) for g, name in GAMES.items()] + [("ac", "Assetto Corsa")] + ([("ets2", "ETS 2")] if ETS2 is not None else [])
         for g, name in games:
-            card = GameCard(self, g, name, lambda g=g: app.home_pick(g))
+            card = GameCard(self, g, name, lambda g=g: app.pick_game(g) if app.view=="lts" and g in GAMES else app.home_pick(g))
             card.pack(fill="x", padx=9, pady=4)
             self.games[g] = card
         footer = tk.Frame(self, bg=UI_BG)
@@ -15758,7 +16204,7 @@ class HomePage(tk.Frame):
         self._ir_profile_queue = queue.Queue()
         self._ir_profile_busy = False
         self._ir_profile_next = 0
-        self._ir_profile_data = {}
+        self._ir_profile_data = []
         self._race_show_all = False
         self._race_signature = None
         self._race_labels = []
@@ -15797,38 +16243,70 @@ class HomePage(tk.Frame):
         self.hero.bind("<FocusOut>", lambda e: self.clear_hero_focus())
         self.hero.bind("<Button-3>", lambda e: self.cover_menu(e))
 
-        st = self.rounded_card(mid, radius=18)
-        self.status_box = st
-        st.configure(width=285)
-        st.grid(row=0, column=1, sticky="nsew")
-        s_ = tk.Frame(st.inner, bg=UI_PANEL)
-        s_.pack(fill="both", expand=True, padx=16, pady=10)
-        tk.Label(s_, text=tr("Статус"), bg=UI_PANEL, fg=UI_FG, font=("Segoe UI Semibold", 11), anchor="w").pack(fill="x", pady=(0, 2))
+        self.next_race = tk.Button(main, bg=UI_PANEL,fg=UI_ACCENT,activebackground=UI_ACTIVE,
+                                   activeforeground=UI_FG,font=("Segoe UI Semibold",11),
+                                   relief="flat",bd=0,cursor="hand2",command=self.jump_schedule)
+        self.next_race.grid(row=0,column=0,sticky="e")
+        self.next_race.grid_remove()
+        self.quick = LauncherBackdrop(mid)
+        self.quick.grid(row=1,column=0,sticky="ew",pady=(12,0))
+        self.shortcuts = {}
+        for col,(key,title,icon) in enumerate((("radio","Инженер","◉"),("general","Панели оверлея","▦"),("strategy","Стратегия","◷"))):
+            self.quick.columnconfigure(col,weight=1,uniform="quick")
+            box = self.rounded_card(self.quick,radius=14)
+            box.grid(row=0,column=col,sticky="nsew",padx=(10 if col else 0,0))
+            line = tk.Frame(box.inner,bg=UI_PANEL)
+            line.pack(fill="both",expand=True,padx=12,pady=8)
+            mark = tk.Label(line,text=icon,font=("Segoe UI Symbol",22),bg=UI_PANEL,fg=UI_ACCENT)
+            mark.pack(side="left",padx=(0,12))
+            tk.Label(line,text="›",bg=UI_PANEL,fg=UI_DIM,font=("Segoe UI",18)).pack(side="right")
+            tk.Label(line,text=tr(title),bg=UI_PANEL,fg=UI_FG,font=("Segoe UI Semibold",12),anchor="w").pack(fill="x")
+            detail = tk.Label(line,bg=UI_PANEL,fg=UI_DIM,font=("Segoe UI",10),anchor="w")
+            detail.pack(fill="x")
+            self.shortcuts[key] = (mark,detail)
+            def go(event=None,k=key):
+                self.shortcut(k)
+            line.configure(takefocus=True,highlightthickness=1,highlightbackground=UI_PANEL,highlightcolor=UI_ACCENT)
+            line.bind("<Return>",go)
+            line.bind("<space>",go)
+            for widget in (box,box.inner,line,*line.winfo_children()):
+                widget.configure(cursor="hand2")
+                widget.bind("<Button-1>",go)
+        st = self.status_box = self.rounded_card(mid,radius=14)
+        st.fillh = False  # Let the inner frame resize when launch options expand.
+        st.grid(row=2,column=0,sticky="ew",pady=(10,0))
+        s_ = tk.Frame(st.inner,bg=UI_PANEL)
+        s_.pack(fill="x",padx=14,pady=8)
         self.s_rows = {}
-        for key, name in (("game", "Игра"), ("ov", "Оверлей"), ("tel", "Телеметрия")):
-            r = tk.Frame(s_, bg=UI_PANEL)
-            r.pack(fill="x")
-            dot = tk.Label(r, text="●", bg=UI_PANEL, fg=UI_OFF, font=("Segoe UI", 9))
+        for col,(key,name) in enumerate((("game","Игра"),("ov","Оверлей"),("tel","Телеметрия"))):
+            s_.columnconfigure(col,weight=1,uniform="status")
+            r = tk.Frame(s_,bg=UI_PANEL)
+            r.grid(row=0,column=col,sticky="ew",padx=6)
+            if col:
+                tk.Frame(r,bg=UI_BORDER,width=1,height=20).pack(side="left",padx=(0,16))
+            dot = tk.Label(r,text="●",bg=UI_PANEL,fg=UI_OFF,font=("Segoe UI",10))
             dot.pack(side="left")
-            tk.Label(r, text=tr(name), bg=UI_PANEL, fg=UI_DIM, font=("Segoe UI", 10), pady=9).pack(side="left", padx=(6, 0))
-            val = tk.Label(r, text="—", bg=UI_PANEL, fg=UI_FG, font=("Segoe UI Semibold", 10), anchor="e")
-            val.pack(side="right")
-            self.s_rows[key] = (dot, val)
-            tk.Frame(s_, bg=UI_BORDER, height=1).pack(fill="x")
-        self.b_rf2_plugin = ttk.Button(s_, text=tr("Установить плагин rF2"), style="Ghost.TButton",
-                                       command=lambda: self.panel_call("setup_rf2_plugin"))
-        for i, (text, var) in enumerate((("Автозапуск оверлея с игрой", app.auto_var),
-                                         ("Закрывать вместе с игрой", app.close_var))):
-            r = tk.Frame(s_, bg=UI_PANEL)
-            r.pack(fill="x")
-            if i == 0:
-                self._first_status_toggle = r
-            Toggle(r, "", var, bg=UI_PANEL, command=app.save_cfg).pack(side="right")
-            label = tk.Label(r, text=tr(text), bg=UI_PANEL, fg=UI_FG, font=("Segoe UI", 10),
-                             anchor="w", justify="left", wraplength=180, pady=6)
-            label.pack(side="left", fill="x", expand=True, padx=(0, 10))
-            label.bind("<Configure>", lambda e: e.widget.configure(wraplength=max(1,e.width-6)))
-            tk.Frame(s_, bg=UI_BORDER, height=1).pack(fill="x")
+            tk.Label(r,text=tr(name),bg=UI_PANEL,fg=UI_DIM,font=("Segoe UI",10)).pack(side="left",padx=(5,8))
+            val = tk.Label(r,text="—",bg=UI_PANEL,fg=UI_FG,font=("Segoe UI Semibold",10),anchor="w")
+            val.pack(side="left",fill="x",expand=True)
+            self.s_rows[key] = (dot,val)
+        self.check_note = tk.Label(st.inner,bg=UI_PANEL,fg="#f5b921",anchor="w",font=("Segoe UI",10))
+        tools = tk.Frame(st.inner,bg=UI_PANEL)
+        def toggle_launch():
+            if tools.winfo_manager():
+                tools.pack_forget()
+                launch_options.configure(text=tr("Автозапуск")+"  ⌄")
+            else:
+                tools.pack(fill="x",padx=20,pady=(0,10))
+                launch_options.configure(text=tr("Автозапуск")+"  ⌃")
+        launch_options = self.launch_options = tk.Button(s_,text=tr("Автозапуск")+"  ⌄",command=toggle_launch,
+            bg=UI_PANEL,fg=UI_ACCENT,activebackground=UI_ACTIVE,activeforeground=UI_FG,
+            relief="flat",bd=0,font=("Segoe UI Semibold",10),cursor="hand2",padx=8,pady=4)
+        launch_options.grid(row=0,column=3,sticky="e")
+        self.b_rf2_plugin = ttk.Button(mid,text=tr("Установить плагин rF2"),style="Ghost.TButton",
+                                      command=lambda:self.panel_call("setup_rf2_plugin"))
+        for text,var in (("Запускать оверлей с игрой",app.auto_var),("Закрывать вместе с игрой",app.close_var)):
+            Toggle(tools,text,var,bg=UI_PANEL,command=app.save_cfg).pack(side="left",padx=(0,28))
 
         # RaceControl — published start times, countdown calculated on the PC.
         self.race_section = LauncherBackdrop(main)
@@ -15837,21 +16315,14 @@ class HomePage(tk.Frame):
         self.ir_profile_section = LauncherBackdrop(self.race_section)
         self.ir_profile_section.grid(row=0, column=0, sticky="ew", pady=(0, 14))
         self.ir_profile_section.columnconfigure(0, weight=1)
-        self.ir_profile_title = launcher_caption(self.ir_profile_section, "Мой профиль iRacing", ("Segoe UI Semibold", 14), UI_FG)
-        self.ir_profile_title.grid(row=0, column=0, sticky="w", pady=(0, 7))
-        profile_row = LauncherBackdrop(self.ir_profile_section)
-        profile_row.grid(row=1, column=0, sticky="ew")
-        self.ir_profile_values = {}
-        for col, key, title in ((0, "name", "Пилот"), (1, "irating", "iRating"), (2, "licence", "Лицензия"), (3, "sr", "Safety Rating")):
-            profile_row.columnconfigure(col, weight=1, uniform="irprofile")
-            box = self.rounded_card(profile_row, radius=15)
-            box.grid(row=0, column=col, sticky="nsew", padx=(0, 8 if col < 3 else 0))
-            tk.Label(box.inner, text=title, bg=UI_PANEL, fg=UI_DIM, font=("Segoe UI Semibold", 9), anchor="w").pack(fill="x", padx=8, pady=(5, 0))
-            value = tk.Label(box.inner, text="—", bg=UI_PANEL, fg=UI_FG, font=("Segoe UI Semibold", 13 if key == "name" else 22), anchor="w", justify="left", wraplength=155 if key == "name" else 0)
-            value.pack(fill="x", padx=8, pady=(0, 5))
-            self.ir_profile_values[key] = value
-        self.ir_profile_info = tk.Label(self.ir_profile_section, text="Войдите в сессию iRacing, чтобы получить данные профиля.", bg=UI_BG, fg=UI_DIM, font=("Segoe UI", 9), anchor="w")
-        self.ir_profile_info.grid(row=2, column=0, sticky="w", pady=(4, 0))
+        header = LauncherBackdrop(self.ir_profile_section)
+        header.grid(row=0,column=0,sticky="ew",pady=(0,7))
+        launcher_caption(header,"iRating  ·  Safety Rating",("Segoe UI Semibold",14),UI_FG).pack(side="left")
+        self.rating_note = tk.Label(header,bg=UI_BG,fg=UI_DIM,font=("Segoe UI",9))
+        self.rating_note.pack(side="left",padx=15)
+        ttk.Button(header,text=tr("История по сериям"),style="Ghost.TButton",command=self.rating_history).pack(side="right")
+        self.rating_row = LauncherBackdrop(self.ir_profile_section)
+        self.rating_row.grid(row=1,column=0,sticky="ew")
         self.ir_profile_section.grid_remove()
         race_header = LauncherBackdrop(self.race_section)
         race_header.grid(row=1, column=0, sticky="ew", pady=(0, 7))
@@ -15973,6 +16444,49 @@ class HomePage(tk.Frame):
         """Что показано на «Главной»: игра с оверлеем, а для Assetto Corsa и ETS 2 — свой набор карточек без перехода на другую страницу."""
         return self.app.home_game or self._cover_game
 
+    def shortcut(self,key):
+        game = self.sel()
+        if game not in GAMES:
+            return
+        if key=="general":
+            self.open_panel("general")
+        else:
+            if game!=self.app.selected:
+                self.app.selected = game
+                self.app.cfg["last_game"] = game
+                self.app.save_cfg()
+            self.app.show_lts(key)
+
+    def jump_schedule(self):
+        scroll = self.home_scroll
+        scroll.yview_moveto(self.race_section.winfo_y()/max(scroll._extent,1))
+
+    def refresh_shortcuts(self):
+        game = self.app.home_game
+        if game not in GAMES:
+            self.quick.grid_remove()
+            return
+        self.quick.grid()
+        panel = self.app.panels.get(game)
+        if panel:
+            value = lambda key: panel.v[key].get() if key in panel.v else DEFAULTS.get(key)
+        else:
+            settings = read_json(profile_path(game)) or {}
+            value = lambda key: settings.get(key,DEFAULTS.get(key))
+        key = value("radio_pack") or "pizdabol"
+        mark,detail = self.shortcuts["radio"]
+        detail.configure(text=radio_ui.crew_name(key)+"  ·  "+tr("Рация включена" if value("radio_enabled") else "Рация выключена"))
+        try:
+            if not hasattr(self,"_portraits"):
+                from types import SimpleNamespace
+                self._portraits = SimpleNamespace(canvas=self.hero)
+            mark.configure(image=radio_ui.portrait(self._portraits,radio_ui.crew_index(key),46,circle=True),text="")
+        except (ImportError,OSError,tk.TclError):
+            pass
+        count = sum(bool(value(k)) for k,_ in ELEMENTS)
+        self.shortcuts["general"][1].configure(text=tr("Включено панелей")+"  ·  "+str(count))
+        self.shortcuts["strategy"][1].configure(text=tr("План гонки и пит-стопы"))
+
     def launch_cover(self):
         game = self.sel()
         if game in GAMES:
@@ -15988,7 +16502,7 @@ class HomePage(tk.Frame):
     def apply_mode(self):
         """Заголовки нижних карточек и кнопки под выбранную игру."""
         g = self.app.home_game
-        mode = g or "all"
+        mode = (g,self.sel())
         if mode == self._mode:
             return
         self._mode = mode
@@ -15997,13 +16511,16 @@ class HomePage(tk.Frame):
             self.heading.itemconfigure(item, text=self.name_of(g) if g else tr("Главная"))
             box = self.heading.bbox(item)
             self.heading.configure(width=box[2] + 1, height=box[3] + 1)
-        self.status_box.grid() if g else self.status_box.grid_remove()
-        self.race_section.grid() if g in self._schedule_states else self.race_section.grid_remove()
+        self.next_race.grid_remove()
+        self._race_rows = []
+        self._race_labels = []
+        self.race_section.grid() if self.app.home_game in self._schedule_states else self.race_section.grid_remove()
         self._race_signature = None
         self._race_show_all = False
         self.race_more.config(text="Все гонки")
-        if g == "iracing":
-            self.ir_profile_section.grid()
+        if self.app.home_game == "iracing":
+            if self._ir_profile_data:
+                self.ir_profile_section.grid()
             self.ir_category_box.pack(side="right", padx=(0, 8))
             self.race_site.config(text="Расписание ↗")
         else:
@@ -16012,13 +16529,16 @@ class HomePage(tk.Frame):
             self.race_site.config(text="RaceControl ↗")
         heading = next((i for i in self.race_heading.find_all() if self.race_heading.type(i) == "text"), None)
         if heading is not None:
-            self.race_heading.itemconfigure(heading, text="Ближайшие гонки · iRacing" if g == "iracing" else "Ближайшие гонки · RaceControl")
+            self.race_heading.itemconfigure(heading, text="Ближайшие гонки · iRacing" if self.app.home_game == "iracing" else "Ближайшие гонки · RaceControl")
             bounds = self.race_heading.bbox(heading)
             self.race_heading.configure(width=bounds[2]+2, height=bounds[3]+2)
         self.game_details.grid() if g else self.game_details.grid_remove()
         self.game_summary.grid_remove() if g else self.game_summary.grid()
         self.game_summary_title.grid_remove() if g else self.game_summary_title.grid()
-        self.hero.grid_configure(padx=(0, 14) if g else 0)
+        if g is None:
+            self.hero.grid_remove()
+        else:
+            self.hero.grid(padx=0)
         self._ets2_key = None
         self.home_scroll.yview_moveto(0)
         if g is None or g in GAMES:
@@ -16405,12 +16925,12 @@ class HomePage(tk.Frame):
                     cv.create_image(0, 0, image=picture, anchor="nw")
                 if game == "ets2":
                     main = f"{float(values.get('km_total') or 0):,.0f} км".replace(",", " ")
-                    detail = f"{int(values.get('jobs_done') or 0)} рейсов"
+                    detail = f"{tr('Рейсы')}  ·  {int(values.get('jobs_done') or 0)}"
                     extra = tr("Доставлено грузов")
                 else:
                     main = self.home_duration(values["seconds"])
-                    detail = f"{values['races']} гонок  ·  {values['laps']} кругов"
-                    extra = f"{values['sessions']} сессий"
+                    detail = f"{tr('Гонки')} {values['races']}  ·  {tr('Круги')} {values['laps']}"
+                    extra = f"{tr('Сессии')}  ·  {values['sessions']}"
                 title = "LMU" if game == "lmu" else self.name_of(game)
                 cv.create_text(15, 13, text=title, fill="#f7f8fb", anchor="nw", font=("Segoe UI Semibold", 13), tags="game_title")
                 cv.create_text(15, 72, text=main, fill="#ffffff", anchor="nw", font=("Segoe UI Semibold", 19))
@@ -16428,8 +16948,9 @@ class HomePage(tk.Frame):
         try:
             if not self.winfo_ismapped():
                 return
-            self.apply_mode()
             self.update_home_data(force=True)
+            self.apply_mode()
+            self.refresh_shortcuts()
             self.fill_cards()
             self.draw_hero()
             self.fill_status()
@@ -16458,7 +16979,13 @@ class HomePage(tk.Frame):
             if self.winfo_ismapped():
                 self.fill_status()
                 self.fill_cards()
-                if self.update_home_data():
+                now = time.monotonic()
+                refresh = now >= getattr(self,"_next_stats",0)
+                if refresh:
+                    self._next_stats = now+5
+                if refresh and self.update_home_data():
+                    self.apply_mode()
+                    self.refresh_shortcuts()
                     self.draw_hero()
                     if self.app.home_game in GAMES:
                         self.fill_session()
@@ -16473,13 +17000,13 @@ class HomePage(tk.Frame):
             pass
 
     def open_race_site(self, source=False):
-        state = self._schedule_states.get(self.app.home_game)
+        state = self._schedule_states.get(self.sel())
         if state:
             provider = state["provider"]
             webbrowser.open(provider.SOURCE if source else provider.OFFICIAL)
 
     def request_race_schedule(self):
-        state = self._schedule_states.get(self.app.home_game)
+        state = self._schedule_states.get(self.sel())
         if state is None:
             return
         provider = state["provider"]
@@ -16504,7 +17031,7 @@ class HomePage(tk.Frame):
         self.update_race_schedule()
 
     def update_race_schedule(self):
-        game = self.app.home_game
+        game = self.sel()
         state = self._schedule_states.get(game)
         if state is None:
             return
@@ -16529,7 +17056,8 @@ class HomePage(tk.Frame):
         rows = ir_schedule.upcoming(state["cache"], now, self.ir_category.get()) if game == "iracing" else lmu_schedule.upcoming(state["cache"], now)
         if not self._race_show_all:
             rows = rows[:4]
-        signature = (game, tuple((start, event["name"], event["track"], event["duration"]) for start, event in rows))
+        signature = (game, tuple((start,event["name"],event["track"],event["duration"],
+                                  event.get("category"),event.get("license")) for start,event in rows))
         if signature != self._race_signature:
             self._race_signature = signature
             self._race_rows = rows
@@ -16541,8 +17069,12 @@ class HomePage(tk.Frame):
             message = source_name + " · опубликованное расписание · обновлено " + updated + " · местное время"
             if state["error"]:
                 message += " · повторное соединение…"
+        elif state["error"]:
+            message = "Расписание недоступно · открыть " + source_name + " ↗"
+        elif state["busy"]:
+            message = "Загрузка расписания " + source_name + "…"
         else:
-            message = "Расписание недоступно · открыть " + source_name + " ↗" if state["error"] else "Загрузка расписания " + source_name + "…"
+            message = "Нет ближайших стартов · открыть " + source_name + " ↗"
         self.race_source.config(text=message)
 
     def resize_race_grid(self, event):
@@ -16563,7 +17095,7 @@ class HomePage(tk.Frame):
         height, gap, columns = 220, 9, 4
         count = (len(rows) + columns - 1) // columns
         cv.configure(height=max(60, count * (height + gap) - gap))
-        game = self.app.home_game
+        game = self.sel()
         accent = accent_for(game, ACCENT_BY_GAME)[0]
         panel_width = max(1, (width - gap * (columns - 1)) // columns)
         from PIL import Image, ImageDraw, ImageTk
@@ -16629,6 +17161,19 @@ class HomePage(tk.Frame):
         self.update_race_timers(time.time())
 
     def update_race_timers(self, now):
+        if self._race_rows:
+            start,event = self._race_rows[0]
+            hours,rest = divmod(max(0,math.ceil(start-now)),3600)
+            minutes,seconds = divmod(rest,60)
+            track = event["track"]
+            if len(track)>33:
+                track = track[:32]+"…"
+            clock = time.strftime("%H:%M",time.localtime(start))
+            self.next_race.configure(text=f'  {track}   ·   {clock}   ·   {tr("До старта")}  {hours:02d}:{minutes:02d}:{seconds:02d}   ↓')
+            if not self.next_race.winfo_manager():
+                self.next_race.grid()
+        else:
+            self.next_race.grid_remove()
         for start, item in self._race_labels:
             seconds = max(0, math.ceil(start - now))
             hours, rest = divmod(seconds, 3600)
@@ -16639,42 +17184,108 @@ class HomePage(tk.Frame):
 
     def update_ir_profile(self):
         try:
-            profile = self._ir_profile_queue.get_nowait()
+            rows = self._ir_profile_queue.get_nowait()
         except queue.Empty:
             pass
         else:
             self._ir_profile_busy = False
-            if profile:
-                saved = read_json(os.path.join(LOGS, "iracing-profile.json"))
-                if any(saved.get(key) != value for key, value in profile.items()) or time.time() - saved.get("t", 0) > 60:
-                    try:
-                        write_json(os.path.join(LOGS, "iracing-profile.json"), dict(profile, t=int(time.time())))
-                    except OSError:
-                        pass
-        if not self._ir_profile_busy and time.monotonic() >= self._ir_profile_next:
-            self._ir_profile_busy = True
-            self._ir_profile_next = time.monotonic() + 10
-            def work():
-                try:
-                    result = read_ir_profile()
-                except (OSError, ValueError):
-                    result = None
-                self._ir_profile_queue.put(result)
-            threading.Thread(target=work, daemon=True).start()
-        data = read_json(os.path.join(LOGS, "iracing-profile.json"))
-        if data == self._ir_profile_data:
+            if rows!=self._ir_profile_data:
+                self._ir_profile_data = rows
+                self.show_ratings(rows)
+        if self._ir_profile_busy or time.monotonic()<self._ir_profile_next:
             return
-        self._ir_profile_data = data
-        if not data:
+        self._ir_profile_busy = True
+        self._ir_profile_next = time.monotonic()+10
+        catalog = self._schedule_states["iracing"]["cache"].get("series",{})
+        def work():
+            rows = []
+            try:
+                profile = read_ir_profile()
+                if profile:
+                    ir_schedule.save_rating(LOGS,profile)
+                rows = ir_schedule.rating_history(LOGS,catalog)
+            except (OSError,ValueError,TypeError):
+                pass
+            finally:
+                self._ir_profile_queue.put(rows)
+        threading.Thread(target=work,daemon=True).start()
+
+    def show_ratings(self,rows):
+        if not rows:
+            self.ir_profile_section.grid_remove()
             return
-        licence = str(data.get("licence", ""))
-        match = re.search(r"([A-Za-z]+)\s+([0-9]+(?:\.[0-9]+)?)", licence)
-        rating = data.get("irating", 0)
-        values = {"name": data.get("name") or "—", "irating": str(rating) if rating > 0 else "—",
-                  "licence": match[1] if match else licence or "—", "sr": match[2] if match else "—"}
-        for key, value in values.items():
-            self.ir_profile_values[key].config(text=value)
-        self.ir_profile_info.config(text="Последние данные из игры · " + (data.get("category") or "сессия iRacing") + " · " + time.strftime("%d.%m %H:%M", time.localtime(data.get("t", 0))))
+        if self.app.home_game=="iracing":
+            self.ir_profile_section.grid()
+        for w in self.rating_row.winfo_children():
+            w.destroy()
+        current,changes,licences = {},{},{}
+        for category,series,rating,delta,stamp,licence in rows:
+            if licence:
+                licences.setdefault(category,licence)
+            current.setdefault(category,rating)
+            if delta:
+                changes.setdefault(category,delta)
+        ordered = [k for k in ir_schedule.CATEGORIES.values() if k in current]
+        if not ordered:
+            ordered = list(current)[:5]
+        for col in range(5):
+            self.rating_row.columnconfigure(col,weight=int(col<len(ordered)),uniform="rating" if col<len(ordered) else "")
+        for col,key in enumerate(ordered):
+            box = self.rounded_card(self.rating_row,radius=14)
+            box.configure(width=1)
+            box.grid(row=0,column=col,sticky="nsew",padx=(8 if col else 0,0))
+            tk.Label(box.inner,text=key,bg=UI_PANEL,fg=UI_DIM,font=("Segoe UI Semibold",10)).pack(anchor="w",padx=12,pady=(4,0))
+            line = tk.Frame(box.inner,bg=UI_PANEL)
+            line.pack(fill="x",padx=12,pady=(0,6))
+            sr = licences.get(key)
+            badge = tk.Label(line,text="SR  "+(sr or "—"),bg=UI_PANEL,fg=UI_ACCENT if sr else UI_DIM,
+                             font=("Segoe UI Semibold",12))
+            badge.pack(side="right")
+            Tip(badge,"Класс лицензии и Safety Rating" if sr else "Появится после онлайн-сессии в этой категории")
+            tk.Label(line,text=str(current[key]),bg=UI_PANEL,fg=UI_FG,font=("Segoe UI Semibold",19)).pack(side="left")
+            delta = changes.get(key)
+            if delta:
+                tk.Label(line,text=f"{delta:+d}",bg=UI_PANEL,fg=UI_GREEN if delta>0 else "#fd886e",
+                         font=("Segoe UI Semibold",12)).pack(side="left",padx=6)
+        self.rating_note.config(text=tr("Последний замер")+"  ·  "+time.strftime("%d.%m %H:%M",time.localtime(rows[0][4])))
+
+    def rating_history(self):
+        rows = self._ir_profile_data
+        if not rows:
+            return
+        win = tk.Toplevel(self)
+        win.title("iRating  ·  Safety Rating  ·  "+tr("История"))
+        win.transient(self.winfo_toplevel())
+        win.geometry("920x480")
+        win.minsize(720,350)
+        win.configure(bg=UI_BG)
+        head = tk.Frame(win,bg=UI_BG)
+        head.pack(fill="x",padx=16,pady=14)
+        tk.Label(head,text=tr("История iRating")+"  ·  Safety Rating",bg=UI_BG,fg=UI_FG,font=("Segoe UI Semibold",15)).pack(side="left")
+        series = ttk.Combobox(head,width=40,state="readonly",values=[tr("Все серии")]+sorted({r[1] for r in rows}))
+        series.current(0)
+        series.pack(side="right")
+        tk.Label(win,text=tr("Изменение с предыдущего замера в категории. Серия указана на момент замера."),
+                 bg=UI_BG,fg=UI_DIM).pack(anchor="w",padx=16,pady=(0,10))
+        body = ttk.Frame(win)
+        body.pack(fill="both",expand=True,padx=16,pady=(0,16))
+        tree = ttk.Treeview(body,columns=("date","cat","series","rating","delta","sr"),show="headings")
+        for key,title,width in zip(tree["columns"],("Дата","Категория","Серия","iRating","Δ iRating","Safety Rating"),(145,125,285,72,82,112)):
+            tree.heading(key,text=tr(title))
+            tree.column(key,width=width,stretch=key=="series",anchor="w")
+        bar = ttk.Scrollbar(body,orient="vertical",command=tree.yview)
+        bar.pack(side="right",fill="y")
+        tree.configure(yscrollcommand=bar.set)
+        tree.pack(fill="both",expand=True)
+        def fill(event=None):
+            tree.delete(*tree.get_children())
+            for cat,name,ir,delta,stamp,licence in rows:
+                if series.current()==0 or series.get()==name:
+                    tree.insert("","end",values=(time.strftime("%d.%m.%Y %H:%M",time.localtime(stamp)),cat,name,ir,
+                                                 "—" if delta is None else f"{delta:+d}",licence or "—"))
+        series.bind("<<ComboboxSelected>>",fill)
+        win.bind("<Escape>",lambda e:win.destroy())
+        fill()
 
     def found(self):
         """Что найдено на диске (считаем один раз): LMU, rF2 и плагин."""
@@ -16692,14 +17303,14 @@ class HomePage(tk.Frame):
 
     def fill_cards(self):
         a, f = self.app, self.found()
-        if self.sel() == "rf2" and not f.get("rf2_plugin"):
+        if a.home_game == "rf2" and not f.get("rf2_plugin"):
             busy = getattr(a, "rf2_plugin_busy", False)
             label = "Устанавливаю…" if busy else "Включить плагин rF2" if f.get("rf2_dll") else "Установить плагин rF2"
             self.b_rf2_plugin.config(text=tr(label), state="disabled" if busy else "normal")
             if not self.b_rf2_plugin.winfo_manager():
-                self.b_rf2_plugin.pack(fill="x", pady=(5, 2), before=self._first_status_toggle)
+                self.b_rf2_plugin.grid(row=3,column=0,sticky="e",pady=(6,0))
         else:
-            self.b_rf2_plugin.pack_forget()
+            self.b_rf2_plugin.grid_remove()
         for g, c in self.cards.items():
             if g == a.detected:
                 sub, ok = tr("Запущена"), True
@@ -16715,7 +17326,8 @@ class HomePage(tk.Frame):
                 sub, ok = tr("Скоро"), False
             else:
                 sub, ok = tr("Тестовая версия"), True
-            c.set(g == (self.app.home_game if self.app.view == "home" else self.app.view), sub, ok)
+            current = a.home_game if a.view=="home" else a.selected if a.view=="lts" else a.view
+            c.set(g==current,sub,ok)
 
     def cover_key(self):
         data = self._hero_session or {}
@@ -16922,7 +17534,7 @@ class HomePage(tk.Frame):
 
     def hero_button(self, key, text, x, y, width, command, primary=False):
         cv = self.hero
-        radius, height = 19, 40
+        radius, height = 12, 44
         x1, y1 = x + width, y + height
         fill = UI_ACCENT if primary else "#222c38"
         hover = UI_ACCENT_HI if primary else "#364454"
@@ -17017,7 +17629,7 @@ class HomePage(tk.Frame):
                         cv.create_image(center, 119, image=logo)
                 cv.create_text(center, 202, text=fmt_time(summary["best"]), fill="#ffffff", font=("Segoe UI Semibold", 29 if w >= 800 else 24))
                 cv.create_text(center, 232, text=tr("Лучший круг"), fill="#d0dbe8", font=("Segoe UI", 11))
-                cv.create_text(center, 255, text=f"{summary['laps']} {tr('кругов')}", fill="#9eafc2", font=("Segoe UI", 9))
+                cv.create_text(center, 255, text=f"{tr('Круги')}  ·  {summary['laps']}", fill="#9eafc2", font=("Segoe UI", 9))
             else:
                 cv.create_text(x, after + 4, text=self.hero_info() or tr("Нет записанных сессий"), anchor="nw", fill="#d2dbe7", font=("Segoe UI", 11), width=max(180, int(w * .55)))
             if w > 400:
@@ -17032,7 +17644,8 @@ class HomePage(tk.Frame):
             self.hero_button("launch", "▶  " + tr("Запустить") + " " + name, x, action_y, launch_width, self.launch_cover, True)
             if g != "ac":
                 self.hero_button("overlay", tr("Остановить оверлей") if run else tr("Только оверлей"), x + launch_width + 10, action_y, 167, lambda: self.panel_call("run_or_stop"))
-                self.hero_button("settings", tr("Настроить панели") + "  →", x, action_y - 49, 172, lambda: self.open_panel("general"))
+                if g not in GAMES:
+                    self.hero_button("settings", tr("Настроить панели") + "  →", x, action_y - 49, 172, lambda: self.open_panel("general"))
         except tk.TclError:
             pass
 
@@ -17074,6 +17687,15 @@ class HomePage(tk.Frame):
         vals = {"game": (GAMES[g] if g else tr("не запущена"), UI_GREEN if g else UI_OFF),
                 "ov": ((tr("работает") + (" · " + GAMES[r.game] if r.game in GAMES else "")) if run else tr("остановлен"),
                        UI_GREEN if run else UI_OFF)}
+        message = getattr(a,"startup_issues",{}).get(g or (r.game if run else None),"")
+        if run and g and g==r.game and not r.mode and telemetry_status(g)=="stale":
+            message = "  ·  ".join(filter(None,(message,"Связь прервалась. Проверь оверлей и подключение к игре.")))
+        if message and r.mode!="demo" and self.sel()!="ets2":
+            self.check_note.config(text=message)
+            if not self.check_note.winfo_manager():
+                self.check_note.pack(fill="x",padx=20,pady=(0,8))
+        else:
+            self.check_note.pack_forget()
         ep = a.ets2_page if self.sel() == "ets2" else None
         if ep is not None:
             running = ep.running()
@@ -17346,6 +17968,39 @@ class HomePage(tk.Frame):
             tk.Frame(body, bg=UI_BORDER, height=1).pack(fill="x")
 
 
+def startup_checks(game, settings, rf2_dir=None):
+    issues = []
+    if game=="rf2":
+        folder = rf2_dir or find_rf2_dir()
+        if folder:
+            dll,enabled = rf2_plugin_state(folder)
+            if not enabled:
+                issues.append("Плагин rF2 выключен" if dll else "Установи плагин rF2")
+    if settings.get("radio_enabled"):
+        import yassno_radio_audio as audio
+        import yassno_radio_packs as packs
+        binding = radio.button(settings.get("radio_contact"))
+        if binding:
+            try:
+                from yassno_ets2 import wheel_connected
+                if not wheel_connected(binding[0]):
+                    issues.append("Не вижу руль для связи с инженером")
+            except (OSError,ValueError,AttributeError):
+                issues.append("Проверь подключение руля")
+        if not settings.get("radio_text"):
+            device = settings.get("radio_device")
+            if device and device not in {name for _,name in audio.outputs()}:
+                issues.append("Проверь выход звука инженера")
+            key = settings.get("radio_pack","pizdabol")
+            if key in packs.CATALOG:
+                try:
+                    packs.ensure_voice(key)
+                    packs.download_errors.pop(key,None)
+                except Exception:
+                    issues.append("Проверь пакет голоса в разделе «Инженер»")
+    return "  ·  ".join(issues)
+
+
 class App:
     def __init__(self):
         self.root = tk.Tk()
@@ -17377,6 +18032,8 @@ class App:
         self.home_sub = None                               # "ac" / "ets2": что показано на «Главной» вместо игры с оверлеем
         self.panels, self.tray = {}, None
         self.tray_q = queue.Queue()
+        self.startup_issues = {}
+        self.startup_times = {}
         self.auto_var = tk.BooleanVar(value=self.cfg["autostart"])
         self.close_var = tk.BooleanVar(value=self.cfg["close_with_game"])
         self.apps_close_var = tk.BooleanVar(value=self.cfg["apps_close"])
@@ -17445,7 +18102,7 @@ class App:
     def accent_key(self):
         """Чей акцент показывать: открытая плитка, а на «Статистике» и «Настройках» — выбранная игра."""
         if self.view == "lts":
-            return "rf2"
+            return self.selected
         if self.view in ("ac", "ets2"):
             return self.view
         if self.view in ("home", "setups", "apps") and self.home_sub:
@@ -17656,6 +18313,13 @@ class App:
         if self.view == "home":
             self.home_pick(game)
             return
+        if self.view=="lts" and game in GAMES:
+            self.selected = game
+            self.home_sub = None
+            self.cfg["last_game"] = game
+            self.save_cfg()
+            self.show_lts("radio" if self.lts_page.section=="radio" else None)
+            return
         if self.view in ("setups", "apps"):
             self.selected = game
             self.home_sub = None
@@ -17767,6 +18431,7 @@ class App:
         if hasattr(self, "lts_page"):
             self.lts_page.pack_forget()
         self.home_page.pack(fill="both", expand=True)
+        self.home_page.home_scroll.yview_moveto(0)
         self.home_page.refresh()
         self.update_tiles()
 
@@ -17789,20 +18454,21 @@ class App:
     def lts_available(self):
         return self.selected in ("rf2", "lmu", "iracing") and self.home_sub not in ("ac", "ets2") and self.view not in ("ac", "ets2")
 
-    def show_lts(self):
-        if self.lts_available():
-            self._show_only(self.lts_page, "lts")
-            page = self.lts_page
-            if hasattr(page, "race_view"):
-                if page.last_sim != self.selected:
-                    page.last_sim = self.selected
-                    if self.selected in ("lmu", "iracing", "rf2"):
-                        page.race_view.game.set(GAMES[self.selected])
-                        page.race_view.game_changed()
-                    page.show_section("analysis" if self.selected == "rf2" else "strategy")
-                elif self.selected != "rf2":
-                    page.show_section("strategy")
-
+    def show_lts(self, section=None):
+        if not self.lts_available():
+            return
+        page = self.lts_page
+        if section:
+            page.section = section
+        elif page.last_sim != self.selected and page.section not in ("radio","strategy","pilot"):
+            page.section = "analysis" if self.selected=="rf2" else "strategy"
+        page.last_sim = self.selected
+        self._show_only(page, "lts")
+        if hasattr(page,"race_view"):
+            view = page.race_view
+            if view.GAMES.get(view.game.get()) != self.selected:
+                view.game.set(GAMES[self.selected])
+                view.game_changed()
 
     def show_setups(self):
         """Отдельный экран «Сетапы»."""
@@ -17893,7 +18559,7 @@ class App:
         tb.set_tab_visible("lts", self.lts_available())
         v = self.view
         if v == "home":
-            name = "home" if self.home_game is None else None
+            name = "home"
         elif v == "stats":
             name = "stats"
         elif v == "setups":
@@ -18044,6 +18710,7 @@ class App:
         if err:
             mb_error("Не удалось запустить игру", err)
         else:
+            self.prepare_game(game)
             self.cfg["last_launched_game"] = game
             self.save_cfg()
             r = self.runner
@@ -18055,9 +18722,28 @@ class App:
                 self.say(f"Запускаю {GAMES[game]}…")
             self.refresh_status()
 
+    def prepare_game(self, game, settings=None):
+        now = time.monotonic()
+        if game not in GAMES or now-self.startup_times.get(game,-100)<15:
+            return
+        self.startup_times[game] = now
+        self.startup_issues.pop(game,None)
+        folder = self.cfg.get("rf2_dir")
+        def check():
+            try:
+                note = startup_checks(game,settings if settings is not None else load_settings(game),folder)
+            except Exception:
+                note = "Проверка перед стартом не завершена"
+            if self.startup_times.get(game)==now:
+                self.startup_issues[game] = note
+        threading.Thread(target=check,daemon=True,name="prepare-"+game).start()
+
     def after_start(self, game, mode, auto):
         """Оверлей запущен: поднимаем программы, отмеченные для этой игры (в фоне, чтобы окно не зависало)."""
-        keys = [k for k, _ in companions_for(game) if companion_runs(k, game) and load_settings(game).get("app_" + k)]
+        settings = load_settings(game)
+        if not mode:
+            self.prepare_game(game, settings)
+        keys = [k for k, _ in companions_for(game) if companion_runs(k, game) and settings.get("app_" + k)]
         keys += [c["id"] for c in self.cfg.get("custom_apps", []) if game in c["games"]]
         if not keys:
             return
@@ -18165,6 +18851,7 @@ class App:
             elif not game and previous and self.close_var.get() and r.running() and r.auto:
                 r.stop()
         if game and changed:
+            self.prepare_game(game)
             self.cfg["last_launched_game"] = game
             self.save_cfg()
             if self.view not in ("home", "settings", "stats", "ac", "ets2"):
@@ -18531,7 +19218,7 @@ def main():
         if "--lts" in sys.argv:
             def open_lts():
                 app.home_pick("rf2")
-                app.show_lts()
+                app.show_lts("analysis")
             app.root.after(2800, open_lts)
         app.root.mainloop()
     except Exception:

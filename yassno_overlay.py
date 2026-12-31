@@ -38,7 +38,7 @@ Standings Overlay (v5) — таблица результатов поверх Le
     Ctrl+Shift+Y  — вид шин (подробная / компактная / износ)
 Нужен режим игры «Окно без рамки» (Borderless) или «В окне».
 """
-APP_VERSION = "4.3.4"
+APP_VERSION = "4.4.1"
 import argparse
 import bisect
 import collections
@@ -61,7 +61,7 @@ import yassno_intel as intel
 import yassno_radio as radio
 from yassno_ets2 import joy_state
 from yassno_driver_tags import driver_identity, tag_badge, tag_kind
-from yassno_tyre_panel import DEMO_WEAR, brake_color, draw_tyre_wear, draw_tyre_zones
+from yassno_tyre_panel import DEMO_WEAR, brake_color, draw_tyre_wear, draw_tyre_zones, tread_label, draw_ir_tread
 from yassno_native_map import NativeMap, RENDERER_FILE, install_renderer
 from yassno_move import MOVE_BLUE, MOVE_ACTIVE, MOVE_DONE, draw_move_cover
 try:
@@ -2291,6 +2291,9 @@ class PerfProbe:
         self.ticks = [0, 0.0, 0.0]                       # главный цикл: число, суммарное время, максимум паузы между тиками
         self.last_tick = None
         self.path = os.path.join(HERE, "logs", f"perf-{game}.log")
+        self.cpu_start = time.process_time()
+        self.render_cpu = {}
+        self.overlay = None
 
     def wrap(self, name, fn):
         def timed(*a, **k):
@@ -2351,6 +2354,30 @@ class PerfProbe:
             pass
         return "ресурсы: " + "; ".join(parts) if parts else ""
 
+    def cpu_report(self, span):
+        now = time.process_time()
+        cpu = [f"Python {(now-self.cpu_start)*100/span:.1f}%"]
+        self.cpu_start = now
+        overlay = self.overlay
+        if overlay is not None and os.name=="nt":
+            for label,host in (("панели",getattr(overlay,"_native_panel_host",None)),
+                               ("карта",getattr(overlay.map,"_native",None))):
+                if host is None or not host.alive():
+                    self.render_cpu.pop(label,None)
+                    continue
+                try:
+                    proc = host.proc
+                    times = [ctypes.c_ulonglong() for _ in range(4)]
+                    if ctypes.windll.kernel32.GetProcessTimes(ctypes.c_void_p(int(proc._handle)),
+                                                            *[ctypes.byref(t) for t in times]):
+                        value = (times[2].value+times[3].value)/10_000_000
+                        pid,prev = self.render_cpu.get(label,(proc.pid,0))
+                        self.render_cpu[label] = (proc.pid,value)
+                        cpu.append(f"Rust {label} {(value-(prev if pid==proc.pid else 0))*100/span:.1f}%")
+                except (OSError,ValueError,AttributeError,ctypes.ArgumentError):
+                    continue
+        return f"v{APP_VERSION} CPU (% одного ядра): "+", ".join(cpu)
+
     def report(self, span):
         rows = sorted(self.stats.items(), key=lambda kv: -kv[1][1])
         n, busy, gap = self.ticks
@@ -2358,6 +2385,7 @@ class PerfProbe:
                f"{'окно':<22}{'кадров/с':>9}{'сред. мс':>10}{'макс. мс':>10}{'доля, %':>9}"]
         for name, (c, tot, mx) in rows:
             out.append(f"{name:<22}{c / span:>9.1f}{tot / c * 1000:>10.2f}{mx * 1000:>10.1f}{tot / span * 100:>9.1f}")
+        out.append(self.cpu_report(span))
         res = self.resources()
         if res:
             out.append(res)
@@ -2382,6 +2410,100 @@ class PerfProbe:
 
 class RelativeWindow:
     """Отдельное окно «релатив»: 3 машины впереди по трассе, вы, 3 позади."""
+    NATIVE_PANEL = 0
+
+    def native_eligible(self):
+        m = self.main._m
+        if m.cfg.get("panel_renderer", "rust") != "rust":
+            self._native_panel_failed = False
+            return False
+        sx,sy = stretch_get(m.cfg,self.ON)
+        return (os.name=="nt" and m.locked and self.top.winfo_viewable() and not m.hid(self.ON)
+                and not getattr(self,"_native_panel_failed",False)
+                and 0 < self.width*sx <= 2400 and 0 < self.height*sy <= 1800
+                and (self.NATIVE_PANEL in (8,9,10,11) or (sx,sy)==(1.,1.)))
+
+    def stop_native_panel(self):
+        native = getattr(self, "_native_panel", None)
+        if native is None:
+            return
+        native.hide_panel(self.NATIVE_PANEL)
+        self._native_panel = None
+        self._sig = None
+        m = self.main._m
+        if self.ON=="radar":
+            self._radar_key = None
+            self._ws_alpha = None
+            self.top.attributes("-alpha",0.0)
+            self.canvas.back_want = True
+        else:
+            m.apply_op(self.top, self.canvas, m.hid(self.ON) or not m.cfg.get(self.ON, True),
+                       m.op(self.ON, m.cfg["alpha"]))
+
+    def draw_native_panel(self, frame):
+        if not self.native_eligible():
+            return False
+        m, canvas = self.main._m, self.canvas
+        try:
+            native = getattr(self, "_native_panel", None)
+            now = time.monotonic()
+            if native is None:
+                native = getattr(m, "_native_panel_host", None)
+                if native is None or not native.alive():
+                    if not m.native_renderer_ready():
+                        return False
+                    if native is not None:
+                        native.close()
+                    m._native_panel_host = native = NativeMap(os.path.join(HERE, RENDERER_FILE))
+                self._native_panel = native
+                self._native_panel_since = now
+            last_frame = native.panel_frames.get(self.NATIVE_PANEL, 0)
+            if not native.alive() or now - max(self._native_panel_since, last_frame) > 3:
+                raise OSError("нет кадров от Rust")
+            commands = _PanelRec()
+            commands.back = canvas.back
+            commands._back_alpha = getattr(canvas,"_back_alpha",1)
+            self.canvas = commands
+            try:
+                if self.ON=="radar":
+                    (self.draw_ir if self._ir else self.draw_canvas)(*frame)
+                else:
+                    self.draw(frame)
+            finally:
+                self.canvas = canvas
+            op = m.op(self.ON, m.cfg["alpha"])
+            mode = m.cfg.get("opacity_mode", "background" if m.cfg.get("op_bg_only", True) else "window")
+            bg_only = self.rounded and mode == "background"
+            background = (BG, HDR_BG, ROW_A, ROW_B, ME_BG, BORDER)
+            opacity = 255 if bg_only else round(op*255)
+            coverage = round(min(1.0,op/.94)*255) if bg_only else 255
+            if self.ON=="radar":
+                opacity = round(self._ws_alpha*255)
+                coverage = 255 if self._ir or not self.rounded else 87
+                background = (RADAR_BG,)
+            elif self.ON=="speedo":
+                background += (self.LBG,)
+            elif self.ON=="delta":
+                background += (self.DARK,)
+            size = self.width,self.height
+            sx,sy = stretch_get(m.cfg,self.ON)
+            if (sx,sy)!=(1.,1.):
+                size = max(40,round(self.width*sx)),max(30,round(self.height*sy))
+                commands.scale = (sx,sy)
+            native.submit_panel(self.NATIVE_PANEL,(self.top.winfo_rootx(),self.top.winfo_rooty()),
+                                size,opacity,commands,background,coverage)
+            if not last_frame:
+                return False
+            canvas.back_want = False
+            canvas.back_vis(False)
+            self.top.attributes("-alpha", 0.0)
+            return True
+        except (OSError, ValueError, RuntimeError, tk.TclError, struct.error, OverflowError) as err:
+            self.stop_native_panel()
+            self._native_panel_failed = True
+            print(f"{OVERLAY_NAMES[self.ON]}: возвращаю обычную отрисовку, Rust недоступен ({err})")
+            return False
+
     AHEAD, BEHIND = 3, 3
     POS, ON = ("rel_x", "rel_y"), "relative"        # ключи конфигурации: положение и «включено ли»
     COLS = [("pos", 2.6, "e"), ("num", 3.8, "e"), ("name", 16.0, "w"), ("irat", 13.5, "e"), ("gap", 7.0, "e"), ("tag", 4.4, "e")]
@@ -2490,7 +2612,14 @@ class RelativeWindow:
             x, y = int(self.main.cfg[self.POS[0]]), int(self.main.cfg[self.POS[1]])
         except (TypeError, ValueError, KeyError):
             return
-        nx, ny = max(bx, min(x, bx + bw - self.width)), max(by, min(y, by + bh - self.height))
+        # Before the first map Tk reports a 1x1 window. The canvas already has
+        # its final stretched size, also used by the native panel renderer.
+        width, height = self.width, self.height
+        try:
+            width, height = (int(float(self.canvas.cget(k))) for k in ("width","height"))
+        except (AttributeError,TypeError,ValueError,tk.TclError):
+            pass
+        nx, ny = max(bx, min(x, bx + bw - width)), max(by, min(y, by + bh - height))
         if (nx, ny) != (x, y):
             self.main.cfg[self.POS[0]], self.main.cfg[self.POS[1]] = nx, ny
             self.top.geometry(f"+{nx}+{ny}")
@@ -2657,6 +2786,7 @@ def wheel_warm(style, size):
 
 class PedalsWindow(RelativeWindow):
     """Окно ввода: передача, скорость, руль, график газа/тормоза, столбики педалей."""
+    NATIVE_PANEL = 8
     POS, ON = ("ped_x", "ped_y"), "pedals"
     SECONDS = 8.0                                   # сколько секунд показывает график
     THR, BRK, ABS, CLU = "#2ee26d", "#ff3b30", "#ffc107", "#4a90ff"
@@ -2704,10 +2834,13 @@ class PedalsWindow(RelativeWindow):
         now = time.monotonic()
         graph_tick = int(now * self.graph_w / self.seconds) if "graph" not in self.hide and self._graph_active else 0
         blink = int(now * 8) if inputs and self.led_h else 0
+        if getattr(self,"_native_panel",None) and not self.native_eligible():
+            self.stop_native_panel()
         sig = (ver if frame else 0, graph_tick, blink, self.main.locked)
         if sig != self._sig:
             self._sig = sig
-            self.draw(frame)
+            if not self.draw_native_panel(frame):
+                self.draw(frame)
 
     def draw(self, frame):
         m, c, W, H, u, R = self.main, self.canvas, self.width, self.height, self.u, self.R
@@ -2788,7 +2921,10 @@ class PedalsWindow(RelativeWindow):
                     hist.append(h)
             hist.reverse()
             self._graph_active = len(hist) >= 2
-            if len(hist) >= 2:
+            if len(hist)>=2 and isinstance(c,_PanelRec):
+                c.create_graph(gx0,gx1,gy1-2,gy1-gy0-4,(gx1-gx0)/self.seconds,t0,hist,
+                               colors=(self.THR,self.BRK,self.ABS,self.CLU))
+            elif len(hist) >= 2:
                 rate, height = (gx1 - gx0) / self.seconds, gy1 - gy0 - 4
                 bottom = gy1 - 2
                 gas, clutch, brakes = [], [], []
@@ -2861,6 +2997,12 @@ class PedalsWindow(RelativeWindow):
                 from PIL import ImageTk
                 size = max(24, self.wheel_d)
                 variant = (self.style, size)
+                if isinstance(c,_PanelRec):
+                    if getattr(self,"_sprite_key",None)!=variant:
+                        self._wheel_pixels = wheels.render(self.style,size,0).convert("RGBA").tobytes("raw","BGRA")
+                        self._sprite_key = variant
+                    c.create_sprite(x+r+2,cy,size,size,angle,self._wheel_pixels)
+                    return
                 if variant != getattr(self, "_wimg_variant", None):
                     self._wimg_variant, self._wimgs = variant, {}
                 key = int(round(angle)) % 360
@@ -2967,6 +3109,9 @@ class _Rec:
 
 
 class _PanelRec(_Rec):
+    back = None
+    _back_alpha = 1
+
     def delete(self, tag):
         if tag != "all":
             raise ValueError(f"Rust: выборочное удаление команды {tag} не поддерживается")
@@ -3765,6 +3910,7 @@ def ir_radar_blobs(W, H, cx, cy, ch, cw, items, rng, car_l=4.8):
 
 class RadarWindow(RelativeWindow):
     """Круглый радар: моя машина в центре, соперники вокруг. Прозрачный, пока рядом никого нет."""
+    NATIVE_PANEL = 11
     POS, ON = ("radar_x", "radar_y"), "radar"
     OWN_ALPHA = True                                  # прозрачностью управляет сам радар
     RANGES = (15, 20, 30, 40, 60, 80, 120)
@@ -3890,6 +4036,20 @@ class RadarWindow(RelativeWindow):
         if abs(self._alpha - target) < 0.01:
             self._alpha = target
         a = round(self._alpha * self.opf(), 2)
+        if a>0 and self.native_eligible():
+            self._ws_alpha = a
+            host = getattr(self,"_native_panel",None)
+            now = time.monotonic()
+            key = (ver,a,self._ir,rng,self.width,m.cfg.get("radar_arcs",True))
+            if (host and host.alive() and key==getattr(self,"_radar_key",None)
+                    and now-self._radar_sent<.25):
+                return
+            if self.draw_native_panel((me,items)):
+                self._radar_key,self._radar_sent = key,now
+                return
+            self._ws_alpha = None
+        elif getattr(self,"_native_panel",None):
+            self.stop_native_panel()
         # Keep the road visible through the disc without dimming the cars.
         if self.rounded and m.locked and not self._ir and a > 0:
             level = round(.34 * a, 3)
@@ -3963,11 +4123,21 @@ class RadarWindow(RelativeWindow):
         bgc, edge = RADAR_BG, "#2a3240"
         ch, cw = W * 0.19, W * 0.09                                  # моя машина (рисунок)
         blobs = ir_radar_blobs(W, W, cx, cy, ch, cw, items, rng, self.CAR_L)
-        if HAS_PIL:
-            self._img = radar_glow_image(c, W, bgc, blobs, getattr(self, "_img", None))
+        if isinstance(c,_PanelRec):
+            c.create_rectangle(0,0,W,W,fill=bgc,outline="")
+            for x0,x1,y0,y1,color,fx,fy,gain in blobs:
+                xa,xb = max(0,math.floor(x0)),min(W,math.ceil(x1))
+                ya,yb = max(0,math.floor(y0)),min(W,math.ceil(y1))
+                if xa<xb and ya<yb:
+                    mx = bytes(round(255*min(1.,fx(x+.5)*gain)) for x in range(xa,xb))
+                    my = bytes(round(255*min(1.,fy(y+.5))) for y in range(ya,yb))
+                    c.create_glow((xa+xb)/2,(ya+yb)/2,color,mx,my)
         else:
-            self._img = glow_image(c, W, W, bgc, blobs, 2)
-        c.create_image(0, 0, image=self._img, anchor="nw")
+            if HAS_PIL:
+                self._img = radar_glow_image(c, W, bgc, blobs, getattr(self, "_img", None))
+            else:
+                self._img = glow_image(c, W, W, bgc, blobs, 2)
+            c.create_image(0, 0, image=self._img, anchor="nw")
         c.create_rectangle(2, 2, W - 2, W - 2, fill="", outline=edge, width=2)
         if me is None:
             c.create_text(cx, cy + W * 0.32, text="радар", fill=DIM, font=self.main.small)
@@ -5301,72 +5471,6 @@ class SimpleWindow(RelativeWindow):
             if not self.NATIVE_PANEL or not self.draw_native_panel(frame):
                 self.draw(frame)
 
-    def native_eligible(self):
-        m = self.main._m
-        if m.cfg.get("panel_renderer", "rust") != "rust":
-            self._native_panel_failed = False
-            return False
-        return (os.name == "nt" and m.locked and self.top.winfo_viewable() and not m.hid(self.ON)
-                and not getattr(self, "_native_panel_failed", False)
-                and 0 < self.width <= 2400 and 0 < self.height <= 1800
-                and stretch_get(m.cfg, self.ON) == (1.0, 1.0))
-
-    def stop_native_panel(self):
-        native = getattr(self, "_native_panel", None)
-        if native is None:
-            return
-        native.hide_panel(self.NATIVE_PANEL)
-        self._native_panel = None
-        self._sig = None
-        m = self.main._m
-        m.apply_op(self.top, self.canvas, m.hid(self.ON) or not m.cfg.get(self.ON, True),
-                   m.op(self.ON, m.cfg["alpha"]))
-
-    def draw_native_panel(self, frame):
-        if not self.native_eligible():
-            return False
-        m, canvas = self.main._m, self.canvas
-        try:
-            native = getattr(self, "_native_panel", None)
-            now = time.monotonic()
-            if native is None:
-                native = getattr(m, "_native_panel_host", None)
-                if native is None or not native.alive():
-                    if not m.native_renderer_ready():
-                        return False
-                    if native is not None:
-                        native.close()
-                    m._native_panel_host = native = NativeMap(os.path.join(HERE, RENDERER_FILE))
-                self._native_panel = native
-                self._native_panel_since = now
-            last_frame = native.panel_frames.get(self.NATIVE_PANEL, 0)
-            if not native.alive() or now - max(self._native_panel_since, last_frame) > 3:
-                raise OSError("нет кадров от Rust")
-            commands = _PanelRec()
-            self.canvas = commands
-            try:
-                self.draw(frame)
-            finally:
-                self.canvas = canvas
-            op = m.op(self.ON, m.cfg["alpha"])
-            mode = m.cfg.get("opacity_mode", "background" if m.cfg.get("op_bg_only", True) else "window")
-            bg_only = self.rounded and mode == "background"
-            background = (BG, HDR_BG, ROW_A, ROW_B, ME_BG, BORDER)
-            native.submit_panel(self.NATIVE_PANEL, (self.top.winfo_rootx(), self.top.winfo_rooty()), (self.width, self.height),
-                                255 if bg_only else round(op * 255), commands, background,
-                                round(min(1.0, op / .94) * 255) if bg_only else 255)
-            if not last_frame:
-                return False
-            canvas.back_want = False
-            canvas.back_vis(False)
-            self.top.attributes("-alpha", 0.0)
-            return True
-        except (OSError, ValueError, RuntimeError, tk.TclError) as err:
-            self.stop_native_panel()
-            self._native_panel_failed = True
-            print(f"{OVERLAY_NAMES[self.ON]}: возвращаю обычную отрисовку, Rust недоступен ({err})")
-            return False
-
     def me(self, frame):
         return next((c for c in frame["cars"] if c["player"]), None) if frame else None
 
@@ -5731,6 +5835,9 @@ class EngineerWindow(SimpleWindow):
             _,finished,detail,position = feedback
             tag = f"P{position}" if finished and position else "РАЗБОР" if finished else "ГОНКА"
             title = detail
+        training = getattr(r,"training_card",None)
+        if training and msg is training[0] and not active:
+            title,tag,rows = msg[2],"ПРАКТИКА",training[1]
         pit = getattr(r,"pit_card",None)
         if pit and msg is pit[0] and not active:
             title,tag,rows = msg[2],"ПИТ",pit[1]
@@ -5956,6 +6063,7 @@ class MicroWindow(SimpleWindow):
 
 
 class DeltaWindow(SimpleWindow):
+    NATIVE_PANEL = 10
     POS, ON = ("delta_x", "delta_y"), "delta"
     WIDTH, HEIGHT, HZ = 26.0, 7.0, 25
     VIEW_KEY = "delta_view"
@@ -6241,7 +6349,7 @@ class DeltaWindow(SimpleWindow):
         c.create_rectangle(min(mid, xe), cy - bh // 2, max(mid, xe), cy + bh // 2, fill=col, outline="")
         c.create_line(mid, cy - bh // 2 - 3, mid, cy + bh // 2 + 3, fill=FG, width=2)
 
-    def draw(self, frame):
+    def tick(self, frame, ver):
         m = getattr(self.main, "_m", self.main)
         native = bool(frame and frame.get("game") == "lmu" and "player_delta_best" in frame
                       and m.cfg.get("delta_ref", "best") == "best")
@@ -6249,6 +6357,13 @@ class DeltaWindow(SimpleWindow):
         if wait != getattr(m, "delta_wait", False):          # нет круга-эталона — окно полностью прозрачное
             m.delta_wait = wait
             m.set_alpha()
+            self._sig = None
+        if wait:
+            self.stop_native_panel()
+            return
+        super().tick(frame,ver)
+
+    def draw(self,frame):
         self.draw_view(frame)
 
     def draw_view(self, frame):
@@ -6360,6 +6475,7 @@ class ClockWindow(_TimeCard):
 
 class SpeedoWindow(SimpleWindow):
     """Спидометр: шесть видов — дуга, циферблат, тахометр, лента, цифровой, минимальный."""
+    NATIVE_PANEL = 9
     POS, ON = ("speedo_x", "speedo_y"), "speedo"
     WIDTH, HEIGHT, HZ = 12.0, 12.0, 30
     VIEW_KEY = "speedo_view"
@@ -6779,8 +6895,7 @@ class TyresWindow(SimpleWindow):
     def dims(self, view):
         return {"compact": (19.5, 12.4), "wear": (40.0, 6.65), "zones": (34.0, 16.8)}.get(view, (38.0, 12.0))
 
-    def draw_wear(self, c, wheels, width, height, rh):
-        per_lap = wear_tracker.per_lap()
+    def draw_wear(self, c, wheels, width, height, rh, per_lap):
         if not self.main.locked and per_lap is None:
             per_lap = DEMO_WEAR
         top = rh * 1.65
@@ -6789,7 +6904,7 @@ class TyresWindow(SimpleWindow):
         c.create_text(width - 14, height - rh * .45, text="остаток % и износ за круг", fill=DIM,
                       anchor="e", font=self.main.small)
 
-    def draw_compact(self, c, wh, W, H, rh):
+    def draw_compact(self, c, wh, W, H, rh, ir=False):
         """Машина сверху: четыре шины, внутри каждой температура, давление, остаток и тормоз."""
         m, cw = self.main, self.cw
         tw, th = int(cw * 7.2), int(rh * 4.9)
@@ -6804,20 +6919,24 @@ class TyresWindow(SimpleWindow):
             left = (i % 2 == 0)
             x0 = 12 if left else W - 12 - tw
             y0 = top + (i // 2) * (th + int(rh * 0.5))
-            col = _temp_color(w["temp"])
+            col = DIM if ir else _temp_color(w["temp"])
             c.create_rectangle(x0, y0, x0 + tw, y0 + th, fill="#0e131a", outline=col, width=3)
             # остаток протектора — вертикальная полоса по внешнему краю
-            pct = max(0.0, min(1.0, w["wear"]))
+            label = tread_label(w)
+            pct = max(0.0, min(1.0, w["wear"])) if label!="—" else 0.
             wc = "#2ee26d" if pct > 0.5 else "#ffc107" if pct > 0.25 else "#ff3b30"
             bw = max(4, int(cw * 0.5))
             ox = x0 + 5 if left else x0 + tw - 5 - bw
             c.create_rectangle(ox, y0 + 5, ox + bw, y0 + th - 5, fill=TRACK, outline="")
             c.create_rectangle(ox, y0 + th - 5 - (th - 10) * pct, ox + bw, y0 + th - 5, fill=wc, outline="")
             tx = x0 + tw // 2 + (bw // 2 + 2 if left else -(bw // 2 + 2))
+            if ir:
+                c.create_text(tx, y0+th//2, text=label, fill=wc if label!="—" else DIM, font=m.bold)
+                continue
             c.create_text(tx, y0 + int(th * 0.24), text=(f"{w['temp']:.0f}°" if w['temp'] else "—"), fill=col, font=self.f_mid)
             if w["press"]:
                 c.create_text(tx, y0 + int(th * 0.50), text=f"{w['press'] / 100.0:.2f}", fill=FG, font=m.small)
-            c.create_text(tx, y0 + int(th * 0.70), text=f"{pct * 100:.0f}%", fill=wc, font=m.small)
+            c.create_text(tx, y0 + int(th * 0.70), text=label, fill=wc if label!="—" else DIM, font=m.small)
             if w["brake"] > 0:
                 bcol = brake_color(w["brake"])
                 c.create_text(tx, y0 + int(th * 0.88), text=f"т{w['brake']:.0f}", fill=bcol, font=m.small)
@@ -6826,15 +6945,29 @@ class TyresWindow(SimpleWindow):
         m, rh, W = self.main, self.rh, self.width
         me = self.me(frame)
         wh = me.get("wheels") if me else None
+        ir = bool(wh and frame.get("game")=="iracing")
+        rates = None
+        if ir:
+            wh,rates = m._m.ir_tread.panel_data(frame,me)
+        elif self._view=="wear":
+            rates = wear_tracker.per_lap()
         comp = f"{compound_letter(me['front'])}/{compound_letter(me['rear'])}" if me and me.get("front") else ""
+        baseline = ir and any(w.get("wear_start_km") is not None for w in wh)
+        if ir and self._view in ("table","zones"):
+            c,_ = _card(self,"ОСТАТОК ШИН","исходно" if baseline else "" if rates else "замер")
+            return draw_ir_tread(c,10,int(rh*1.5),W-20,self.height-int(rh*1.5),wh,m.small,self.f_mid,DIM,TRACK,compact=self._view=="zones")
+        if baseline:
+            comp = "исходно"
+        elif ir and not rates and any(w.get("wear_known",True) for w in wh):
+            comp = ("замер · " + comp) if comp else "замер"
         c, cy = _card(self, {"compact": "ШИНЫ", "wear": "ИЗНОС ШИН", "zones": "ТЕМПЕРАТУРА И ОСТАТОК"}.get(self._view, "ШИНЫ И ТОРМОЗА"), comp)
         if not wh:
             c.create_text(W // 2, self.height // 2, text="жду данные шин", fill=DIM, font=m.small)
             return
         if self._view == "compact":
-            return self.draw_compact(c, wh, W, self.height, rh)
+            return self.draw_compact(c, wh, W, self.height, rh, ir)
         if self._view == "wear":
-            return self.draw_wear(c, wh, W, self.height, rh)
+            return self.draw_wear(c, wh, W, self.height, rh, rates)
         if self._view == "zones":
             top = int(rh * 1.65)
             return draw_tyre_zones(c, 14, top, W - 28, self.height - top - 4, wh, m.small, FG,
@@ -6848,12 +6981,13 @@ class TyresWindow(SimpleWindow):
             c.create_text(x0, y0 + int(rh * 1.0), text=(f"{w['temp']:.0f}°" if w['temp'] else "—"), fill=_temp_color(w["temp"]), anchor="w", font=self.f_mid)
             if w["press"]:
                 c.create_text(x0 + cw2 - 16, y0 + int(rh * 1.0), text=f"{w['press'] / 100.0:.2f} бар", fill=FG, anchor="e", font=m.small)
-            pct = max(0.0, min(1.0, w["wear"]))
+            label = tread_label(w)
+            pct = max(0.0, min(1.0, w["wear"])) if label!="—" else 0.
             wc = "#2ee26d" if pct > 0.5 else "#ffc107" if pct > 0.25 else "#ff3b30"
             by = y0 + int(rh * 1.65)
             c.create_rectangle(x0, by, x0 + cw2 - 16, by + int(rh * 0.3), fill=TRACK, outline="")
             c.create_rectangle(x0, by, x0 + (cw2 - 16) * pct, by + int(rh * 0.3), fill=wc, outline="")
-            c.create_text(x0, y0 + int(rh * 2.25), text=f"остаток {pct * 100:.0f}%", fill=DIM, anchor="w", font=m.small)
+            c.create_text(x0, y0 + int(rh * 2.25), text=f"остаток {label}", fill=DIM, anchor="w", font=m.small)
             if w["brake"] > 0:
                 bcol = brake_color(w["brake"])
                 c.create_text(x0, y0 + int(rh * 2.95), text=f"тормоз {w['brake']:.0f}°", fill=bcol, anchor="w", font=m.small)
@@ -7945,11 +8079,20 @@ class Overlay:
         if PROFILE:
             self.perf = PerfProbe(PROFILE_GAME)
             self.perf.root = self.root
+            self.perf.overlay = self
             for w in self.subs:
                 nm = type(w).__name__
+                if getattr(w,'NATIVE_PANEL',0):
+                    original = w.draw_native_panel
+                    measured = self.perf.wrap(nm+".rust",original)
+                    w.draw_native_panel = lambda frame,w=w,measured=measured: w.native_eligible() and measured(frame)
                 for meth in ("draw", "draw_ir"):
                     if hasattr(w, meth):
-                        setattr(w, meth, self.perf.wrap(nm + ("" if meth == "draw" else ".ir"), getattr(w, meth)))
+                        base = getattr(w,meth)
+                        timed = self.perf.wrap(nm + ("" if meth == "draw" else ".ir"),base)
+                        def draw_timed(*args,w=w,base=base,timed=timed,**kwargs):
+                            return (base if isinstance(w.canvas,_PanelRec) else timed)(*args,**kwargs)
+                        setattr(w,meth,draw_timed)
             self.draw = self.perf.wrap("Стендинг (Overlay.draw)", self.draw)
             print("Замер скорости включён: отчёт каждые 10 с в logs/perf-*.log")
         r.update_idletasks()
@@ -8101,6 +8244,9 @@ class Overlay:
                       self.op("standings", base), lambda: setattr(self, "_sig", None))
         for w in self.subs:
             if not getattr(w, "OWN_ALPHA", False):
+                if getattr(w,"_native_panel",None) and w.native_eligible() and self.cfg.get(w.ON,True):
+                    w._sig = None
+                    continue
                 hidden = self.hid(w.ON) or not self.cfg.get(w.ON, True)
                 self.apply_op(w.top, w.canvas, hidden, self.op(w.ON, base), lambda w=w: setattr(w, "_sig", None))
 
@@ -8378,12 +8524,11 @@ class Overlay:
             profile = frame.get("ir_profile") if frame.get("game") == "iracing" and frame.get("track") != "DEMO TRACK" else None
             if profile and profile != getattr(self, "_ir_profile_saved", None):
                 d = os.path.join(os.path.dirname(os.path.abspath(__file__)), "logs")
-                os.makedirs(d, exist_ok=True)
-                path = os.path.join(d, "iracing-profile.json")
-                with open(path + ".overlay.tmp", "w", encoding="utf-8") as f:
-                    json.dump(dict(profile, t=int(time.time())), f, ensure_ascii=False)
-                os.replace(path + ".overlay.tmp", path)
-                self._ir_profile_saved = profile
+                from yassno_ir_schedule import save_rating
+                if time.monotonic() >= getattr(self,"_ir_retry",0):
+                    self._ir_retry = time.monotonic()+3
+                    if save_rating(d,profile):
+                        self._ir_profile_saved = profile
             me = next((c for c in frame["cars"] if c["player"]), None)
             if not me or not frame.get("track"):
                 return
@@ -8565,9 +8710,13 @@ class Overlay:
                 d = None
             g = int(inp.get("gear", 0) or 0)
             rnd = lambda v, n=2: round(v, n) if isinstance(v, (int, float)) else None
-            wheels = [{key: wheel.get(key) for key in ("wear", "brake", "temp", "temps", "press")}
-                      | {"wear_known": wheel.get("wear_known", True)} for wheel in (me.get("wheels") or ())[:4]]
-            return {"wheels": wheels, "tyre_loss": wear_tracker.per_lap(), "fuel": rnd(me.get("fuel"), 1), "avg": rnd(d.get("avg")) if d else None, "last": rnd(d.get("last")) if d else None,
+            if frame.get("game")=="iracing":
+                source,loss = self.ir_tread.panel_data(frame,me)
+            else:
+                source,loss = me.get("wheels") or (),wear_tracker.per_lap()
+            wheels = [{key: wheel.get(key) for key in ("wear", "brake", "temp", "temps", "press", "wear_estimated", "wear_start_km")}
+                      | {"wear_known": wheel.get("wear_known", True)} for wheel in source[:4]]
+            return {"wheels": wheels, "tyre_loss": loss, "fuel": rnd(me.get("fuel"), 1), "avg": rnd(d.get("avg")) if d else None, "last": rnd(d.get("last")) if d else None,
                     "laps_fuel": rnd(d.get("laps_fuel"), 1) if d else None, "add": rnd(d.get("add"), 1) if d else None,
                     "delta": rnd(getattr(delta_tracker, "delta", None)), "spd": int((me.get("speed") or 0) * 3.6),
                     "gear": "R" if g < 0 else "N" if g == 0 else str(g),
@@ -9792,6 +9941,8 @@ class Overlay:
                     self.radio.recording = recorder.data if same and self.cfg.get("stats",True) else None
                     self.radio.pilot = getattr(self.live_engineer,"pilot",None) if same else None
                     self.radio.race_intel = self.intel
+                    self.radio.practice_reference = (self.ir_tread.reference if valid and valid.get("game")=="iracing"
+                                                     and getattr(self.ir_tread,"available",False) else None)
                     self.radio.tick(self.cfg, valid, fuel_calc, time.monotonic())
                     if self.cfg.get("radio_enabled") and valid:
                         self.radio_enabled.update_contact(valid, time.monotonic())

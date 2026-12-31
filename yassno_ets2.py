@@ -480,6 +480,22 @@ def wheel_name(device):
     return (_direct.names.get(device) if _direct else None) or f"DI-{device & 0xffff:04X}"
 
 
+def wheel_connected(device):
+    if device<16:
+        info = _JoyInfoEx()
+        info.dwSize = ctypes.sizeof(info)
+        info.dwFlags = 0x80
+        return ctypes.windll.winmm.joyGetPosEx(device,ctypes.byref(info))==0
+    direct = _DirectButtons()
+    try:
+        direct.read((device,))
+        return device in direct.devices
+    finally:
+        for key in list(direct.devices):
+            direct.drop(key)
+        direct.call(direct.api,2)
+
+
 def joy_state(ids=None):
     """{(id, номер кнопки)} нажатых кнопок джойстиков/рулей. Только Windows."""
     out = set()

@@ -300,6 +300,43 @@ def training_notes(sessions, length):
     return notes
 
 
+def training_trend(matches, length):
+    """One vote per practice, even with multiple losses in the same family."""
+    practices = [d for d in matches if d.get("kind")=="PRACTICE" or
+                 d.get("kind")=="TEST" and d.get("game")=="iracing"][:5]
+    closed = []
+    votes = {}
+    pace = []
+    for i,d in enumerate(practices):
+        for (dist,cue),info in training_notes([d],length).items():
+            if info["status"]=="done":
+                closed.append((dist,cue))
+            elif not any(k==cue and abs(dist-x)<=40 for x,k in closed):
+                votes.setdefault(cue,set()).add(i)
+        laps = [r["time"] for r in d.get("laps") or [] if clean_race_lap(r) and not r.get("out")]
+        if len(laps)>=3:
+            pace.append(median(laps))
+    result = {}
+    if len(pace)>=2:
+        result["delta"] = round(pace[0]-pace[1],3)
+    cue = max((k for k in votes if 0 in votes[k]),key=lambda k:len(votes[k]),default=None)
+    if cue and len(votes[cue])>=2:
+        word,label = (("traingas","Выход из поворотов") if cue=="gas" else
+                      ("trainline","Прохождение поворотов") if cue in ("wide","apex","carry") else
+                      ("trainbrake","Торможение"))
+        result.update(cue=cue,word=word,label=label,count=len(votes[cue]))
+    return result
+
+
+def trend_rows(trend):
+    rows = []
+    if trend.get("cue"):
+        rows.append(("Фокус",trend["label"]+" · "+str(trend["count"])+" трен."))
+    if "delta" in trend:
+        rows.append(("Темп к прошлой",f"{trend['delta']:+.2f} с/круг".replace(".",",")))
+    return rows
+
+
 def matching_sessions(sessions, selected):
     key = pilot_key(selected)
     if not key:
@@ -398,6 +435,7 @@ def pilot_memory(sessions, selected):
         losses = [median(col)-min(col) for col in zip(*sectors)]
         profile["sectors"] = losses
     profile["training"] = training
+    profile["trend"] = training_trend(matches,key[3])
     active = [(k,v) for k,v in training.items() if v["status"]=="open"]
     if active:
         (dist,cue),info = max(active,key=lambda item:item[1]["count"])
@@ -430,7 +468,7 @@ def read_pilot(folder,frame,me,training=False):
         notes = training_notes([d for d in matches if d.get("pilot_turns")][:12],frame["track_len"])
         if not notes:
             notes = coach.archived_cues(((d["_tel_folder"],d) for d in matches[:12]),frame["track_len"])
-        return {"training":notes}
+        return {"training":notes,"trend":training_trend(matches,frame["track_len"])}
     return pilot_memory(sessions(),selected)
 
 
@@ -464,6 +502,7 @@ def profile_rows(p):
         rows.append(("Повторная потеря",f"≈ {dist} м от старта   ·   {ACTIONS.get(cue,cue)}   ·   отметок {count}"))
     if p.get("errors"):
         rows.append(("Отмеченные ошибки",f"Вылеты или аннулирование на {p['errors']} кр."))
+    rows.extend(trend_rows(p.get("trend",{})))
     solved = [(k,v) for k,v in p.get("training",{}).items() if v["status"]=="done"]
     if solved:
         from yassno_coach import ACTIONS

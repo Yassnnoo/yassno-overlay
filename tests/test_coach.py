@@ -13,6 +13,36 @@ class Coaching(unittest.TestCase):
         self.c.number = self.car["laps"]
         self.c.focus = ((500,700,860),"gas",10)
 
+    def test_adjacent_requires_new_confirmed_loss(self):
+        self.armed()
+        a = self.c.focus[:2]
+        b = ((1000,1110,1250),"brake")
+        self.assertEqual(self.c.tick(self.frame,self.car,0,True),"coach.gas")
+        self.c.losses = [{a:.4,b:.25}]
+        self.assertEqual(self.c.choose({a:.4,b:.25}),b)
+        self.car.update(laps=2,lap_dist=800)
+        self.armed()
+        self.c.samples = []
+        self.c.focus = (*b,8.)
+        self.c.deltas[b] = (.25,None)
+        self.assertIsNone(self.c.tick(self.frame,self.car,29.6,True))
+        self.c.deltas[b] = (.19,None)
+        self.assertIsNone(self.c.tick(self.frame,self.car,30,True))
+        self.c.deltas[b] = (.25,None)
+        self.assertIsNone(self.c.tick(self.frame,self.car,30,False))
+        self.assertEqual(self.c.tick(self.frame,self.car,30.2,True),"coach.brake")
+        self.assertFalse(self.c.extra_tip(a,.4,3))
+        self.assertFalse(self.c.extra_tip(b,.4,3))
+
+    def test_reaction_yields_to_corner_and_tip(self):
+        self.armed()
+        self.assertFalse(self.c.room_for_reaction(self.frame,self.car))
+        self.c.zones = [self.c.focus[0]]
+        self.c.focus = None
+        self.assertFalse(self.c.room_for_reaction(self.frame,self.car))
+        self.car["lap_dist"] = 900
+        self.assertTrue(self.c.room_for_reaction(self.frame,self.car))
+
     def test_out_lap_and_pit_return(self):
         for sim in ("rf2","lmu","iracing"):
             self.frame["game"] = sim
@@ -67,6 +97,13 @@ class Coaching(unittest.TestCase):
                     if key:
                         tips.append((n,key))
             self.assertEqual(tips,[(4,"coach.brake")])
+
+    def test_prior_clean_reference(self):
+        self.c.reference = Trace(self.samples(False))
+        self.c.samples = self.samples(True)
+        self.c.ready = True
+        self.c.finish(1500)
+        self.assertEqual(self.c.focus[1],"brake")
 
     def test_repeat_with_clean_lap_between(self):
         for early in (False,True,False,True):

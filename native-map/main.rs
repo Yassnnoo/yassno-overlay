@@ -112,6 +112,9 @@ extern "system" {
     fn GdipSetPenEndCap(pen: Handle, cap: i32) -> i32;
     fn GdipSetPenLineJoin(pen: Handle, join: i32) -> i32;
     fn GdipDeletePen(pen: Handle) -> i32;
+    fn GdipDrawArc(g: Handle, pen: Handle, x:f32, y:f32, w:f32, h:f32, start:f32, extent:f32) -> i32;
+    fn GdipSetPenDashArray(pen: Handle, dash: *const f32, count:i32) -> i32;
+    fn GdipDrawImagePoints(g:Handle, image:Handle, pts:*const PointF, count:i32) -> i32;
     fn GdipDrawLines(graphics: Handle, pen: Handle, pts: *const PointF, count: i32) -> i32;
     fn GdipDrawPolygon(graphics: Handle, pen: Handle, pts: *const PointF, count: i32) -> i32;
     fn GdipFillPolygon(graphics: Handle, brush: Handle, pts: *const PointF, count: i32, mode: i32) -> i32;
@@ -229,9 +232,93 @@ impl Painter {
     }
 
     fn draw(&mut self, graphics: Handle, mut data: &[u8]) -> Option<()> {
+        // Tk canvas.scale moves text and sprite centres without distorting the glyphs or wheel.
+        let (mut sx,mut sy) = (1.0,1.0);
         while !data.is_empty() {
             let kind = data.read_u8()?;
+            if kind==12 {
+                sx = data.read_f32()?;
+                sy = data.read_f32()?;
+                if !(0.4..=6.0).contains(&sx) || !(0.4..=6.0).contains(&sy) { return None; }
+                continue;
+            }
             let fill = data.read_u32()?;
+            if kind == 9 || kind == 11 {
+                let x = data.read_f32()?;
+                let y = data.read_f32()?;
+                let w = data.read_u16()? as usize;
+                let h = data.read_u16()? as usize;
+                if w == 0 || h == 0 || w > 2400 || h > 1800 { return None; }
+                let angle = data.read_f32()?.to_radians();
+                let mut pixels = if kind == 9 {
+                    data.take_bytes(w*h*4)?.to_vec()
+                } else {
+                    let mx = data.take_bytes(w)?.to_vec();
+                    let my = data.take_bytes(h)?;
+                    let mut pixels = Vec::with_capacity(w*h*4);
+                    for &a in my {
+                        for &b in &mx {
+                            let alpha = (a as u32*b as u32/255)<<24;
+                            pixels.extend_from_slice(&((fill & 0xffffff) | alpha).to_le_bytes());
+                        }
+                    }
+                    pixels
+                };
+                let (s,c) = angle.sin_cos();
+                let corner = |dx:f32, dy:f32| PointF{x:x*sx+dx*c-dy*s,y:y*sy+dx*s+dy*c};
+                let (u,v) = if kind==11 {(w as f32*sx/2.,h as f32*sy/2.)} else {(w as f32/2.,h as f32/2.)};
+                let corners = [corner(-u,-v),corner(u,-v),corner(-u,v)];
+                unsafe {
+                    let mut image = null_mut();
+                    if GdipCreateBitmapFromScan0(w as i32,h as i32,w as i32*4,0x26200A,
+                                                 pixels.as_mut_ptr(), &mut image)!=0 { return None; }
+                    let status = GdipDrawImagePoints(graphics,image,corners.as_ptr(),3);
+                    GdipDisposeImage(image);
+                    if status!=0 { return None; }
+                }
+                continue;
+            }
+            if kind == 10 {
+                let brake = data.read_u32()?;
+                let abs = data.read_u32()?;
+                let clutch = data.read_u32()?;
+                let x0 = data.read_f32()?;
+                let x1 = data.read_f32()?;
+                let bottom = data.read_f32()?;
+                let height = data.read_f32()?;
+                let rate = data.read_f32()?;
+                let count = data.read_u16()? as usize;
+                if count<2 || x1<x0 || !x0.is_finite() || !x1.is_finite() { return None; }
+                let mut gas = Vec::with_capacity(count);
+                let mut brakes = Vec::with_capacity(count);
+                let mut cl = Vec::with_capacity(count);
+                let mut show_clutch = false;
+                let mut active = false;
+                let mut runs = Vec::new();
+                for i in 0..count {
+                    let x = (x0 + data.read_f32()?*rate).trunc().clamp(x0,x1);
+                    let point = |value:f32| PointF{x:x*sx,y:(bottom-value*height).trunc()*sy};
+                    gas.push(point(data.read_f32()?));
+                    let value = data.read_f32()?;
+                    let pedal = data.read_f32()?;
+                    show_clutch |= pedal>0.02;
+                    cl.push(point(pedal));
+                    let on = data.read_u8()? != 0;
+                    if i>0 && active!=on {
+                        brakes.push(point(value));
+                        runs.push((active,std::mem::take(&mut brakes)));
+                    }
+                    active = on;
+                    brakes.push(point(value));
+                }
+                self.shape(graphics,1,fill,0,2.,&gas);
+                if show_clutch { self.shape(graphics,1,clutch,0,2.,&cl); }
+                runs.push((active,brakes));
+                for (on,run) in runs {
+                    if run.len()>1 { self.shape(graphics,1,if on {abs} else {brake},0,2.,&run); }
+                }
+                continue;
+            }
             if kind == 5 || kind == 6 {
                 let x = data.read_f32()?;
                 let y = data.read_f32()?;
@@ -243,7 +330,7 @@ impl Painter {
                     .map(|pair| u16::from_le_bytes([pair[0], pair[1]])).collect::<Vec<_>>();
                 let text: Vec<u16> = data.take_bytes(count * 2)?.chunks_exact(2)
                     .map(|pair| u16::from_le_bytes([pair[0], pair[1]])).collect();
-                self.text(graphics, &text, family, size, weight, anchor, x, y, fill);
+                self.text(graphics, &text, family, size, weight, anchor, x*sx, y*sy, fill);
                 continue;
             }
             let outline = data.read_u32()?;
@@ -251,8 +338,9 @@ impl Painter {
             let count = data.read_u16()? as usize;
             if count % 2 != 0 || count < 4 { return None; }
             let mut points = Vec::with_capacity(count / 2);
-            for _ in 0..count / 2 {
-                points.push(PointF { x: data.read_f32()?, y: data.read_f32()? });
+            for i in 0..count / 2 {
+                let (x,y) = (data.read_f32()?,data.read_f32()?);
+                points.push(if kind==7 && i==2 {PointF{x,y}} else {PointF{x:x*sx,y:y*sy}});
             }
             self.shape(graphics, kind, fill, outline, width, &points);
         }
@@ -302,7 +390,7 @@ impl Painter {
         let (x, y) = (first.x, first.y);
         let (w, h) = ((pts[1].x - x).max(0.0), (pts[1].y - y).max(0.0));
         unsafe {
-            if kind != 1 && fill != 0 {
+            if kind != 1 && kind != 8 && fill != 0 {
                 let mut brush = null_mut();
                 if GdipCreateSolidFill(fill, &mut brush) == 0 {
                     match kind {
@@ -314,7 +402,7 @@ impl Painter {
                     GdipDeleteBrush(brush);
                 }
             }
-            let color = if kind == 1 { fill } else { outline };
+            let color = if kind == 1 || kind == 8 { fill } else { outline };
             if color != 0 {
                 let mut pen = null_mut();
                 if GdipCreatePen1(color, width, PIXEL, &mut pen) == 0 {
@@ -324,6 +412,11 @@ impl Painter {
                         GdipSetPenLineJoin(pen, 2);
                     }
                     match kind {
+                        7 if pts.len()==3 => GdipDrawArc(graphics,pen,x,y,w,h,-pts[2].x,-pts[2].y),
+                        8 => {
+                            GdipSetPenDashArray(pen,[3.0,4.0].as_ptr(),2);
+                            GdipDrawLines(graphics,pen,pts.as_ptr(),pts.len() as i32)
+                        },
                         1 => GdipDrawLines(graphics, pen, pts.as_ptr(), pts.len() as i32),
                         2 => GdipDrawPolygon(graphics, pen, pts.as_ptr(), pts.len() as i32),
                         3 => GdipDrawRectangle(graphics, pen, x, y, w, h),
@@ -532,6 +625,25 @@ mod tests {
                 assert_eq!(bits[offset], 255);
                 s.render(&mut p, &[], &[]).unwrap();
                 assert_eq!(*s.bits.add(offset), 0);
+                let mut scaled = vec![12];
+                scaled.extend(1f32.to_le_bytes());
+                scaled.extend(0.747f32.to_le_bytes());
+                scaled.extend(line(0xFFFF_FFFF,[4.,40.,55.,40.]));
+                s.render(&mut p,&[],&scaled).unwrap();
+                assert_eq!(*s.bits.add((30*64+22)*4+3),255);
+                assert_eq!(*s.bits.add((40*64+22)*4+3),0);
+                let mut glow = vec![11];
+                glow.extend(0xffff0000u32.to_le_bytes());
+                glow.extend(25f32.to_le_bytes());
+                glow.extend(25f32.to_le_bytes());
+                glow.extend(8u16.to_le_bytes());
+                glow.extend(8u16.to_le_bytes());
+                glow.extend(0f32.to_le_bytes());
+                glow.extend([255u8;16]);
+                s.render(&mut p,&[],&glow).unwrap();
+                assert_eq!(*s.bits.add((25*64+25)*4+2),255);
+                glow.pop();
+                assert!(s.render(&mut p,&[],&glow).is_none());
             }
             GdiplusShutdown(token);
         }

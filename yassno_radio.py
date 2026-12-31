@@ -393,6 +393,8 @@ class Player:
                     if repeat or words[0].startswith(("battle","pitwin","pitmiss")):
                         continue
                 clip = self.last if repeat else library.choose(cfg, key, preview, defer=True)
+                if clip is None and key == "practice.slump" and not repeat:
+                    clip = library.choose(cfg, "reactions.bad_run", defer=True)
                 if clip is None and key == "lap.session_best" and not repeat:
                     clip = library.choose(cfg, "lap.personal_best", defer=True)
                 if clip is None or (clip.explicit and not cfg.get("radio_explicit")):
@@ -650,6 +652,10 @@ class TeamRadio:
         self.coach = coach.Practice()
         self.pits = PitCycle()
         self.pit_card = None
+        self.training_card = None
+        self.hello_until = 0
+        self.slump_until = 0
+        self.practice_record = None
         self.feedback_card = None
         self.coach_card = None
         self.detector = Detector()
@@ -722,6 +728,8 @@ class TeamRadio:
             return
         if (level > 2 and now < self.gate and key not in SHORT_EVENTS) or (level == 2 and now < self.last_event + 1.3):
             return
+        if key=="practice.hello" and now<self.hello_until and self.coach.incoming is None:
+            return
         del self.pending[key]
         repeat = key == "repeat"
         if repeat:
@@ -745,7 +753,7 @@ class TeamRadio:
         if key == "damage.spin" and self.calls.test_drive:
             self.cooldown[key] = now + 45
         if key.startswith("coach."):
-            # The coach owns the shared two-lap limit, including praise.
+            # The coach controls spacing by lap, corner and measured loss.
             self.cooldown[key] = now
             self.coach_card = self.coach.card if key!="coach.better" else None
             self.coach_returning = self.coach.returning
@@ -753,6 +761,14 @@ class TeamRadio:
                 title = "Этот поворот" if key=="coach.done" else "Следующий поворот"
                 self.caption = (7-level,key,title+" · "+self.coach_card[1])
                 self.until = now+4.5
+        if key=="practice.hello" and not repeat and self.coach.trend.get("word"):
+            from yassno_debrief import trend_rows
+            self.caption = (7-level,key,"Цель тренировки")
+            self.training_card = (self.caption,trend_rows(self.coach.trend))
+            self.until = now+6
+            if not (self.muted or cfg.get("radio_text")):
+                self.player.play(cfg,key,words=(self.coach.trend["word"],))
+            return
         report = self.pits.report
         if not repeat and key in ("pit.exit","pit.good","pit.bad") and report and self.elapsed<=report[0]:
             _,word,title,rows = report
@@ -957,6 +973,7 @@ class TeamRadio:
         if self.contact.plan is not None or self.contact.accepted:
             from types import SimpleNamespace
             source = SimpleNamespace(plan=self.contact.apply(self.contact.plan if self.contact.plan is not None else source.plan, me))
+        previous_best = getattr(self.detector,"best",None)
         events = self.detector.detect(frame, me, cfg, now, fuel, source)
         if kind=="RACE" and cfg.get("radio_cat_pit",True) and cfg.get("radio_mode",1)>=1:
             compare = self.detector.pit_compare
@@ -975,18 +992,46 @@ class TeamRadio:
         if kind=="RACE" and self.race_feedback(cfg,frame,me,now,events):
             return
         if kind in PRACTICE:
+            if (coach.coaching_session(frame) and "lap.personal_best" in events and previous_best
+                    and previous_best-me["best"]>=.15 and cfg.get("radio_cat_lap",True)):
+                self.practice_record = (now+28,self.detector.captions["lap.personal_best"])
             events = self.calls.practice(events, cue)
+            if "practice.slump" in events:
+                events.remove("practice.slump")
+                self.slump_until = now+10
             if coach.coaching_session(frame) and cfg.get("radio_cat_coach", True):
                 self.coach.load_memory(getattr(self,"stats_dir",None),frame,me)
+                if "practice.hello" in events and self.coach.loading:
+                    self.hello_until = now+.9
                 self.coach.resolve_turn = getattr(self,"resolve_turn",None)
+                self.coach.reference = (getattr(self,"practice_reference",None) if frame.get("game")=="iracing"
+                                        and not frame.get("wet") and not frame.get("rain") else None)
                 free = (not self.contact.mode and not events and not self.pending and not self.player.busy and not self.calls.ended
                         and not intel.in_lane(me) and now >= max(self.gate, self.until)
                         and cfg.get("radio_mode", 1) >= 1 and not self.muted)
                 tip = self.coach.tick(frame, dict(me, in_pits=True) if intel.in_lane(me) else me, now, free)
                 if tip:
                     events.append(tip)
+                    self.practice_record = None
+                    self.slump_until = 0
+                elif self.detector.bad_lap or self.calls.ended:
+                    self.practice_record = None
+                    self.slump_until = 0
+                elif self.practice_record and free and self.detector.quiet and self.coach.room_for_reaction(frame,me):
+                    expiry,caption = self.practice_record
+                    self.practice_record = None
+                    if now<expiry:
+                        self.detector.captions["lap.personal_best"] = caption
+                        self.coach.praise = None
+                        events.append("lap.personal_best")
+                elif (free and now < self.slump_until and self.detector.quiet
+                      and self.coach.room_for_reaction(frame,me)):
+                    self.slump_until = 0
+                    events.append("practice.slump")
             else:
                 self.coach = coach.Practice()
+                self.practice_record = None
+                self.slump_until = 0
             if intel.in_lane(me) or self.calls.ended:
                 allowed = {"practice.hello", "pit.speed"}
                 self.pending = {k:v for k,v in self.pending.items() if k in allowed}

@@ -553,6 +553,9 @@ def parse_ir_session(text):
             "track_id": int(tid) if tid.isdigit() else 0, "track_slug": _yget(wk, "TrackName"),
             "track_config": _yget(wk, "TrackConfigName"),
             "category": _yget(wk, "Category"),
+            "event_type": _yget(wk,"EventType"),
+            "series_id": int(_yfloat(wk,"SeriesID",0)),
+            "session_id": int(_yfloat(wk,"SubSessionID",0)) or int(_yfloat(wk,"SessionID",0)),
             "pit_limit": pit_limit,
             "track_len": tl * (1609.344 if "mi" in _yget(wk, "TrackLength").split()[-1:] else 1000.0),
             "air": _yfloat(wk, "TrackAirTemp"), "track_temp": _yfloat(wk, "TrackSurfaceTemp"),
@@ -572,10 +575,15 @@ def ir_profile(info):
         return None
     licence = str(driver.get("lic", "")).strip()
     rating = int(driver.get("irating", 0))
-    if rating <= 0 and not licence:
+    if (rating<=1 or re.fullmatch(r"R\s*0[.,]01",licence,re.I)
+            or info.get("session_id",0)<=0 or info.get("series_id",0)<=0
+            or "test" in info.get("event_type","").lower()
+            or any("offline test" in s.get("type","").lower() for s in info.get("sessions",()))):
         return None
-    return {"user_id": user_id, "name": driver.get("name", ""), "irating": rating,
-            "licence": licence, "category": info.get("category", "")}
+    match = re.fullmatch(r"(R|D|C|B|A|PRO|P|WC|PRO/WC)\s*([0-4][.,]\d{2})",licence,re.I)
+    sr = f"{match[1].upper()} {match[2].replace(',', '.')}" if match else None
+    return {"user_id":user_id,"irating":rating,"licence":sr,"category":info.get("category",""),
+            "series_id":info["series_id"],"session_id":info["session_id"]}
 
 
 def read_ir_session_info():
@@ -874,7 +882,12 @@ class IracingReader:
                 car["wheels"], car["tyre_wear"] = self._wheels(f)
                 car["ir_incidents"] = int(f("PlayerCarMyIncidentCount",0,0))
                 car["ir_compound"] = int(f("PlayerTireCompound",0,-1))
-                if all(t+"TiresUsed" in V for t in ("LF","RF","LR","RR")):
+                corners = ("LF","RF","LR","RR")
+                if all(t+"speed" in V for t in corners):
+                    car["ir_wheel_speed"] = tuple(float(f(t+"speed",0,-1.)) for t in corners)
+                if all(t+"odometer" in V for t in corners):
+                    car["ir_tyre_m"] = tuple(float(f(t+"odometer",0,-1.)) for t in corners)
+                if all(t+"TiresUsed" in V for t in corners):
                     car["ir_sets"] = tuple(int(f(t+"TiresUsed")) for t in ("LF","RF","LR","RR"))
             out.append(car)
         if not out:

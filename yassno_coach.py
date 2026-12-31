@@ -232,9 +232,10 @@ def archived_cues(records, length):
 class Practice:
     """Match personal history to live evidence, keeping traces within this session."""
     def __init__(self):
-        self.number = self.best = self.focus = None
+        self.number = self.best = self.focus = self.reference = None
         self.resolve_turn = None
         self.loading = False
+        self.trend = {}
         self.incoming = None
         self.memory = {}
         self.recalled = set()
@@ -243,6 +244,8 @@ class Practice:
         self.gains = {}
         self.last_tip = None
         self.tip_count = 0
+        self.tip_laps = {}
+        self.refs = {}
         self.reset_run()
         self.last = -math.inf
         self.last_lap = -100
@@ -262,7 +265,9 @@ class Practice:
         def read():
             import yassno_debrief as db
             try:
-                self.incoming = db.read_pilot(folder,frame,me,training=True).get("training",{})
+                profile = db.read_pilot(folder,frame,me,training=True)
+                self.trend = profile.get("trend",{})
+                self.incoming = profile.get("training",{})
             except (OSError,ValueError,TypeError,KeyError,AttributeError,ArithmeticError):
                 self.incoming = {}
         threading.Thread(target=read,daemon=True,name="coach-history").start()
@@ -307,6 +312,10 @@ class Practice:
             else:
                 self.gains[key] = gain
 
+    def extra_tip(self, key, loss, number):
+        return (self.last_tip and self.tip_laps.get(self.last_tip[0]) == number-1
+                and loss >= .20 and number-self.tip_laps.get(key[0], -100) >= 3)
+
     def choose(self,current):
         candidates = []
         for key,loss in current.items():
@@ -316,11 +325,19 @@ class Practice:
                 if hits<2:
                     continue
             elif not hits and not info:
-                continue
+                # A clear pedal difference against a clean trace needs no second failure.
+                metres = self.deltas.get(key,(0,None))[1]
+                if not metres or metres<8 or loss < (.18 if self.refs.get(key[0]) is self.reference and self.reference else .35):
+                    continue
             # History breaks close calls. A substantially larger new loss still wins.
             bonus = min(.18,.06*info.get("count",0)) if info.get("status")=="open" else 0
-            candidates.append((loss+bonus,key))
-        return max(candidates)[1] if candidates else None
+            if bonus and self.trend.get("cue")==key[1]:
+                bonus += .03 if self.trend.get("delta",0)<-.05 else .08
+            # On the next lap, prefer a different confirmed loss over a repeat.
+            extra = (self.number is not None and self.number == self.last_lap
+                     and self.extra_tip(key,loss,self.number+1))
+            candidates.append((bool(extra),loss+bonus,key))
+        return max(candidates)[-1] if candidates else None
 
     def reset_run(self):
         self.gains.clear()
@@ -339,9 +356,11 @@ class Practice:
         lap = Trace(self.samples)
         self.praise = None
         if not self.best:
-            self.best = lap
-            self.zones = zones(lap)
-            self.refs = {z:lap for z in self.zones}
+            ref = self.reference
+            comparable = ref and abs(ref.length-length)<40 and .92*lap.time < ref.time < 1.05*lap.time
+            self.best = ref if comparable and ref.time < lap.time else lap
+            self.zones = zones(self.best)
+            self.refs = {z:self.best for z in self.zones}
         self.attach_memory()
         # Keep the distance gates fixed so moving the speed minimum cannot hide a repeat.
         current = {}
@@ -362,6 +381,9 @@ class Practice:
             if not self.streak and (z,cue) not in current:
                 self.focus = None
         choice = self.choose(current)
+        if (choice and self.streak and self.focus and choice[0]!=self.focus[0]
+                and current[choice]>=.20):
+            self.streak = 0
         if choice and not self.streak:
             z,cue = choice
             if not self.focus or self.focus[:2]!=choice:
@@ -383,6 +405,15 @@ class Practice:
         self.losses = self.losses[-1:]+[current]
         if lap.time < self.best.time:
             self.best = lap
+
+    def room_for_reaction(self, frame, me):
+        # Reserve time for the recording, radio cooldown and the next corner call.
+        d,length,speed = me.get("lap_dist"),frame.get("track_len"),me.get("speed")
+        if d is None or not length or not speed:
+            return not self.focus and not self.praise
+        if any(z[0]<=d<=z[2] or (z[0]-d)%length < 6*speed for z in getattr(self,"zones",())):
+            return False
+        return not self.focus or (self.focus[0][0]-d)%length > 30*speed
 
     def tick(self, frame, me, now, free):
         if not coaching_session(frame):
@@ -423,8 +454,14 @@ class Practice:
         if not self.samples or d > self.samples[-1][0]:
             x,z = me.get("coach_pos",me.get("pos")) or (0,0)
             self.samples.append((d,now,speed*3.6,inp.get('thr') or 0,inp.get('brk') or 0,x,z))
-        if not free or number-self.last_lap<2:
+        if not free or number <= self.last_lap:
             return
+        if number == self.last_lap+1:
+            if self.praise or not self.focus or now-self.last < 30:
+                return
+            key = self.focus[:2]
+            if not self.extra_tip(key,self.deltas.get(key,(0,None))[0],number):
+                return
         if abs(inp.get('steer') or 0)>.12 or (inp.get('brk') or 0)>.04:
             return
         if self.praise:
@@ -466,6 +503,7 @@ class Practice:
         self.returning = (zone,cue) in self.recalled
         self.tip_count = self.tip_count+1 if self.last_tip==(zone,cue) else 1
         self.last_tip = (zone,cue)
+        self.tip_laps[zone] = number
         return 'coach.'+cue
 
 

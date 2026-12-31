@@ -146,16 +146,20 @@ def scan():
     return packs, issues
 
 
-PACK_VERSION = '0.6.5'
+PACK_VERSION = '0.6.6'
 CATALOG = {
-    'pro': ('Pro-0.6.5.zip', 5252608, '02b020cc3e629595496fa8fec35b599a63f76c2d6f09e2a90d7afec390c37521'),
-    'katya': ('Katya-0.6.5.zip', 9542881, '32b7f7dce705aacd96ddcfb9102e23faaa98f4f9c295db27e1faca73443baffe'),
-    'pizdabol': ('Pizdabol-0.6.5.zip', 9532285, 'eed1165ae1d1faf41856c83ac7c3f0591526d5d45a4fd9b2ca91eb23fee7034d'),
+    'pro': ('Pro-0.6.6.zip', 5381885, 'cf6922d66d6bc17496bf3eedbabaa3ac883e4a590a241a8de3e8787b5449de3c'),
+    'katya': ('Katya-0.6.6.zip', 9688084, '618fb063fa15d209d54a4fab41dc1a07771e9d21bc23ca82660f4de5d5a65c8e'),
+    'pizdabol': ('Pizdabol-0.6.7.zip', 9803085, 'cdbaa4dd81123203cbaf08565ab465e15e552d4eaeecd6ba92853914faa1b82b'),
 }
 
 
 pending = set()
 download_errors = {}
+
+
+def pack_version(key):
+    return CATALOG[key][0].removesuffix(".zip").rsplit("-",1)[1]
 
 
 def needs_voice(key):
@@ -169,14 +173,33 @@ def needs_voice(key):
     if (pack.meta["id"] != key or pack.meta["author"] != "Yassno"
             or not re.fullmatch(r"[0-9]+[.][0-9]+[.][0-9]+", version)):
         return False
-    return tuple(map(int, version.split("."))) < tuple(map(int, PACK_VERSION.split(".")))
+    return tuple(map(int, version.split("."))) < tuple(map(int, pack_version(key).split(".")))
+
+
+_voice_locks = {key:threading.Lock() for key in CATALOG}
+
+
+def ensure_voice(key):
+    """Repair only a known official pack. Keep newer and custom installations."""
+    with _voice_locks[key]:
+        if needs_voice(key):
+            install_voice(key)
+            return
+        folder = voices_dir()/key
+        if folder.is_symlink():
+            return
+        pack = read_pack(folder)
+        if (pack.meta["id"],pack.meta["author"],pack.meta["version"])!=(key,"Yassno",pack_version(key)):
+            return
+        if inspect_pack(pack)[1] or any(not clip_path(folder,name).is_file()
+                                        for name in pack.meta.get("transcripts",{})):
+            install_voice(key)
 
 
 def sync_voices():
     for key in CATALOG:
         try:
-            if needs_voice(key):
-                install_voice(key)
+            ensure_voice(key)
             download_errors.pop(key, None)
         except Exception as exc:
             download_errors[key] = f"Не удалось обновить пакет ({type(exc).__name__}). Повторите вручную."
@@ -191,6 +214,12 @@ def start_downloads():
 
 def install_voice(key):
     filename, size, expected = CATALOG[key]
+    cached = voices_dir().parent/"voice-cache"/filename
+    if cached.is_file() and cached.stat().st_size==size:
+        with cached.open("rb") as stream:
+            if hashlib.sha256(stream.read()).hexdigest()==expected:
+                stream.seek(0)
+                return import_pack(stream,expected_id=key,update=True)
     url = "https://github.com/Yassnnoo/yassno-overlay/releases/download/voices-v1/" + filename
     with tempfile.TemporaryFile() as archive:
         digest = hashlib.sha256()
@@ -341,7 +370,7 @@ class Library:
     def variation(self, folder, words):
         """Rotate whole tactical calls while leaving the numeric prefix intact."""
         self.pending = None
-        if not words or not words[-1].startswith(("battle", "race", "pitwin", "pitmiss", "pitshort")):
+        if not words or not words[-1].startswith(("battle", "race", "pitwin", "pitmiss", "pitshort", "train")):
             return words
         key = words[-1]
         pack = self.load(folder)

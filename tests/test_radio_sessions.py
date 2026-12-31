@@ -15,6 +15,47 @@ class SessionTests(unittest.TestCase):
     def tick(self, t):
         self.r.tick(self.cfg, self.frame, Mock(), t)
 
+    def test_practice_slump(self):
+        for game,kind in (("lmu","PRACTICE"),("rf2","PRACTICE"),("iracing","PRACTICE"),("iracing","TEST")):
+            self.setUp()
+            self.frame.update(game=game,kind=kind,inputs=dict(thr=1,steer=0,brk=0))
+            self.me.update(best=80,in_pits=False,speed=50)
+            self.cfg["radio_cat_fuel"] = False
+            calls = []
+            for n,last in enumerate((83,83,83,83,83,83,83,82,83,83,83)):
+                self.me.update(laps=n,last=last)
+                self.tick(85*n+1)
+                if self.r.current=="practice.slump":
+                    calls.append(n)
+            self.assertEqual(calls,[4,10])
+
+    def test_testdrive_record_waits_for_straight(self):
+        self.frame.update(kind="TEST",game="iracing",game_phase=4,inputs=dict(thr=1,steer=0))
+        self.cfg["radio_cat_fuel"] = False
+        self.me.update(best=80,in_pits=False,speed=50)
+        self.tick(1)
+        self.me.update(laps=1,last=81)
+        self.tick(81)
+        self.me.update(laps=2,last=79,best=79)
+        self.frame["inputs"]["brk"] = .6
+        self.tick(160)
+        self.assertNotEqual(self.r.current,"lap.personal_best")
+        self.frame["inputs"]["brk"] = 0
+        self.tick(162)
+        self.assertEqual(self.r.current,"lap.personal_best")
+
+    def test_slump_interrupted(self):
+        for change in (dict(in_pits=True),dict(off_track=True),dict(local_yellow=True),dict(lap_invalid=True),dict(last=None)):
+            self.setUp()
+            self.frame.update(kind="PRACTICE",inputs=dict(thr=1,steer=0))
+            self.me.update(best=75,in_pits=False,speed=50)
+            for n in range(6):
+                car=dict(self.me,laps=n,last=78)
+                if n==3:
+                    car.update(change)
+                events=self.r.detector.detect(self.frame,car,self.cfg,n*78)
+                self.assertNotIn("practice.slump",events)
+
     def test_quali(self):
         for pack in ("pizdabol", "katya"):
             self.cfg["radio_pack"] = pack

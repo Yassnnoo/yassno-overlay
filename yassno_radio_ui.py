@@ -27,13 +27,14 @@ def crew_name(key):
     return CREW[crew_index(key)][1]
 
 
-def portrait(panel, index, size, circle=False):
+def portrait(panel, index, size, circle=False, *, height=None):
     from PIL import Image, ImageTk
     if not hasattr(panel, "_crew_sheet"):
         panel._crew_sheet = Image.open(Path(__file__).with_name("yassno_engineers.png"))
         panel._crew_cache = {}
     cache = panel._crew_cache
-    if (index, size, circle) not in cache:
+    key = index,size,circle,height
+    if key not in cache:
         sheet = panel._crew_sheet
         w, h = sheet.width / 4, sheet.height / 2
         x, y = index % 4 * w, index // 4 * h
@@ -45,8 +46,13 @@ def portrait(panel, index, size, circle=False):
             mask = Image.new("L", face.size)
             ImageDraw.Draw(mask).ellipse((0,0,face.width-1,face.height-1), fill=255)
             face.putalpha(mask)
-        cache[index, size, circle] = ImageTk.PhotoImage(face.resize((size,size), Image.Resampling.LANCZOS), master=panel.canvas)
-    return cache[index, size, circle]
+        image = face.resize((size,size), Image.Resampling.LANCZOS)
+        if height is not None:
+            # The scroll mirror shares one canvas, so the bitmap must fit the card itself.
+            top = min(size//4,max(0,(size-height-2)//2))
+            image = image.crop((0,top,size,min(size,top+height)))
+        cache[key] = ImageTk.PhotoImage(image,master=panel.canvas)
+    return cache[key]
 
 
 def preview_crew(panel, fg, dim, accent):
@@ -129,34 +135,44 @@ def preview_crew(panel, fg, dim, accent):
     c._crew_bindings=True
 
 
-def build(panel, side, wheel):
+def wheel_control(panel, wheel):
     v = panel.v
-    box = panel.card("Гоночный инженер", side)
+    class Binding(wheel):
+        def __init__(self, parent, key):
+            self.var = v[key]
+            super().__init__(parent, panel.game)
 
-    def row(widget):
-        widget.grid(row=panel.nr(box), column=0, columnspan=3, sticky="ew", pady=3)
-        return widget
+        def refresh(self, event=None):
+            pair = radio.button(self.var.get())
+            if pair:
+                from yassno_ets2 import wheel_name
+            self.label.configure(text=f"Устройство {wheel_name(pair[0])}  ·  Кнопка {pair[1]+1}" if pair else "Руль · кнопка не назначена")
+            self.assign.configure(text="Назначить с руля", state="normal")
+            self.clear.configure(state="normal" if pair else "disabled")
 
-    def choice(label, values, callback):
-        n = panel.lab(box, None, label)
-        item = ttk.Combobox(box, values=values, state="readonly", width=16)
-        item.grid(row=n, column=1, columnspan=2, sticky="ew", pady=3)
-        item.bind("<<ComboboxSelected>>", lambda _: callback(item.current()))
-        return item
+        def save(self, pair):
+            binding = f"{pair[0]}:{pair[1]}" if pair else ""
+            others = [v[k] for k in ("radio_contact","radio_mute","radio_repeat") if v[k] is not self.var]
+            self.refresh()
+            if binding and any(binding == var.get() for var in others):
+                self.label.configure(text="Эта кнопка уже занята в Team Radio")
+                return
+            self.var.set(binding)
+            self.refresh()
 
-    def toggle(label, key):
-        panel.tg(box, None, label, v["radio_" + key])
+    return Binding
 
 
-    panel._crew_index = crew_index(v["radio_pack"].get())
+def pack_controls(parent, selected):
+    """Follow the selected portrait while scanning the voice library in the background."""
     summaries = {}
     outdated = set()
     busy = set()
     errors = {}
     completed = queue.SimpleQueue()
 
-    def refresh():
-        key, name, _ = CREW[panel._crew_index]
+    def refresh(*_):
+        key, name, _ = CREW[crew_index(selected.get())]
         disabled = True
         if key not in packs.CATALOG:
             label, detail = "В разработке", "Озвучка пока недоступна"
@@ -165,7 +181,7 @@ def build(panel, side, wheel):
         elif key not in summaries:
             label, detail = "Проверка…", ""
         elif key in outdated:
-            label = "Обновить пакет фраз · " + packs.PACK_VERSION
+            label = "Обновить пакет фраз · " + packs.pack_version(key)
             detail = errors.get(key) or "Прежняя версия сохранится в резервной копии."
             disabled = False
         elif summaries[key]:
@@ -200,7 +216,7 @@ def build(panel, side, wheel):
             download.after(150, check_install)
 
     def start_install():
-        key = CREW[panel._crew_index][0]
+        key = CREW[crew_index(selected.get())][0]
         if key in busy or (summaries.get(key) is not None and key not in outdated):
             return
         busy.add(key)
@@ -209,40 +225,14 @@ def build(panel, side, wheel):
         if len(busy) == 1:
             download.after(150, check_install)
 
-    def select(index):
-        engineers.current(index)
-        if CREW[index][0] in packs.CATALOG:
-            v["radio_pack"].set(CREW[index][0])
-        panel._crew_index = max(0,index)
-        refresh()
-        panel.draw_preview()
-
-    panel.inspect_engineer = select
-    engineers = choice("Инженер", [name if key in packs.CATALOG else name+" · скоро" for key,name,_ in CREW], select)
-    engineers.current(panel._crew_index)
-    def choose_strategy():
-        app = panel.app
-        if not app.lts_available():
-            return
-        app.show_lts()
-        page = app.lts_page
-        view = page.race_view
-        if view.GAMES.get(view.game.get()) != app.selected:
-            view.game.set(next(name for name, key in view.GAMES.items() if key == app.selected))
-            view.game_changed()
-        page.show_section("strategy")
-
-    row(ttk.Button(box, text="Выбрать стратегию", style="Accent.TButton", command=choose_strategy))
-    panel.spin(box, None, "Потеря на пите, с", "st_pit_loss", 0, 3600)
-    row(ttk.Label(box, text="0 — из плана или по замеру в гонке. Вручную укажи общую потерю с обслуживанием.",
-                  style="Dim.TLabel", wraplength=286))
-    download = row(ttk.Button(box, command=start_install))
-    state = row(ttk.Label(box, style="Dim.TLabel", wraplength=275))
+    download = ttk.Button(parent,command=start_install)
+    download.pack(side="right")
+    state = ttk.Label(parent,style="CardDim.TLabel",wraplength=280)
+    state.pack(side="left",padx=(0,8))
+    token = selected.trace_add("write",refresh)
+    download.bind("<Destroy>",lambda _:selected.trace_remove("write",token),add="+")
     refresh()
-    toggle("Разрешить мат", "explicit")
-    panel.mcombo(box, "Разговорчивость", "radio_mode", width=16)
     results = queue.SimpleQueue()
-    devices = [""]
     def scan():
         waiting = packs.pending.copy()
         summary = {}
@@ -257,57 +247,13 @@ def build(panel, side, wheel):
                 summary[key] = f"{name}  ·  {pack.count} реплик"
             except (OSError, ValueError):
                 summary[key] = None
-        try:
-            names=radio.audio.outputs()
-        except Exception:
-            names=[]
-        results.put((summary,names,older,waiting))
-    box = panel.card("Звук и частота", side)
-    output = choice("Выход", [], lambda idx: v["radio_device"].set(devices[idx]))
-    percent = lambda val: f"{round(val)}%"
-    panel.slider(box, None, "Громкость", v["radio_volume"], 0, 100, percent)
-    panel.slider(box, None, "Частота", v["radio_frequency"], 0, 100, percent)
-    toggle("Рация для чистых записей", "fx")
-    panel.slider(box, None, "Сила эффекта", v["radio_strength"], 0, 100, percent)
-    box = panel.card("Категории сообщений", side)
-    for key, title in radio.CATEGORIES.items():
-        toggle(title, "cat_" + key)
-
-    class Binding(wheel):
-        def __init__(self, parent, key):
-            self.var = v[key]
-            super().__init__(parent, panel.game)
-
-        def refresh(self, event=None):
-            pair = radio.button(self.var.get())
-            if pair:
-                from yassno_ets2 import wheel_name
-            self.label.configure(text=f"Устройство {wheel_name(pair[0])}  ·  Кнопка {pair[1]+1}" if pair else "Руль · кнопка не назначена")
-            self.assign.configure(text="Назначить с руля", state="normal")
-            self.clear.configure(state="normal" if pair else "disabled")
-
-        def save(self, pair):
-            binding = f"{pair[0]}:{pair[1]}" if pair else ""
-            others = [v[k] for k in ("radio_contact","radio_mute","radio_repeat") if v[k] is not self.var]
-            self.refresh()
-            if binding and any(binding == var.get() for var in others):
-                self.label.configure(text="Эта кнопка уже занята в Team Radio")
-                return
-            self.var.set(binding)
-            self.refresh()
-
-    box = panel.card("Кнопки руля · Team Radio", side)
-    row(ttk.Label(box, text="Автоплан по истории машины и трассы. Без истории — после трёх чистых кругов.\nНажатие — сводка   ·   Двойное — меню\nВ меню нажимай для выбора, удерживай для ответа.\nНовый план — удерживай 1,2 с. Без ответа едем по старому.", wraplength=355))
-    for name, key in (("Связь с инженером","radio_contact"), ("Включить / выключить голос","radio_mute"), ("Повторить сообщение","radio_repeat")):
-        row(ttk.Label(box, text=name))
-        row(Binding(box, key))
-
+        results.put((summary,older,waiting))
 
     def poll():
         if results.empty():
-            output.after(200,poll)
+            download.after(200,poll)
             return
-        summary,names,older,waiting=results.get()
+        summary,older,waiting=results.get()
         errors.update(packs.download_errors)
         outdated.clear()
         outdated.update(older)
@@ -316,14 +262,11 @@ def build(panel, side, wheel):
         if waiting:
             def check_pending():
                 if waiting == packs.pending:
-                    output.after(350, check_pending)
+                    download.after(350, check_pending)
                 else:
                     threading.Thread(target=scan, daemon=True).start()
-                    output.after(200, poll)
-            output.after(350, check_pending)
-        devices[:] = [""] + [name for _, name in names]
-        output.configure(values=["По умолчанию"]+devices[1:])
-        name=v["radio_device"].get()
-        output.current(devices.index(name) if name in devices else 0)
+                    download.after(200, poll)
+            download.after(350, check_pending)
     threading.Thread(target=scan, daemon=True).start()
-    output.after(200,poll)
+    download.after(200,poll)
+    return download

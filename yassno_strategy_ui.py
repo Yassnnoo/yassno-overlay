@@ -122,21 +122,21 @@ class StrategyView(tk.Frame):
         pane = row(parent)
         pane.grid(row=index//4, column=index%4, sticky="ew", padx=(0, 12), pady=(2, 6))
         parent.columnconfigure(index%4, weight=1, uniform="args")
-        label(pane, title, True).pack(anchor="w")
+        self.ui.setting_tip(label(pane,title,True),title).pack(anchor="w")
         self.titles[key] = title
         var = self.settings[key] = tk.StringVar(self, default)
         if options:
             widget = ttk.Combobox(pane, textvariable=var, values=list(options.values()), state="readonly", width=13)
         else:
             widget = ttk.Entry(pane, textvariable=var, width=12)
-        widget.pack(fill="x", pady=(3, 0))
+        self.ui.setting_tip(widget,title).pack(fill="x", pady=(3, 0))
         var.trace_add("write", self.invalidate)
         self.inputs[key] = widget
 
-    @staticmethod
-    def quick_entry(parent, title, variable):
-        label(parent, title, True).pack(side="left", padx=(8, 4))
-        ttk.Entry(parent, width=9, textvariable=variable).pack(side="left")
+    def quick_entry(self,parent,title,variable):
+        key = "Износ" if "п.п./кр." in title else title
+        self.ui.setting_tip(label(parent,title,True),key).pack(side="left",padx=(8,4))
+        self.ui.setting_tip(ttk.Entry(parent,width=9,textvariable=variable),key).pack(side="left")
 
     def switch_mode(self):
         self.detailed = not self.detailed
@@ -220,9 +220,9 @@ class StrategyView(tk.Frame):
                 ("Симулятор", self.game, self.game_changed), ("Машина", self.car, self.car_changed),
                 ("Трасса и конфигурация", self.track, self.track_changed))):
             bar.columnconfigure(i, weight=(2, 3, 4)[i])
-            label(bar, title, True).grid(row=0, column=i, sticky="w")
+            self.ui.setting_tip(label(bar,title,True),title).grid(row=0, column=i, sticky="w")
             box = ttk.Combobox(bar, textvariable=var, width=(14, 21, 24)[i], state="readonly" if i == 0 else "normal")
-            box.grid(row=1, column=i, sticky="ew", padx=(0, 9), pady=3)
+            self.ui.setting_tip(box,title).grid(row=1,column=i,sticky="ew",padx=(0,9),pady=3)
             box.bind("<<ComboboxSelected>>", changed)
             if i:
                 box.bind("<Return>", changed)

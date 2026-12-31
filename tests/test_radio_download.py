@@ -44,3 +44,7 @@ class VoiceDownloadTests(unittest.TestCase):
                                               ("0.10.0", "Yassno", False), ("0.5.0", "Custom", False)]:
                 read.return_value.meta = dict(id="katya", version=version, author=author)
                 self.assertEqual(packs.needs_voice("katya"), expected)
+            read.return_value.meta = dict(id="pizdabol",version="0.6.6",author="Yassno")
+            self.assertTrue(packs.needs_voice("pizdabol"))
+            read.return_value.meta["version"] = packs.pack_version("pizdabol")
+            self.assertFalse(packs.needs_voice("pizdabol"))
