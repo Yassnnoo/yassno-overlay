@@ -894,6 +894,9 @@ class IracingReader:
                 car["fuel_cap"] = fuel / fpct if fpct > 0.01 else 0.0
                 car["wheels"], car["tyre_wear"] = self._wheels(f)
                 car["ir_incidents"] = int(f("PlayerCarMyIncidentCount",0,0))
+                car["ir_incidents_known"]="PlayerCarMyIncidentCount" in V
+                if "PlayerCarTeamIncidentCount" in V:
+                    car["ir_team_incidents"]=int(f("PlayerCarTeamIncidentCount",0,-1))
                 car["ir_compound"] = int(f("PlayerTireCompound",0,-1))
                 names = info.get("tyre_names") or {}
                 car["ir_tyre_name"] = names.get(car["ir_compound"],"")
@@ -941,6 +944,9 @@ class IracingReader:
                 "wheel_dbg": None, "layout": "iRacing irsdk",
                 "wind": (wv * math.sin(wd), wv * math.cos(wd)),
                 "air": float(f("AirTemp", 0, info["air"])), "track_temp": float(f("TrackTempCrew", 0, info["track_temp"])),
+                "fog": float(f("FogLevel")) if "FogLevel" in V else None,
+                "skies": int(f("Skies")) if "Skies" in V else None,
+                "rain_known": "Precipitation" in V,
                 "rain": float(f("Precipitation")) if "Precipitation" in V else 0.0, "track_len": L, "pit_limit": info.get("pit_limit"),
                 "options_location": 3, "game": "iracing", "in_realtime": on_track,
                 "teammate_driving": teammate_driving, "ir_profile": info.get("local_profile"),

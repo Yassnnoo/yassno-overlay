@@ -38,7 +38,7 @@ Standings Overlay (v5) — таблица результатов поверх Le
     Ctrl+Shift+Y  — вид шин (подробная / компактная / износ)
 Нужен режим игры «Окно без рамки» (Borderless) или «В окне».
 """
-APP_VERSION = "5.0.0"
+APP_VERSION = "5.1.0"
 import argparse
 import bisect
 import collections
@@ -8224,6 +8224,8 @@ class Overlay:
         self.ir_tread = IrTread(STATS_DIR)
         recorder.tread = self.ir_tread
         self.radio = radio.TeamRadio()
+        from yassno_endurance import RaceSync
+        self.endurance = RaceSync(os.path.join(HERE,"endurance"))
         self.radio.tyre_advisor = TyreAdvisor(STATS_DIR)
         self.radio.stats_dir = STATS_DIR
         self.radio.resolve_turn = coach_turn
@@ -10410,6 +10412,15 @@ class Overlay:
                     if not getattr(self,"_wear_error",False):
                         print("Tyre advisor:",repr(exc))
                         self._wear_error = True
+            live = frame if ok_ and time.time()-ts_<1.5 else None
+            try:
+                wall = time.time()
+                if wall>=self.endurance.next_poll:
+                    estimate = self.ir_tread.estimate() if live and live.get("game")=="iracing" and not live.get("teammate_driving") else None
+                    self.endurance.update(live,wall,estimate)
+            except (OSError,ValueError,TypeError,IndexError,KeyError,OverflowError,AttributeError) as exc:
+                if race_log:
+                    race_log.error("Эндуранс",exc)
             if self.cfg.get("radio_enabled") or self.radio.session is not None:
                 try:
                     valid = frame if ok_ and time.time() - ts_ < 1.5 else None
@@ -10430,6 +10441,7 @@ class Overlay:
                     self.radio.tick(self.cfg, valid, fuel_calc, time.monotonic())
                     if self.cfg.get("radio_enabled") and valid:
                         self.radio_enabled.update_contact(valid, time.monotonic())
+                        self.endurance.announce(self.radio,self.cfg,valid,time.monotonic())
                 except Exception as exc:
                     if race_log:
                         race_log.error("рации",exc)

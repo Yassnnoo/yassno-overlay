@@ -458,6 +458,16 @@ class Player:
             cfg, key, preview, repeat, cancel, words = job
             try:
                 pack = cfg.get("radio_pack")
+                if key in ("endurance.300","endurance.60") and pack in ("pro","katya","pizdabol"):
+                    from pathlib import Path
+                    import base64, json, tempfile
+                    clips=json.loads(Path(__file__).with_name("endurance_audio.txt").read_bytes())
+                    name=pack+"-"+key.split(".")[1]+".mp3"
+                    with tempfile.TemporaryDirectory(prefix="yassno-radio-") as tmp:
+                        path=Path(tmp)/name
+                        path.write_bytes(base64.b64decode(clips[name],validate=True))
+                        audio.listen(path,cfg,cancel,False)
+                    continue
                 if repeat and isinstance(self.last,tuple):
                     words = self.last
                 if words and pack in BATTLE_LINES:

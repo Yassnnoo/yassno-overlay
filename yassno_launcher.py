@@ -101,7 +101,7 @@ def _preload_pil():
 
 threading.Thread(target=_preload_pil, daemon=True).start()
 
-APP_VERSION = "5.0.0"
+APP_VERSION = "5.1.0"
 import yassno_coach as coach
 HERE = os.path.dirname(os.path.abspath(__file__))
 OVERLAY = os.path.join(HERE, "yassno_overlay.py")
@@ -259,7 +259,7 @@ MODES = {"stand_mode": [("table", "Таблица"), ("compact", "Компакт
          "tyres_view": [("table", "Подробная"), ("compact", "Компактная: шины рисунком"),
                        ("wear", "Износ: остаток и за круг"), ("zones", "Три зоны: температура и остаток")]}
 MAP_RADII = [200, 300, 500, 800, 1200]
-UPDATE_FILES = ("yassno_settings.py", "yassno-start.cmd", "run-launcher.cmd", "run.cmd", "run-launcher-debug.cmd", "diagnose.cmd",
+UPDATE_FILES = ("yassno_pilot_service.py", "yassno_team.py", "yassno_endurance.py", "yassno_settings.py", "yassno-start.cmd", "run-launcher.cmd", "run.cmd", "run-launcher-debug.cmd", "diagnose.cmd",
                 "run-demo-lmu.cmd", "run-demo-rf2.cmd", "yassno_lts.py", "lts_engine_bundle.txt", "yassno_ir_setups.py", "iracing_setup_catalog.txt", "yassno_setup_sources.py", "yassno_setups.py", "yassno_move.py", "yassno_strategy.py", "yassno_coach.py", "yassno_debrief.py", "yassno_strategy_ui.py", "yassno_radio.py", "yassno_radio_audio.py", "yassno_radio_events.py", "yassno_radio_packs.py", "yassno_radio_ui.py", "yassno_engineers.png", "yassno_intel.py", "yassno_bobble.py", "yassno_bobble.png", "yassno_overlay.py", "yassno_launcher.py", "yassno_svgmap.py", "yassno_readers.py", "yassno_driver_tags.py", "yassno_tyre_panel.py", "yassno_native_map.py", "yassno-map-rust.exe", "yassno_ets2.py", "yassno_ets2_save.py", "yassno_ets2_stats.py", "yassno_route.py", "ets2_roads.txt", "ets2_cities.txt", "README.txt")
 BACKUP_DIR = os.path.join(HERE, "backup")
 UPDATE_INTERVAL_MS = 2 * 60 * 1000
@@ -17063,6 +17063,7 @@ class Sidebar(tk.Frame):
             ("setups", "Сетапы", lambda: app.open_panel_page("general", "Сетапы")),
             ("apps", "Программы", lambda: app.open_panel_page("apps")),
             ("lts", "Инженер", app.show_lts),
+            ("endurance", "Эндуранс", app.show_endurance),
             ("settings", "Настройки лаунчера", app.show_settings),
         )
         self.tabs = {}
@@ -17078,7 +17079,7 @@ class Sidebar(tk.Frame):
         self.games = {}
         games = [(g, "LMU" if g == "lmu" else name) for g, name in GAMES.items()] + [("ac", "Assetto Corsa")] + ([("ets2", "ETS 2")] if ETS2 is not None else [])
         for g, name in games:
-            card = GameCard(self, g, name, lambda g=g: app.pick_game(g) if app.view=="lts" and g in GAMES else app.home_pick(g))
+            card = GameCard(self, g, name, lambda g=g: app.pick_game(g) if app.view in ("lts","endurance") and g in GAMES else app.home_pick(g))
             card.pack(fill="x", padx=9, pady=4)
             self.games[g] = card
         footer = tk.Frame(self, bg=UI_BG)
@@ -18499,7 +18500,7 @@ class HomePage(tk.Frame):
                 sub, ok = tr("Скоро"), False
             else:
                 sub, ok = tr("Тестовая версия"), True
-            current = a.home_game if a.view=="home" else a.selected if a.view=="lts" else a.view
+            current = a.home_game if a.view=="home" else a.selected if a.view in ("lts","endurance") else a.view
             c.set(g==current,sub,ok)
 
     def cover_key(self):
@@ -19411,6 +19412,9 @@ class App:
         self.setups_page = SetupsPage(self.holder, self)
         self.apps_page = AppsPage(self.holder, self)
         self.lts_page = LTSPage(self.holder, self)
+        self.endurance_page = None
+        import yassno_team
+        yassno_team.resume(Path(HERE)/"endurance")
         if self.view == "home":
             self.show_home(self.home_game)
         elif self.view == "ets2":
@@ -19427,6 +19431,8 @@ class App:
             self.show_apps()
         elif self.view == "lts":
             self.show_lts()
+        elif self.view == "endurance":
+            self.show_endurance()
         else:
             self.select_game(self.selected)
         translate_tree(self.root)
@@ -19492,6 +19498,14 @@ class App:
         if self.view=="stats" and game in GAMES and self.stats_current() is self.stats_page:
             self.selected = game
             self.show_stats()
+            return
+        if self.view=="endurance" and game in GAMES:
+            self.endurance_manual=True
+            if game!=self.selected:
+                self.selected=game
+                self.cfg["last_game"]=game
+                self.save_cfg()
+                self.show_endurance()
             return
         if self.view=="lts" and game in GAMES:
             self.selected = game
@@ -19634,6 +19648,23 @@ class App:
     def lts_available(self):
         return self.selected in ("rf2", "lmu", "iracing") and self.home_sub not in ("ac", "ets2") and self.view not in ("ac", "ets2")
 
+    def show_endurance(self,invited=False):
+        if not self.lts_available():
+            return
+        if invited:
+            self.endurance_manual=True
+        elif self.view!="endurance":
+            self.endurance_manual=False
+            from yassno_endurance import active_games
+            live=active_games(Path(HERE)/"endurance",GAMES,time.time())
+            if len(live)==1:
+                self.selected=live[0]
+        if self.endurance_page is None:
+            from yassno_endurance import EndurancePage
+            self.endurance_page=EndurancePage(self.holder,self,sys.modules[__name__])
+        if self.view!="endurance" or getattr(self.endurance_page,"game",None)!=self.selected:
+            self._show_only(self.endurance_page,"endurance")
+
     def show_lts(self, section=None):
         if not self.lts_available():
             return
@@ -19743,6 +19774,7 @@ class App:
             return
         tb.relabel("setups", "Повторы" if self.selected == "rf2" and VCR is not None else "Сетапы")
         tb.set_tab_visible("lts", self.lts_available())
+        tb.set_tab_visible("endurance", self.lts_available())
         v = self.view
         if v == "home":
             name = "home"
@@ -19752,8 +19784,8 @@ class App:
             name = "setups"
         elif v == "apps":
             name = "apps"
-        elif v == "lts":
-            name = "lts"
+        elif v in ("lts","endurance"):
+            name = v
         elif v == "settings":
             name = "settings"
         elif v in ("ac", "ets2"):
@@ -19763,6 +19795,8 @@ class App:
         tb.mark(name)
 
     def update_tiles(self):
+        if self.view!="endurance" and getattr(self,"endurance_page",None) is not None:
+            self.endurance_page.pack_forget()
         key = (self.view, self.home_sub, self.home_game, self.detected, self.selected, tuple(self.panels), id(self.tiles), tuple(id(p) for p in self.panels.values()))
         if getattr(self, "_tiles_key", None) == key:
             return
@@ -19795,7 +19829,7 @@ class App:
             return
         tiles, head, body = ch
         v = self.view
-        full = v in ("home", "stats", "settings", "lts")
+        full = v in ("home", "stats", "settings", "lts", "endurance")
         slim = v in ("setups", "apps")
         try:
             if full and tiles.winfo_manager():
@@ -20398,10 +20432,36 @@ def ensure_pillow(app):
 
 
 def main():
+    receiver=None
+    if os.name=="nt":
+        import yassno_team as team
+        invited="--invite" in sys.argv
+        if invited:
+            if len(sys.argv)!=3 or sys.argv[1]!="--invite":
+                return
+            try:
+                team.parse_invite(sys.argv[2])
+            except team.Issue:
+                return
+        try:
+            receiver=team.Invitations(team.PRIVATE)
+            if invited:
+                receiver.send(sys.argv[2])
+                sys.argv[1:]=[]
+                if receiver.handle.closed:
+                    return
+            if receiver.handle.closed:
+                receiver=None
+            else:
+                team.register_protocol(__file__)
+        except OSError as exc:
+            log_error("Endurance protocol: "+str(exc))
     if not os.path.isfile(OVERLAY):
         print("Рядом с лаунчером нет", os.path.basename(OVERLAY))
     try:
         app = App()
+        if receiver:
+            app.root.after(850,receiver.poll,app)
         import yassno_radio_packs
         yassno_radio_packs.start_downloads()
         ensure_pillow(app)
