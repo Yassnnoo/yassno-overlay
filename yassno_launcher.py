@@ -101,7 +101,7 @@ def _preload_pil():
 
 threading.Thread(target=_preload_pil, daemon=True).start()
 
-APP_VERSION = "5.1.0"
+APP_VERSION = "5.1.1"
 import yassno_coach as coach
 HERE = os.path.dirname(os.path.abspath(__file__))
 OVERLAY = os.path.join(HERE, "yassno_overlay.py")
@@ -259,7 +259,7 @@ MODES = {"stand_mode": [("table", "Таблица"), ("compact", "Компакт
          "tyres_view": [("table", "Подробная"), ("compact", "Компактная: шины рисунком"),
                        ("wear", "Износ: остаток и за круг"), ("zones", "Три зоны: температура и остаток")]}
 MAP_RADII = [200, 300, 500, 800, 1200]
-UPDATE_FILES = ("yassno_pilot_service.py", "yassno_team.py", "yassno_endurance.py", "yassno_settings.py", "yassno-start.cmd", "run-launcher.cmd", "run.cmd", "run-launcher-debug.cmd", "diagnose.cmd",
+UPDATE_FILES = ("yassno_endurance_report.py", "yassno_pilot_service.py", "yassno_team.py", "yassno_endurance.py", "yassno_settings.py", "yassno-start.cmd", "run-launcher.cmd", "run.cmd", "run-launcher-debug.cmd", "diagnose.cmd",
                 "run-demo-lmu.cmd", "run-demo-rf2.cmd", "yassno_lts.py", "lts_engine_bundle.txt", "yassno_ir_setups.py", "iracing_setup_catalog.txt", "yassno_setup_sources.py", "yassno_setups.py", "yassno_move.py", "yassno_strategy.py", "yassno_coach.py", "yassno_debrief.py", "yassno_strategy_ui.py", "yassno_radio.py", "yassno_radio_audio.py", "yassno_radio_events.py", "yassno_radio_packs.py", "yassno_radio_ui.py", "yassno_engineers.png", "yassno_intel.py", "yassno_bobble.py", "yassno_bobble.png", "yassno_overlay.py", "yassno_launcher.py", "yassno_svgmap.py", "yassno_readers.py", "yassno_driver_tags.py", "yassno_tyre_panel.py", "yassno_native_map.py", "yassno-map-rust.exe", "yassno_ets2.py", "yassno_ets2_save.py", "yassno_ets2_stats.py", "yassno_route.py", "ets2_roads.txt", "ets2_cities.txt", "README.txt")
 BACKUP_DIR = os.path.join(HERE, "backup")
 UPDATE_INTERVAL_MS = 2 * 60 * 1000

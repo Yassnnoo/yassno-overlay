@@ -13,6 +13,7 @@ class Sheets(g.Google):
     def __init__(self,db,editor=True):
         super().__init__(Path("unused"),threading.Event())
         self.db=db
+        self.added={}
         self.editor=editor
 
     def call(self,path,body=None):
@@ -39,7 +40,9 @@ class Sheets(g.Google):
         elif ':batchUpdate' in path:
             for rq in body['requests']:
                 if 'addSheet' in rq:
-                    db[rq['addSheet']['properties']['title']]=[]
+                    props=rq['addSheet']['properties']
+                    self.added[props['sheetId']]=props['title']
+                    db[props['title']]=[]
                 if 'appendDimension' in rq:
                     item=rq['appendDimension']
                     for r in list(db.values())[item['sheetId']-1]:
@@ -47,7 +50,7 @@ class Sheets(g.Google):
                 if 'updateCells' in rq:
                     item=rq['updateCells']
                     start=item['start']
-                    title=list(db)[start['sheetId']-1]
+                    title=self.added.get(start['sheetId']) or list(db)[start['sheetId']-1]
                     self.write(f"'{title}'!{chr(65+start['columnIndex'])}1",
                                [[v['userEnteredValue']['stringValue'] for v in item['rows'][0]['values']]])
                 if 'repeatCell' in rq and 'userEnteredValue'==rq['repeatCell']['fields']:

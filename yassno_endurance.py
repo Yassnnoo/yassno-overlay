@@ -435,10 +435,16 @@ class RaceSync:
         if linked and "missed" not in d:
             predicted=phase(schedule(p),elapsed)[0]
             d["missed"]=max(0,min(int(me.get("pitstops") or 0),predicted))
+        was_finished=d.get('finished',False)
         if finished and not d.get("finished"):
             self.next_write=0
         d.update(updated=now,elapsed=int(elapsed),length=length,linked=linked,finished=finished,timed=timed,
                  driver=str(me.get("driver") or "")[:64] if linked else "")
+        if linked and not was_finished and not frame.get("teammate_driving"):
+            import yassno_endurance_report as report
+            report.sample(d,p,frame,me,estimate)
+            if finished:
+                d['sample']=dict(snapshot(frame,me,estimate),laps=int(me.get("laps") or 0),last=me.get('last'))
         d["observer"]=bool(frame.get("teammate_driving"))
         d["garage"]=bool(me.get("garage"))
         d["lane"]=bool(me.get("in_pits"))
@@ -504,6 +510,10 @@ class RaceSync:
         if now>=self.next_write:
             self.next_write=now+2
             save_plan(path,d)
+            if linked and finished and d.get('book') and not d.get('archived'):
+                import yassno_endurance_report as report
+                report.archive(self.root,d)
+                d['archived']=True
             if linked and d["pits"]:
                 history=self.root/f"pits-{game}.json"
                 sig=(d["start"],len(d["pits"]))
@@ -666,6 +676,9 @@ class EndurancePage(tk.Frame):
         self.bridge=team.service(self.owner_path)
         self.cloud=ttk.Button(head,text="Google Таблицы",command=lambda:team.dialog(self))
         self.cloud.pack(side="right",padx=(5,0))
+        from yassno_endurance_report import history
+        self.results=ttk.Button(head,text="Итоги",command=lambda:history(self))
+        self.results.pack(side="right",padx=(4,0))
         self.pitbutton=ttk.Button(head,text="Пит-стопы",command=self.show_pits)
         self.pitbutton.pack(side="right")
         self.wall=self.label(head,"",9,ui.UI_DIM)
@@ -1342,6 +1355,9 @@ class EndurancePage(tk.Frame):
         self.live=live if synced else {}
         token=(self.live.get("start"),self.live.get("length"),len(self.live.get("pits",[])),
                (self.live.get("visit") or {}).get("entry"),self.live.get("missed",0))
+        if getattr(self,"result_ready",None)!=bool(synced and live.get("finished")):
+            self.result_ready=bool(synced and live.get("finished"))
+            self.results.configure(style="Launch.TButton" if self.result_ready else "TButton")
         if token!=self.live_key:
             self.live_key=token
             self.refresh(False)

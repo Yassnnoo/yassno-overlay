@@ -523,6 +523,14 @@ def unpack_live(raw,game,plan):
         if not 0<=d['elapsed']<=360000 or not 0<=d['missed']<=2880 or d['updated']>time.time()+60:
             return {}
         d['pits']=[json.loads(r[0]) for r in raw[1:1+d['count']]]
+        if d.get('report_parts'):
+            import yassno_endurance_report as report
+            a=1+d['count']
+            n=d['report_parts']
+            if type(n) is int and 0<n<=160:
+                book=report.unpack(raw[a:a+n])
+                if book:
+                    d['book']=book
         if len(d['pits'])!=d['count']:
             return {}
         last=0
@@ -567,6 +575,9 @@ def combine_live(local,remote,plan=None):
         v=dict(prior,exit=local['elapsed'],after=local['sample'],estimated_exit=True)
         e.classify_stop(plan,merged,v)
         visits.append(v)
+    if remote.get('book'):
+        import yassno_endurance_report as report
+        merged['book']=report.merge(local.get('book'),remote['book'])
     return merged
 
 
@@ -609,12 +620,59 @@ def crew_board(plan,d,game):
     return rows
 
 
+def save_results(team):
+    d=team.shared
+    if not d.get('finished') or not d.get('book') or not team.current_id or team.stop.is_set():
+        return
+    sid=team.current_id
+    signature=(sid,d['start'],len(d['book']['laps']),len(d['pits']))
+    if getattr(team,'reported',None)==signature:
+        return
+    import yassno_endurance_report as report
+    r=report.archive(team.path.parent,d)
+    api=team.reader if team.guest else team.api
+    if not isinstance(api,Google) or team.guest and (not api.editor or team.prefs.get('share')!=sid):
+        team.reported=signature
+        return
+    url='/'+sid
+    sheets=api.call(url+'?fields=sheets(properties(sheetId,title))')['sheets']
+    rows=report.sheet_rows(r)
+    if any(s['properties']['title']=='Итоги' for s in sheets):
+        # Never clear or replace a sheet made by a teammate.
+        header=api.call(url+'/values/'+parse.quote("'Итоги'!A1:B1")).get('values',[])
+        if header!=[rows[0]]:
+            team.reported=signature
+            team.alert='Итоги сохранены локально · лист «Итоги» уже занят'
+            team.alert_until=time.monotonic()+30
+            return
+    else:
+        sheet=secrets.randbelow(1000000000)+100
+        props=dict(title='Итоги',sheetId=sheet,gridProperties=dict(rowCount=max(1000,len(rows)+30),columnCount=10,frozenRowCount=1))
+        requests=[dict(addSheet=dict(properties=props))]
+        for a,b,width in [(0,1,325),(1,2,245),(2,9,140),(7,8,325)]:
+            requests.append(dict(updateDimensionProperties=dict(range=dict(sheetId=sheet,dimension='COLUMNS',startIndex=a,endIndex=b),
+                            properties=dict(pixelSize=width),fields='pixelSize')))
+        for i,row in enumerate(rows):
+            if i==0 or row in (report.DRIVER_COLS,report.STINT_COLS,report.STOP_COLS,['Разбор'],['Номинации'],['Круг','Позиция']):
+                requests.append(dict(repeatCell=dict(range=dict(sheetId=sheet,startRowIndex=i,endRowIndex=i+1),
+                    cell=dict(userEnteredFormat=dict(backgroundColor=dict(red=.09,green=.17,blue=.21),
+                    textFormat=dict(bold=True,foregroundColor=dict(red=.79,green=.94,blue=.46)))),fields='userEnteredFormat')))
+        requests.append(dict(updateCells=dict(start=dict(sheetId=sheet,rowIndex=0,columnIndex=0),
+            rows=[dict(values=[dict(userEnteredValue=dict(stringValue=v)) for v in rows[0]])],
+            fields='userEnteredValue')))
+        api.call(url+':batchUpdate',dict(requests=requests))
+    api.call(url+'/values:batchUpdate',dict(valueInputOption='RAW',data=[dict(range="'Итоги'!A1",values=rows)]))
+    team.reported=signature
+    team.alert='Итоги гонки сохранены · отчёт и Google Таблицы'
+    team.alert_until=time.monotonic()+30
+
+
 def publish_board(team,api,sid,p,local,remote,game,author,changed=False):
     d=combine_live(local,remote,p)
     team.shared=d
     source=team.source
     leader=remote.get('source') if remote and time.time()-remote['updated']<24 else None
-    active=bool(local and leader in (None,source) and not local.get('observer') and time.time()-local['updated']<20 and
+    active=bool(local and leader in (None,source) and not local.get('observer') and (time.time()-local['updated']<20 or local.get('finished')) and
                 (not remote or d is not remote))
     if not changed and not active:
         return
@@ -646,7 +704,10 @@ def publish_board(team,api,sid,p,local,remote,game,author,changed=False):
         data.append(dict(range="'Экипаж'!P1",values=[(r+['']*6)[:6] for r in detail]+
                          [['']*6]*max(0,getattr(api,'details',0)-len(detail))))
         api.details=len(detail)
-        data.append(dict(range="'Экипаж'!M1",values=[[json.dumps(v,ensure_ascii=False)] for v in [doc,*pits]]))
+        import yassno_endurance_report as report
+        parts=report.chunks(d.get('book'))
+        doc['report_parts']=len(parts)
+        data.append(dict(range="'Экипаж'!M1",values=[[json.dumps(v,ensure_ascii=False)] for v in [doc,*pits]]+[[part] for part in parts]))
         if not remote:
             events.append(('Старт',rows[1][2]+' UTC'))
         for i,v in enumerate(pits[len(remote.get('pits',[])):],len(remote.get('pits',[]))+1):
@@ -1245,6 +1306,7 @@ class Team:
                 if not self.current_id and not self.api.path.is_file():
                     return
                 self.cycle()
+                save_results(self)
                 delay = 6 if self.shared and not self.shared.get('finished') else 10
             except (Issue,ValueError) as ex:
                 self.status = str(ex) if isinstance(ex,Issue) or 'Строка' in str(ex) else 'Проверь данные плана.'
