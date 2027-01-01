@@ -236,6 +236,8 @@ class Practice:
         self.resolve_turn = None
         self.loading = False
         self.trend = {}
+        self.race_goal = self.completed_goal = None
+        self.checked_laps = -1
         self.incoming = None
         self.memory = {}
         self.recalled = set()
@@ -246,6 +248,8 @@ class Practice:
         self.tip_count = 0
         self.tip_laps = {}
         self.refs = {}
+        self.program = {}
+        self.dirty = False
         self.reset_run()
         self.last = -math.inf
         self.last_lap = -100
@@ -267,6 +271,7 @@ class Practice:
             try:
                 profile = db.read_pilot(folder,frame,me,training=True)
                 self.trend = profile.get("trend",{})
+                self.race_goal = profile.get("race_goal")
                 self.incoming = profile.get("training",{})
             except (OSError,ValueError,TypeError,KeyError,AttributeError,ArithmeticError):
                 self.incoming = {}
@@ -292,25 +297,100 @@ class Practice:
             self.recalled.discard((zone,cue))
         self.gains.pop((zone,cue),None)
 
-    def evaluate(self, lap, current):
-        # Same distance gates on both laps. Never credit an incomplete or slower exit.
-        for key,info in list(self.memory.items()):
+    def check_goal(self,data):
+        if not self.race_goal or not coaching_session(data):
+            return
+        laps = data.get("laps",[])
+        if len(laps)==self.checked_laps:
+            return
+        import yassno_debrief as db
+        self.checked_laps = len(laps)
+        success = []
+        if db.goal_streak(self.race_goal,laps,success)==3:
+            from statistics import median
+            goal,self.race_goal = self.race_goal,None
+            times = [r[goal["key"]] for r in laps if success[0]-2<=r["lap"]<=success[0]]
+            self.completed_goal = dict(goal,gain=goal["base"]-median(times))
+
+    def brief(self):
+        if self.race_goal:
+            import yassno_debrief as db
+            return db.goal_rows(self.race_goal)
+        # Old advice is only a target for observation until verified on track.
+        history = self.incoming or {}
+        todo = sorted(((v.get("count",0),dist,cue) for (dist,cue),v in history.items()
+                       if v.get("status")=="open"),reverse=True)
+        rows = []
+        for _,dist,cue in todo:
+            if all(abs(dist-other)>40 for other,_ in rows):
+                rows.append((dist,cue))
+            if len(rows)==3:
+                break
+        return [(f"{dist:.0f} м",ACTIONS[cue]) for dist,cue in rows]
+
+    def assign(self,current,lap):
+        # Lock the exercise until three clean exits. Queue only confirmed corners.
+        active = self.focus[0] if self.focus else None
+        pool = {key:value for key,value in current.items()
+                if key[0]!=active and not any(t["done"] and z==key[0] for z,t in self.program.items())}
+        while pool:
+            key = self.choose(pool)
+            if not key:
+                break
             z,cue = key
-            if info["status"]!="open" or not info["base"]:
-                continue
-            a,b = info["a"],info["b"]
-            gain = info["base"]-duration(lap,(a,z[1],b))
-            clean = (key not in current and self.samples[0][0]<=a and lap.length>=b
-                     and .08<gain<1.8 and lap.at("spd",b)>=self.refs[z].at("spd",b)-8)
-            if not clean:
-                self.gains.pop(key,None)
-            elif key in self.gains:
-                self.remember(z,cue,"done",a,b,info["base"],min(gain,self.gains[key]))
-                if self.focus and self.focus[:2]==key:
-                    self.focus = None
-                    self.streak = 0
-            else:
-                self.gains[key] = gain
+            if z not in self.program and len(self.program)<3:
+                base = duration(lap,z)
+                target = min(base-min(.08,pool[key]/2),duration(self.refs[z],z)+.10)
+                self.program[z] = dict(distance=z[1],cue=cue,base=base,target=target,
+                                       streak=0,gain=0.,done=False,attempts=0)
+                self.remember(z,cue,"open",z[0],z[2],base)
+                self.dirty = True
+            pool = {k:v for k,v in pool.items() if k[0]!=z}
+        if not self.focus:
+            for z,t in self.program.items():
+                if not t["done"]:
+                    self.focus = (z,t["cue"],t["base"])
+                    self.streak = t["streak"] = 0
+                    break
+
+    def grade(self,lap):
+        if not self.focus or self.graded:
+            return
+        z,cue,base = self.focus
+        task = self.program.get(z)
+        if not task or lap.length<z[2] or self.samples[0][0]>z[0]+5:
+            return
+        self.graded = True
+        elapsed = duration(lap,z)
+        gain = base-elapsed
+        speed_ok = lap.at("spd",z[2])>=self.refs[z].at("spd",z[2])-8
+        good = elapsed<=task["target"] and 0<gain<1.8 and speed_ok
+        key = z,cue
+        self.streak = self.streak+1 if good else 0
+        if good:
+            self.gains[key] = min(gain,self.gains.get(key,gain))
+        else:
+            self.gains.pop(key,None)
+        task.update(streak=self.streak,done=self.streak==3,attempts=task["attempts"]+1,
+                    gain=self.gains.get(key,0.))
+        self.dirty = True
+        action = ACTIONS[cue]
+        new,loss = None,0.
+        if not good:
+            loss,new,_ = compare(lap,self.refs[z],z)
+            if not speed_ok:
+                action = "Сохрани скорость на выходе"
+            elif new and .09<loss<1.8:
+                action = ACTIONS[new]
+        self.adjustment = new if not good and speed_ok and .09<loss<1.8 else None
+        if task["done"]:
+            self.adjustment = None
+            self.remember(z,cue,"done",z[0],z[2],base,task["gain"])
+            self.focus = None
+        return z,action,gain,self.streak
+
+    def result_rows(self):
+        return [dict(t) for t in self.program.values()]
 
     def extra_tip(self, key, loss, number):
         return (self.last_tip and self.tip_laps.get(self.last_tip[0]) == number-1
@@ -340,6 +420,12 @@ class Practice:
         return max(candidates)[-1] if candidates else None
 
     def reset_run(self):
+        self.graded = False
+        self.progress = self.response = self.adjustment = None
+        for task in self.program.values():
+            if not task["done"] and task["streak"]:
+                task.update(streak=0,gain=0.)
+                self.dirty = True
         self.gains.clear()
         self.card = None
         self.deltas = {}
@@ -362,6 +448,8 @@ class Practice:
             self.zones = zones(self.best)
             self.refs = {z:self.best for z in self.zones}
         self.attach_memory()
+        self.grade(lap)
+        self.graded = False
         # Keep the distance gates fixed so moving the speed minimum cannot hide a repeat.
         current = {}
         self.deltas = {}
@@ -374,29 +462,9 @@ class Practice:
             if cue and (.055 if cue=="earlier" else .09) < loss < 1.8:
                 current[z,cue] = loss
                 self.deltas[z,cue] = (loss, distances.get(cue))
-        self.evaluate(lap,current)
-        if self.focus:
-            z,cue,baseline = self.focus
-            self.streak = self.streak+1 if (z,cue) not in current and duration(lap,z) < baseline-.08 else 0
-            if not self.streak and (z,cue) not in current:
-                self.focus = None
-        choice = self.choose(current)
-        if (choice and self.streak and self.focus and choice[0]!=self.focus[0]
-                and current[choice]>=.20):
-            self.streak = 0
-        if choice and not self.streak:
-            z,cue = choice
-            if not self.focus or self.focus[:2]!=choice:
-                baseline = duration(lap,z)
-                self.focus = (z,cue,baseline)
-                self.remember(z,cue,"open",z[0],z[2],baseline)
-                self.streak = 0
+        self.assign(current,lap)
         self.history = self.history[-1:]+[lap]
-        # Check the second gain on the actual exit, never announce it a lap later.
-        if self.focus and self.streak:
-            z,_,baseline = self.focus
-            self.praise = (z,baseline,baseline-duration(lap,z))
-        elif not self.focus and not current and not any(self.losses[-1:]) and len(self.history)==2:
+        if not self.program and not current and not any(self.losses[-1:]) and len(self.history)==2:
             old,prev = self.history
             gain,z = max(((duration(old,z)-duration(prev,z),z) for z in self.zones),
                          default=(0,None))
@@ -437,6 +505,7 @@ class Practice:
                 self.ready = d < 60
             else:
                 self.ready = False
+                self.reset_run()
             self.number = number
             self.samples = []
         if not self.ready:
@@ -454,6 +523,26 @@ class Practice:
         if not self.samples or d > self.samples[-1][0]:
             x,z = me.get("coach_pos",me.get("pos")) or (0,0)
             self.samples.append((d,now,speed*3.6,inp.get('thr') or 0,inp.get('brk') or 0,x,z))
+        if self.focus and not self.graded and self.focus[0] in self.program and d>=self.focus[0][2] and len(self.samples)>2:
+            result = self.grade(Trace(self.samples))
+            if result:
+                zone,action,gain,count = result
+                self.progress = (now+4.5,zone,action,gain,count)
+                if count in (1,3):
+                    self.response = (now+3.5,count,zone,action,gain)
+        if self.response:
+            expiry,count,z,action,gain = self.response
+            if now>expiry:
+                self.response = None
+            elif (free and number>self.last_lap and now-self.last>=30
+                  and abs(inp.get("steer") or 0)<=.12 and (inp.get("brk") or 0)<=.04
+                  and not any(0<(other[0]-d)%length<speed*4 or other[0]<d<other[2]
+                              for other in self.zones if other!=z)
+                  and (count==3 or number>self.last_lap+1)):
+                self.response = None
+                self.last_lap,self.last = number,now
+                self.card = (f"≈{z[1]} м",action,gain,count)
+                return "coach.triple" if count==3 else "coach.better"
         if not free or number <= self.last_lap:
             return
         if number == self.last_lap+1:
@@ -478,9 +567,10 @@ class Practice:
                         self.card = (marker or f"≈{z[1]} м от старта","Два круга с выигрышем",gain,previous)
                         return "coach.done"
             return
-        if not self.focus or self.streak:
+        if not self.focus or self.streak or self.graded:
             return
         zone,cue,_ = self.focus
+        cue = self.adjustment or cue
         if self.last_tip==(zone,cue) and self.tip_count>=2 and number-self.last_lap<4:
             return
         # Early first turns may have less than four seconds after the timing line.
@@ -519,3 +609,247 @@ class Trace:
         i = min(len(ds)-1,max(1,bisect.bisect_right(ds,d)))
         v = self.data[key]
         return v[i-1]+(v[i]-v[i-1])*max(0,min(1,(d-ds[i-1])/(ds[i]-ds[i-1])))
+
+def driving_detail(lap,ref,zone,straight_end):
+    """Measure a corner and the following acceleration zone at equal distances."""
+    start,mid,end = zone
+    loss = duration(lap,zone)-duration(ref,zone)
+    brake,gas,v = metrics(lap,zone)
+    rb,rg,rv = metrics(ref,zone)
+    # A pedal already pressed at the start has no observed onset.
+    braking = brake-rb if brake and rb and min(brake,rb)>start+2 else None
+    throttle = gas-rg if gas and rg and max(lap.at("thr",gas-2),ref.at("thr",rg-2))<.75 else None
+    def speed_delta(x):
+        return sum(lap.at("spd",x+j)-ref.at("spd",x+j) for j in (-8,0,8))/3
+    entry = speed_delta(start+10)
+    exit_speed = speed_delta(end-10)
+    extra = 0.
+    stop = min(end+300,straight_end,lap.length-5,ref.length-5)
+    for x in range(end,int(stop),10):
+        if max(lap.at("brk",x),ref.at("brk",x))>.12:
+            stop = x
+            break
+    if stop-end>=70:
+        extra = duration(lap,(end,end,stop))-duration(ref,(end,end,stop))
+    def release(l):
+        return max((l.at("brk",x)-l.at("brk",x+10) for x in range(start,mid,4)),default=0)
+    def corrections(l):
+        # Ignore sensor noise and small oscillations around a held steering angle.
+        vals = [l.at("str",x) for x in range(mid-70,end,5)]
+        threshold = max(.035,.18*max(map(abs,vals)))
+        last,direction,turns = vals[0],0,0
+        for val in vals[1:]:
+            delta = val-last
+            if direction*delta>0:
+                last = val
+            elif abs(delta)>=threshold:
+                turns += 1
+                last,direction = val,1 if delta>0 else -1
+        return max(0,turns-2)
+    def gear(l):
+        gears = [l.at("gear",mid+j) for j in (-12,-6,0,6,12)]
+        g = round(gears[2])
+        return g if 1<=g<=10 and all(abs(x-g)<.05 for x in gears) else None
+    g,h = gear(lap),gear(ref)
+    steer = corrections(lap)-corrections(ref)
+    release_diff = release(lap)-release(ref)
+    facts = []
+    code = None
+    if loss>=.09:
+        if braking is not None and braking>=9 and abs(entry)<10 and v-rv<=-3:
+            code = "late"
+            facts = [f"Торможение на {braking} м позже", "Начни чуть раньше"]
+        elif throttle is not None and throttle>=7 and v-rv>=3 and exit_speed<=-3:
+            code = "rush"
+            facts = [f"В середине +{v-rv:.0f} км/ч, на выходе {exit_speed:.0f}", "Сбавь на входе"]
+        elif exit_speed<=-4 and extra>.08:
+            code = "exit"
+            facts = [f"Выход {exit_speed:.0f} км/ч",f"На прямой ещё +{extra:.2f} с"]
+        elif throttle is not None and throttle>=7 and exit_speed<=-2:
+            code = "gas"
+            facts = [f"Газ 75% на {throttle} м позже", "Попробуй открыться раньше"]
+        elif braking is not None and braking<=-8 and abs(entry)<7 and v-rv<=3:
+            code = "early"
+            facts = [f"Торможение на {-braking} м раньше", "Попробуй чуть позже"]
+        elif release_diff>.25 and brake and rb:
+            code = "release"
+            facts = ["Резче отпускаешь тормоз","Попробуй плавный сброс"]
+        elif steer>=2:
+            code = "steer"
+            facts = [f"Лишних коррекций рулём относительно эталона — {steer}","Попробуй плавнее"]
+        elif g and h and g!=h and exit_speed<=-2:
+            code = "gear"
+            facts = [f"Передача {g} вместо {h}",f"На выходе {exit_speed:.0f} км/ч"]
+        elif v-rv<=-4 and abs(entry)<10:
+            code = "slow"
+            facts = [f"Минимум скорости ниже на {rv-v:.0f} км/ч","Сравни линии"]
+    return dict(zone=zone,code=code,loss=loss,brake=braking,gas=throttle,
+                minimum=v-rv,exit=exit_speed,extra=extra,gear=(g,h),steer=steer,
+                release=release_diff,text=". ".join(facts))
+
+
+def driving_review(lap,ref,areas,peers):
+    details = [driving_detail(lap,ref,z,areas[i+1][0] if i+1<len(areas) else ref.length)
+               for i,z in enumerate(areas)]
+    if not details:
+        return details,None
+    focus = max(details,key=lambda d:d["loss"])
+    if not focus["code"]:
+        return details,None
+    i = areas.index(focus["zone"])
+    end = areas[i+1][0] if i+1<len(areas) else ref.length
+    hits = sum(driving_detail(sample,ref,focus["zone"],end)["code"]==focus["code"] for sample in peers)
+    if len(peers)>=2:
+        if hits>=2 and hits*2>=len(peers):
+            focus["trend"] = f"Повтор · {hits+1} из {len(peers)+1} кр."
+        elif not hits:
+            focus["trend"] = f"Только на этом из {len(peers)+1} кр."
+    return details,focus
+
+
+def training_sample(lap, areas):
+    """Split at fixed midpoints between turns. Use the actual finish timestamp."""
+    cuts = [(a[1]+b[1])//2 for a,b in zip(areas,areas[1:])]
+    times = [0.] + [lap.at("t",d) for d in cuts] + [lap.time]
+    return ([b-a for a,b in zip(times,times[1:])],
+            [duration(lap,z) for z in areas])
+
+
+def training_summary(samples):
+    """Each numbered lap contributes full splits and separate measured turn times."""
+    if not samples:
+        return None
+    count = len(next(iter(samples.values()))[0])
+    rows = {n:(splits,turns) for n,(splits,turns) in samples.items()
+            if len(splits)==len(turns)==count and all(math.isfinite(x) and x>0 for x in (*splits,*turns))}
+    if len(rows)<2 or not count:
+        return None
+    ideal = sum(min(col) for col in zip(*(s for s,_ in rows.values())))
+    goals = []
+    for i in range(count):
+        times = {n:t[i] for n,(_,t) in rows.items()}
+        seq = sorted(times.values())
+        limit = math.ceil((seq[0]+.10)*100)/100
+        q = len(seq)//5
+        spread = seq[-1-q]-seq[q]
+        streak = best = 0
+        prev = None
+        for n in sorted(times):
+            if prev is None or n!=prev+1:
+                streak = 0
+            streak = streak+1 if times[n]<=limit else 0
+            best = max(best,streak)
+            prev = n
+        goals.append(dict(limit=limit,best=seq[0],source=min(times,key=times.get),
+                          streak=min(3,best),spread=spread,unstable=len(seq)>=4 and spread>.25))
+    return dict(ideal=ideal,count=len(rows),goals=goals)
+
+
+def corner_view(a,b,zone):
+    """Keep both paths in the same world frame, or plot speed when XY is absent."""
+    start,mid,end = zone
+    ds = list(range(start,end,2))+[end]
+    paths = [[complex(l.at("x",d),l.at("z",d)) for d in ds] for l in (a,b)]
+    for path in paths:
+        travel = sum(abs(p-q) for p,q in zip(path,path[1:]))
+        if not .45*(end-start)<travel<1.6*(end-start):
+            return False,[[(d,l.at('spd',d)) for d in ds] for l in (a,b)]
+    axis = paths[1][-1]-paths[1][0]
+    axis = axis.conjugate()/abs(axis) if abs(axis)>1 else 1.
+    return True,[[(z.real,z.imag) for z in (p*axis for p in path)] for path in paths]
+
+def disk_paths(session,folder=None):
+    """Match an iRacing recording using layout, car, local start, lap numbers and times."""
+    from datetime import datetime
+    from pathlib import Path
+    from yassno_strategy import ibt_record
+    import struct
+    if session.get("game")!="iracing" or not session.get("track_len"):
+        return {}
+    folder = Path(folder) if folder else Path.home()/"Documents"/"iRacing"/"telemetry"
+    try:
+        start = datetime.fromisoformat(session["started"])
+        files = list(folder.glob("*.ibt"))
+    except (OSError,ValueError,TypeError,KeyError):
+        return {}
+    candidates = []
+    for path in files:
+        try:
+            delay = (datetime.strptime(path.stem[-19:],"%Y-%m-%d %H-%M-%S")-start).total_seconds()
+        except (ValueError,TypeError):
+            continue
+        if -900<=delay<=3600:
+            candidates.append((abs(delay),path))
+    laps = {r["lap"]:r["time"] for r in session["laps"] if r.get("time")}
+    length = session["track_len"]
+    choice = (None,session.get("model"),f'{session.get("track")} · {round(length)} м')
+    for _,path in sorted(candidates)[:6]:
+        tracks = {}
+        def sample(n,pos,t,get):
+            if n in laps and 0<=pos<=1:
+                tracks.setdefault(n,[]).append((pos*length,get("Lat"),get("Lon")))
+        try:
+            data = ibt_record(path,choice,sample=sample)
+        except (OSError,ValueError,IndexError,KeyError,struct.error,OverflowError,TypeError):
+            continue
+        if not data:
+            continue
+        matching = [r["lap"] for r in data["laps"] if r["lap"] in laps and
+                    abs(laps[r["lap"]]-r["time"])<.05]
+        if len(matching)<2:
+            continue
+        out = {}
+        for n in matching:
+            rows = tracks.get(n,[])
+            if len(rows)<80 or rows[0][0]>50 or rows[-1][0]<length-50:
+                continue
+            if any(not (-90<=a<=90 and -180<=b<=180 and (a or b)) for _,a,b in rows):
+                continue
+            if any(not 0<=q[0]-p[0]<60 for p,q in zip(rows,rows[1:])):
+                continue
+            if not out:
+                _,lat,lon = rows[0]
+            out[n] = ([d for d,_,_ in rows],[(b-lon)*111320*math.cos(math.radians(lat)) for _,a,b in rows],
+                      [(a-lat)*110574 for _,a,b in rows])
+        if out:
+            return out
+    return {}
+
+
+def with_path(lap,coords):
+    """Enrich a local view only. Never change cached TLap instances."""
+    import copy
+    if not coords or any(lap.c["x"]) or any(lap.c["z"]):
+        return lap
+    view = copy.copy(lap)
+    view.c = lap.c.copy()
+    ds,xs,zs = coords
+    for key,vals in (("x",xs),("z",zs)):
+        result = []
+        for d in lap.c["d"]:
+            j = min(len(ds)-1,max(1,bisect.bisect_right(ds,d)))
+            t = min(1,max(0,(d-ds[j-1])/max(.001,ds[j]-ds[j-1])))
+            result.append(vals[j-1]+t*(vals[j]-vals[j-1]))
+        view.c[key] = result
+    return view
+
+def summary_rows(data):
+    if not coaching_session(data) or not isinstance(data.get("training_tasks"),list):
+        return []
+    rows = []
+    for task in data["training_tasks"][:3]:
+        if not isinstance(task,dict):
+            continue
+        cue = task.get("cue")
+        if not isinstance(cue,str) or cue not in ACTIONS or not all(
+                type(task.get(k)) in (int,float) and math.isfinite(task[k])
+                for k in ("gain","distance","target","streak")):
+            continue
+        done = task.get("done") and task["streak"]==3
+        name = f'{task["distance"]:.0f} м   ·   {ACTIONS[cue]}'
+        if done:
+            status = f'Готово   3/3   ·   Выигрыш не менее {task["gain"]:.2f} с за прохождение'
+        else:
+            status = f'Продолжить   {task["streak"]}/3   ·   Цель на участке {task["target"]:.3f} с'
+        rows.append((name,status,done))
+    return rows

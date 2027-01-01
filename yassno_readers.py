@@ -322,6 +322,10 @@ def detect_rf2_telemetry_base(tl, tcount, ids):
     return best
 
 
+def _weather_valid(buf,base,rel):
+    return all(0<=_f64(buf,base+rel[k])<=1 for k in ("wet_min","wet_max","rain_intensity"))
+
+
 def _wet_value(buf, base, rel, tag):
     """Влажность трассы 0..1: берём большее из min/max по пути (раньше было среднее — на частично мокрой трассе занижало)."""
     wmin, wmax = _f64(buf, base + rel["wet_min"]), _f64(buf, base + rel["wet_max"])
@@ -390,6 +394,7 @@ def parse_rf2(sc, tl, cache=None):
         "game_phase": sc[si + rel["game_phase"]], "yellow": struct.unpack_from("<b", sc, si + rel["yellow_flag"])[0],
         "yellow_sectors": _yellow_sectors(sc, si + rel["sector_flags"]),
         "start_light": sc[si + rel["start_light"]], "red_lights": sc[si + rel["red_lights"]],
+        "weather_valid": _weather_valid(sc,si,rel),
         "wet": _wet_value(sc, si, rel, "rf2"),
         "player_name": player_name, "tel_count": len(tel),
         "wheel_dbg": (tel.get(player["key"]) or {}).get("_wdbg") if player else None,
@@ -516,6 +521,11 @@ def parse_ir_session(text):
     """Нужное из yaml-описания сессии iRacing без внешних библиотек."""
     wk = _yblock(text, "WeekendInfo")
     di = _yblock(text, "DriverInfo")
+    tyre_names = {}
+    for chunk in re.split(r"\n[ \t]*- TireIndex:", "\n"+_yblock(di,"DriverTires"))[1:]:
+        idx,_,fields = chunk.partition("\n")
+        if idx.strip().isdigit():
+            tyre_names[int(idx)] = _yget(fields,"TireCompoundType")
     drivers = {}
     for chunk in re.split(r"\n[ \t]*- CarIdx:", "\n" + _yblock(di, "Drivers"))[1:]:
         head, _, rest = chunk.partition("\n")
@@ -559,6 +569,7 @@ def parse_ir_session(text):
             "pit_limit": pit_limit,
             "track_len": tl * (1609.344 if "mi" in _yget(wk, "TrackLength").split()[-1:] else 1000.0),
             "air": _yfloat(wk, "TrackAirTemp"), "track_temp": _yfloat(wk, "TrackSurfaceTemp"),
+            "tyre_names": tyre_names,
             "me": int(_yfloat(di, "DriverCarIdx", -1)),
             "user_id": int(_yfloat(di, "DriverUserID", -1)),
             "team_racing": _yget(wk, "TeamRacing").casefold() in ("1", "true", "yes"), "redline": _yfloat(di, "DriverCarRedLine", 8000.0),
@@ -756,7 +767,9 @@ class IracingReader:
         snum = int(f("SessionNum"))
         sess = next((s for s in info["sessions"] if s["num"] == snum), None) or {"type": "", "name": "", "laps": 0}
         stype, kind, label = self.SESS_KIND.get(sess["type"].lower(), (10, "RACE", sess["type"].upper() or "RACE"))
-        key = (info["track"], snum)
+        test_event = "test" in info.get("event_type","").lower()
+        program = not test_event and any(s["type"].lower()=="race" for s in info["sessions"])
+        key = (info["track"], snum, info.get("session_id"),info.get("track_config"))
         if key != self._sess_key or et < self._last_et - 5.0:
             self._sess_key, self._sess = key, self._sess + 1
             self._seen, self._fin = {}, {}
@@ -882,6 +895,10 @@ class IracingReader:
                 car["wheels"], car["tyre_wear"] = self._wheels(f)
                 car["ir_incidents"] = int(f("PlayerCarMyIncidentCount",0,0))
                 car["ir_compound"] = int(f("PlayerTireCompound",0,-1))
+                names = info.get("tyre_names") or {}
+                car["ir_tyre_name"] = names.get(car["ir_compound"],"")
+                if names:
+                    car["ir_has_wet"] = any("wet" in name.lower() or "rain" in name.lower() for name in names.values())
                 corners = ("LF","RF","LR","RR")
                 if all(t+"speed" in V for t in corners):
                     car["ir_wheel_speed"] = tuple(float(f(t+"speed",0,-1.)) for t in corners)
@@ -919,6 +936,7 @@ class IracingReader:
                 "track": info["track"], "session_type": stype, "kind": kind, "label": label,
                 "elapsed": et, "end_et": end_et, "max_laps": sess["laps"] if 0 < sess["laps"] < 32000 else 0,
                 "game_phase": phase, "yellow": yellow, "red_flag": bool(flags & 0x10), "start_light": start_light, "red_lights": 5,
+                "weather_valid": "TrackWetness" in V and 1<=f("TrackWetness",0,0)<=7 and "Precipitation" in V,
                 "wet": wet, "player_name": player["driver"] if player else "", "tel_count": 1 if inputs else 0,
                 "wheel_dbg": None, "layout": "iRacing irsdk",
                 "wind": (wv * math.sin(wd), wv * math.cos(wd)),
@@ -928,6 +946,8 @@ class IracingReader:
                 "teammate_driving": teammate_driving, "ir_profile": info.get("local_profile"),
                 "track_id": info.get("track_id", 0), "track_slug": info.get("track_slug", ""), "track_config": info.get("track_config", ""),
                 "side_state": int(f("CarLeftRight")) if "CarLeftRight" in V and player else 0,
+                "event_id": info.get("session_id"), "series_id": info.get("series_id"),
+                "event_stage": snum, "test_event": test_event, "race_program": bool(program and sess["type"].lower() in self.SESS_KIND),
                 "session_start": self._sess, "scoring_event": int(self._last_tick or 0),
                 "player_elapsed": et if player else None, "cars": out}
 
@@ -1045,6 +1065,7 @@ def parse_session(buf):
         "game_phase": buf[SCORING["game_phase"]], "yellow": struct.unpack_from("<b", buf, SCORING["yellow_flag"])[0],
         "yellow_sectors": _yellow_sectors(buf, SCORING["sector_flags"]),
         "start_light": buf[SCORING["start_light"]], "red_lights": buf[SCORING["red_lights"]],
+        "weather_valid": _weather_valid(buf,0,SCORING),
         "wet": _wet_value(buf, 0, SCORING, "lmu"),
         "player_name": _text(buf[SCORING["player_name"]:SCORING["player_name"] + 32]),
         "wind": (_finite(_f64(buf, SCORING["wind"])), _finite(_f64(buf, SCORING["wind"] + 16))),
@@ -1052,6 +1073,7 @@ def parse_session(buf):
         "rain": _f64(buf, SCORING["rain_intensity"]), "track_len": _sane(_f64(buf, 1632 + 88), 0.0, 1e6),
         "options_location": buf[HEADER["options_location"]], "game": "lmu",
         "in_realtime": None,
+        "startup_event": struct.unpack_from("<I", buf, HEADER["startup_event"])[0],
         "session_start": struct.unpack_from("<I", buf, HEADER["session_start"])[0],
         "scoring_event": struct.unpack_from("<I", buf, HEADER["scoring_event"])[0],
         "player_elapsed": (tel.get(player["key"], {}).get("elapsed") if player else None),

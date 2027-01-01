@@ -1,8 +1,16 @@
+from pathlib import Path
 import os
 import ctypes, math, os, sys, tempfile, time, unittest
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import yassno_ets2 as E
 import yassno_launcher  # noqa: F401  (раньше любых Tk-тестов: иначе GC чужого Tk в импорте роняет процесс)
+
+
+def close_test_window(root):
+    # Standalone widgets use timers too. The next test creates a fresh Tcl interpreter.
+    for timer in root.tk.splitlist(root.tk.call("after", "info")):
+        root.tk.call("after", "cancel", timer)
+    root.destroy()
 
 
 class Layout(unittest.TestCase):
@@ -101,7 +109,7 @@ class ScaleAndHide(unittest.TestCase):
         old = E.CFG_PATH
         try:
             E.CFG_PATH = os.path.join(tempfile.mkdtemp(), "c.json")
-            json.dump({"scale": {"mfd": 9, "map": 0.1, "x": "bad"}}, open(E.CFG_PATH, "w"))
+            Path(E.CFG_PATH).write_text(json.dumps({"scale": {"mfd": 9, "map": 0.1, "x": "bad"}}), encoding="utf-8")
             c = E.load_cfg()
             self.assertEqual(c["scale"], {"mfd": E.SCALE_MAX, "map": E.SCALE_MIN})
         finally:
@@ -157,7 +165,7 @@ class HotkeyTests(unittest.TestCase):
         self.assertEqual(E.parse_hotkey("Alt+F5"), [0x12, 0x74])
         self.assertIsNone(E.parse_hotkey("мусор"))
         d = tempfile.mkdtemp()
-        json.dump({"hotkeys": {"lock": "Ctrl+Alt+K", "quit": "плохо"}}, open(os.path.join(d, "lmu.json"), "w"))
+        Path(os.path.join(d, "lmu.json")).write_text(json.dumps({"hotkeys": {"lock": "Ctrl+Alt+K", "quit": "плохо"}}), encoding="utf-8")
         hk = E.load_hotkeys(d)
         self.assertEqual(hk["lock"], "Ctrl+Alt+K")
         self.assertEqual(hk["quit"], E.HOTKEY_DEFAULTS["quit"])
@@ -170,7 +178,7 @@ class WindowStyleTests(unittest.TestCase):
         d = tempfile.mkdtemp()
         E.CFG_PATH = os.path.join(d, "c.json")
         E.STATE_PATH, E.CMD_PATH = E.CFG_PATH + ".state", E.CFG_PATH + ".cmd"
-        json.dump(dict({"hide_idle": False, "win_convoy": True}, **extra), open(E.CFG_PATH, "w"))
+        Path(E.CFG_PATH).write_text(json.dumps(dict({"hide_idle": False, "win_convoy": True}, **extra)), encoding="utf-8")
         return E.App(demo=True)
 
     def test_styles_radius_and_mark(self):
@@ -224,6 +232,7 @@ class WindowStyleTests(unittest.TestCase):
             done.event_generate("<Button-1>")                                      # закрепили: панель и подсветка уходят
             a.root.update()
             self.assertIsNone(a.move_panel)
+            a.root.after_cancel(a._tick_job)  # вручную вызываем запланированный кадр
             a.tick()
             self.assertFalse(any(w.canvas.find_withtag("mv") for w in a.wins))
         finally:
@@ -300,7 +309,7 @@ class FrameLevelTests(unittest.TestCase):
         for lvl in (25, 50, 75):
             m = E.bayer_mask(37, 21, lvl)
             self.assertEqual(m.size, (37, 21))
-            share = sum(1 for v in m.getdata() if v) / (37 * 21.0)
+            share = sum(1 for v in (m.get_flattened_data() if hasattr(m, "get_flattened_data") else m.getdata()) if v) / (37 * 21.0)
             self.assertAlmostEqual(share, lvl / 100.0, delta=0.08)
 
     def test_panel_modes(self):
@@ -360,7 +369,7 @@ class IntroTests(unittest.TestCase):
             it.finish()                                   # повторный вызов безопасен
             self.assertAlmostEqual(float(r.attributes("-alpha")), 1.0, places=1)
         finally:
-            r.destroy()
+            close_test_window(r)
 
     def test_intro_default_on(self):
         import yassno_launcher as L
@@ -444,7 +453,7 @@ class MfdMapTab(unittest.TestCase):
             if E.HAVE_PIL:
                 self.assertTrue(any(pv.canvas.type(i) == "image" for i in pv.canvas.find_all()))
         finally:
-            root.destroy()
+            close_test_window(root)
 
 
 class BackupPruneTests(unittest.TestCase):
@@ -457,7 +466,7 @@ class BackupPruneTests(unittest.TestCase):
             try:
                 for n in ("20261101-000000", "20261102-000000", "20261103-000000", "20261104-000000", "20261105-000000"):
                     os.makedirs(os.path.join(d, n))
-                    open(os.path.join(d, n, "a.txt"), "w").write("x")
+                    Path(d, n, "a.txt").write_text("x", encoding="utf-8")
                 self.assertEqual(L.prune_backups(3), 2)
                 self.assertEqual(sorted(os.listdir(d)), ["20261103-000000", "20261104-000000", "20261105-000000"])
                 self.assertEqual(L.prune_backups(3), 0)
@@ -474,7 +483,7 @@ class Ets2SaveTests(unittest.TestCase):
             with open(os.path.join(sd, "config", "loginusers.vdf"), "w") as f:
                 f.write('"users"\n{\n\t"76561198000000001"\n\t{\n\t\t"MostRecent"\t\t"0"\n\t}\n\t"76561198000000002"\n\t{\n\t\t"MostRecent"\t\t"1"\n\t}\n}\n')
             for n in ("76561198000000001", "76561198000000002"):
-                open(os.path.join(sd, "config", "avatarcache", n + ".png"), "wb").write(b"x")
+                Path(os.path.join(sd, "config", "avatarcache", n + ".png")).write_bytes(b"x")
             self.assertTrue(S.steam_avatar([sd]).endswith("76561198000000002.png"))
         key = bytes(range(32))
         ct = bytes.fromhex("8ea2b7ca516745bfeafc49904b496089")
@@ -636,7 +645,7 @@ class NoBlankFrame(unittest.TestCase):
             c.delete("all")                                     # вне кадра — обычное поведение
             self.assertEqual(len(c.find_all()), 0)
         finally:
-            root.destroy()
+            close_test_window(root)
 
 
 class RunButtons(unittest.TestCase):
@@ -671,7 +680,7 @@ class RunButtons(unittest.TestCase):
                 ys.add((ep.scr_btns[0].winfo_rooty(), ep.pwrap.winfo_height()))
             self.assertEqual(len(ys), 1, ys)                     # кнопки экранов МФД не прыгают
         finally:
-            app.root.destroy()
+            app.quit_app()
 
 
 class StatsClear(unittest.TestCase):
@@ -719,7 +728,7 @@ class LauncherLook(unittest.TestCase):
             viewport._finish_scroll(immediate=True)
             self.assertIsNone(viewport._mirror)
         finally:
-            root.destroy()
+            close_test_window(root)
 
     def test_switches_match_background_and_card_surface(self):
         import tkinter as tk
@@ -749,7 +758,7 @@ class LauncherLook(unittest.TestCase):
             self.assertFalse(value.get())
             self.assertTrue(toggle.find_withtag("launcher_bg"))
         finally:
-            root.destroy()
+            close_test_window(root)
 
     def test_lmu_car_covers(self):
         H = yassno_launcher.HomePage
@@ -931,7 +940,7 @@ class LauncherLook(unittest.TestCase):
             self.assertIn("#22c55e", fills)
             self.assertIn("#facc15", fills)
         finally:
-            app.root.destroy()
+            app.quit_app()
 
     def test_retint_and_backdrop(self):
         import tkinter as tk
@@ -972,7 +981,7 @@ class LauncherLook(unittest.TestCase):
             chip.pulse(0.5)
             self.assertEqual(chip.itemcget("ring", "state"), "hidden")
         finally:
-            root.destroy()
+            close_test_window(root)
 
     def test_animate_off_is_instant(self):
         import tkinter as tk
@@ -988,7 +997,7 @@ class LauncherLook(unittest.TestCase):
             self.assertAlmostEqual(L.ease(1.0), 1.0)
         finally:
             L.UI_ANIM = old
-            root.destroy()
+            close_test_window(root)
 
 
 class TrackPanelTests(unittest.TestCase):
@@ -1100,7 +1109,7 @@ class TrackPanelTests(unittest.TestCase):
             tw.draw()
             tw.shutdown()
         finally:
-            root.destroy()
+            close_test_window(root)
 
 
     def test_road_uses_other_sessions(self):

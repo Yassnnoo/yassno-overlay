@@ -1,3 +1,4 @@
+from pathlib import Path
 import copy, json, os, sys, tempfile, unittest
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import yassno_ets2_stats as ST
@@ -98,14 +99,14 @@ class Ets2StatsFiles(unittest.TestCase):
             self.assertEqual(ST.plugin_state(game, here), "missing")
             os.makedirs(os.path.join(here, "plugins"))
             src = os.path.join(here, "plugins", ST.PLUGIN_DLL)
-            open(src, "wb").write(b"MZ-v1")
+            Path(src).write_bytes(b"MZ-v1")
             self.assertEqual(ST.install_plugin(game, here)[0], "installed")
             self.assertEqual(ST.plugin_state(game, here), "ok")
             self.assertEqual(ST.install_plugin(game, here)[0], "ok")
-            open(src, "wb").write(b"MZ-v2")
+            Path(src).write_bytes(b"MZ-v2")
             self.assertEqual(ST.plugin_state(game, here), "outdated")
             self.assertEqual(ST.install_plugin(game, here)[0], "updated")
-            self.assertEqual(open(os.path.join(ST.plugins_dir(game), ST.PLUGIN_DLL), "rb").read(), b"MZ-v2")
+            self.assertEqual(Path(ST.plugins_dir(game), ST.PLUGIN_DLL).read_bytes(), b"MZ-v2")
             os.remove(src)                                                                    # из папки программы нет — качаем
             os.remove(os.path.join(ST.plugins_dir(game), ST.PLUGIN_DLL))
             got = []

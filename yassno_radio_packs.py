@@ -146,11 +146,11 @@ def scan():
     return packs, issues
 
 
-PACK_VERSION = '0.6.6'
+PACK_VERSION = '0.6.19'
 CATALOG = {
-    'pro': ('Pro-0.6.6.zip', 5381885, 'cf6922d66d6bc17496bf3eedbabaa3ac883e4a590a241a8de3e8787b5449de3c'),
-    'katya': ('Katya-0.6.6.zip', 9688084, '618fb063fa15d209d54a4fab41dc1a07771e9d21bc23ca82660f4de5d5a65c8e'),
-    'pizdabol': ('Pizdabol-0.6.7.zip', 9803085, 'cdbaa4dd81123203cbaf08565ab465e15e552d4eaeecd6ba92853914faa1b82b'),
+    'pro': ('Pro-0.6.19.zip', 6209741, 'f663ef5780b4418679e7efe2d05a5e97a0ab4ccc888e9d07f62b1188556ea1a1'),
+    'katya': ('Katya-0.6.19.zip', 10708230, '7431405674be97b063ecfd55a5221af87d1674cc2d5397fd6a5c08539a35a551'),
+    'pizdabol': ('Pizdabol-0.6.19.zip', 10759167, 'c623c6a0eb746735bdd75f29c9a1b161351548fccacffab1aacc1025d51c9e6a'),
 }
 
 

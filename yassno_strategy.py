@@ -316,7 +316,7 @@ def seed_history(frame, me, data, rates, history):
     return rates
 
 
-def race_history(stats_dir, choice, ibt_dir=None):
+def race_history(stats_dir, choice, ibt_dir=None, *, current=None):
     """One background lookup per race, scoped to the same sim, car and layout."""
     records = []
     for path in Path(stats_dir).glob("*.json"):
@@ -326,6 +326,19 @@ def race_history(stats_dir, choice, ibt_dir=None):
                 records.append((path,data))
         except (ValueError,OSError):
             continue
+    if current and current.get("weekend"):
+        from yassno_debrief import weekend_key
+        key = weekend_key(current)
+        if key:
+            practice = [(p,d) for p,d in records if d.get("kind")=="PRACTICE" and weekend_key(d)==key]
+            if practice:
+                from yassno_debrief import clean_race_lap
+                grouped = catalog([(p,dict(d,laps=[lap for lap in d["laps"] if clean_race_lap(lap)]))
+                                   for p,d in practice])
+                estimate_now = estimate([s for s in grouped.get(choice,[]) if s.laps])
+                if estimate_now["burns"]>=3 and estimate_now["tyres"]:
+                    estimate_now["weekend"] = True
+                    return estimate_now
     if choice[0]=="iracing":
         records = with_ibt(records,ibt_dir,choice)
     sessions = [s for s in catalog(records).get(choice,[]) if s.laps]
@@ -1386,3 +1399,188 @@ class IrTread:
         pct = [100*max(0.,w-(self.distance-at+extra)*r)
                for w,at,r,extra in zip(self.base,self.at,rates,self.load.extra)]
         return dict(pct=pct,rates=[100*r for r in rates],count=count)
+
+class TyreAdvisor:
+    """Compare a frozen prediction with the next pit reading, per wheel."""
+    def __init__(self, folder):
+        self.folder = Path(folder)/"tyre-accuracy"
+        self.session = self.report = None
+        self.cache = {}
+
+    def begin(self, profile, session):
+        import hashlib
+        self.session = session
+        self.path = self.folder/(hashlib.sha256(json.dumps(profile).encode()).hexdigest()+".json")
+        if self.path not in self.cache:
+            try:
+                rows = json.loads(self.path.read_text("utf8"))
+                self.cache[self.path] = [r for r in rows[-12:] if isinstance(r,list) and len(r)==4
+                    and all(x is None or real(x,-100,100) for x in r) and any(x is not None for x in r)]
+            except (OSError,ValueError,TypeError):
+                self.cache[self.path] = []
+        self.errors = self.cache[self.path]
+        self.anchor = self.raw = self.lap = self.weather = self.predicted = None
+        self.pit = self.dirty = True
+        self.outlap = None
+        self.checked = set()
+        self.times = []
+        self.called = set()
+        self.next_lap = 0
+
+    def record(self, row):
+        import threading
+        self.errors[:] = (self.errors+[row])[-12:]
+        path, data = self.path, json.dumps(self.errors)
+        previous = getattr(self,"writer",None)
+        def save():
+            if previous:
+                previous.join()
+            try:
+                path.parent.mkdir(parents=True,exist_ok=True)
+                tmp = path.with_suffix(".tmp")
+                tmp.write_text(data,"utf8")
+                tmp.replace(path)
+            except OSError:
+                pass
+        self.writer = threading.Thread(target=save,daemon=True)
+        self.writer.start()
+
+    def update(self, frame, me, rates, count, estimate=None, changed=(), minimum=10, extra=False):
+        import yassno_intel as intel
+        self.report = self.validation = None
+        game = frame.get("game")
+        ir = game=="iracing"
+        if game not in GAMES or not me or frame.get("teammate_driving") or me.get("garage"):
+            self.session = None
+            return
+        profile = (game,frame.get("track"),*ir_wear_identity(frame,me),me.get("front"),me.get("rear"),
+                   me.get("model") or me.get("vehicle") or me.get("class"))
+        session = (profile,intel.session_key(frame),me.get("key"))
+        lap = me.get("laps")
+        if not real(lap):
+            return
+        if session!=self.session or (self.lap is not None and lap<self.lap):
+            self.begin(profile,session)
+        wheels = me.get("wheels") or ()
+        raw = me.get("tyre_wear") if ir or not wheels else [w.get("wear") for w in wheels]
+        if (len(raw or ())!=4 or not all(real(x,0,1) for x in raw)
+                or any(not w.get("wear_known",True) for w in wheels)):
+            self.dirty = True
+            return
+        raw = tuple(raw)
+        pit = intel.in_lane(me)
+        at = intel.progress(me,frame.get("track_len"))
+        if not pit:
+            self.checked.clear()
+        if pit and self.anchor and at is not None and self.raw:
+            start, base, trend = self.anchor
+            if at-start>=.8:
+                forecast = [b-(at-start)*r for b,r in zip(base,trend)]
+                if ir and self.predicted and 0<=at-self.predicted[0]<.15:
+                    prev,values,slope = self.predicted
+                    forecast = [v-(at-prev)*r for v,r in zip(values,slope)]
+                row = [round(100*x-forecast[i],2) if i not in self.checked and i not in changed
+                       and x<=self.raw[i] and (not ir or x!=self.raw[i]) else None
+                       for i,x in enumerate(raw)]
+                valid = {i for i,x in enumerate(row) if x is not None}
+                if valid:
+                    self.checked.update(valid)
+                    i = min(valid,key=lambda j:forecast[j])
+                    compound = " / ".join(dict.fromkeys(t for t in (me.get("front"),me.get("rear")) if t))
+                    self.validation = dict(wheel=i,pred=round(forecast[i],2),actual=round(raw[i]*100,2),
+                                           distance=at-start,compound=compound,session=intel.session_key(frame))
+                    self.record(row)
+        fresh = bool(changed) or (self.raw and any(x>y+.001 for x,y in zip(raw,self.raw)))
+        self.raw = raw
+        if fresh or (self.pit and not pit):
+            self.anchor = None
+            self.times.clear()
+            if fresh:
+                self.called.clear()
+            self.outlap = lap
+            self.next_lap = max(self.next_lap,lap+1)
+        self.pit = pit
+        if ir:
+            if not estimate:
+                self.dirty = True
+                return
+            rates,count,pct = estimate["rates"],estimate["count"],estimate["pct"]
+        else:
+            pct = [x*100 for x in raw]
+        low = min(pct)
+        wet = (frame.get("rain") or 0)>.04
+        bad = (pit or intel.caution(frame) or me.get("lap_invalid") or me.get("off_track")
+               or me.get("local_yellow") or fresh or wet!=self.weather)
+        self.weather = wet
+        if not bad and not self.dirty and at is not None:
+            length = frame["track_len"]
+            for other in frame.get("cars",()):
+                if other is me or other.get("player") or intel.in_lane(other):
+                    continue
+                pos = other.get("lap_dist")
+                if real(pos,0,length) and min(abs(pos-me["lap_dist"]),length-abs(pos-me["lap_dist"]))<65:
+                    bad = True
+                    break
+        if lap!=self.lap:
+            last = me.get("last")
+            if not bad and not self.dirty and self.lap==lap-1 and real(last,15,1800):
+                self.times = (self.times+[(last,low)])[-6:]
+            else:
+                self.times.clear()
+            self.lap,self.dirty = lap,False
+        self.dirty |= bool(bad or lap==self.outlap)
+        if not count or not rates or len(rates)!=4 or not all(real(r,0,8) for r in rates) or max(rates)<=0:
+            return
+        if not pit and at is not None and self.anchor is None:
+            self.anchor = at,tuple(pct),tuple(rates)
+        if ir and at is not None and not self.checked:
+            self.predicted = at,tuple(pct),tuple(rates)
+        if count<2:
+            return
+        errors = [max(abs(x) for x in row if x is not None) for row in self.errors]
+        err = stat.mean(errors) if errors else None
+        grade = "низкая" if count<3 or (err is not None and err>7) else (
+            "высокая" if count>=5 and len(errors)>=3 and err<=3 else "средняя")
+        limit = minimum if real(minimum,0,100) else 10
+        finish = cue = fade = None
+        note = "Собираю данные" if grade=="низкая" else "Слежу за износом"
+        if frame.get("kind")=="RACE" and at is not None:
+            total = intel.finish_lap(frame,me,median([t for t,w in self.times]) or me.get("last"))
+            if total and total>at:
+                left = total-at+int(extra and not 0<(frame.get("max_laps") or 0)<100000)
+                finish = max(0,min(w-left*r for w,r in zip(pct,rates)))
+                margin = max(3,err or 5)
+                if grade!="низкая":
+                    if finish<limit-margin or (finish==0 and limit>0):
+                        cue,note = "change","Планируй замену"
+                    elif finish>limit+margin and low>25:
+                        note = "Доедем с запасом"
+                        if left<=6:
+                            cue = "keep"
+                    else:
+                        note = "Запас под вопросом"
+        if len(self.times)==6 and not self.dirty:
+            times = [t for t,w in self.times]
+            base = stat.median(times[:3])
+            if (self.times[0][1]-low>=3 and max(times)<1.04*min(times)
+                    and min(times[-2:])>base*1.006 and max(times[:3])-min(times[:3])<base*.01):
+                fade = stat.mean(times[-2:])-base
+        if not cue and grade!="низкая" and not self.dirty and lap>=3 and low>10:
+            front,rear = stat.mean(rates[:2]),stat.mean(rates[2:])
+            if fade:
+                cue,note = "fade",f"Потеря ≈{fade:.1f} с/кр."
+            elif max(front,rear)>1.35*min(front,rear)+.12:
+                cue = "front_loss" if front>rear else "rear_loss"
+                note = "Береги передние" if front>rear else "Береги задние"
+        self.report = dict(pct=pct,finish=finish,grade=grade,error=err,note=note,fade=fade,
+                           cue=None if pit or bad or me.get("finish") or frame.get("kind")=="QUALIFYING" else cue,lap=lap)
+        return self.report
+
+    def next_call(self):
+        r = self.report
+        if r and r["cue"] and r["cue"] not in self.called and r["lap"]>=self.next_lap:
+            return "tyres."+r["cue"]
+
+    def spoken(self):
+        self.called.add(self.report["cue"])
+        self.next_lap = self.report["lap"]+3

@@ -101,7 +101,7 @@ def _preload_pil():
 
 threading.Thread(target=_preload_pil, daemon=True).start()
 
-APP_VERSION = "4.4.1"
+APP_VERSION = "5.0.0"
 import yassno_coach as coach
 HERE = os.path.dirname(os.path.abspath(__file__))
 OVERLAY = os.path.join(HERE, "yassno_overlay.py")
@@ -230,7 +230,7 @@ MODES = {"stand_mode": [("table", "Таблица"), ("compact", "Компакт
          "panel_renderer": [("python", "Обычная (Python)"), ("rust", "Экспериментальная (Rust)")],
          "delta_ref": [("best", "К лучшему кругу"), ("last", "К прошлому кругу")],
          "layout_mode": [("off", "Одна для всех"), ("session", "По сессии: практика, квалификация, гонка"),
-                         ("class", "По классу машины")],
+                         ("class", "По классу машины"), ("car", "По модели машины")],
          "delta_theme": [("full", "Стандартная: полная панель"), ("bar", "Только полоска с числом"),
                          ("sectors", "Время круга, прогноз и сектора"), ("ring", "Кольцо со шкалой"), ("wide", "Широкая полоса"),
                          ("pill", "Тонкая линия и капсулы"), ("tick", "Тонкая полоса с плашкой"),
@@ -775,6 +775,17 @@ def load_settings(game):
     return st
 
 
+def editable_layouts(data, mode):
+    for key, layout in (data.get("layouts") or {}).items():
+        if key.startswith("car:"):
+            if mode != "car" or key != data.get("last_car_layout"):
+                continue
+        elif mode == "car":
+            continue
+        if isinstance(layout,dict):
+            yield layout
+
+
 def save_settings(game, st, edit_layout=None):
     """Записываем настройки в профиль, не трогая положение окон, которое хранит сам оверлей."""
     data = read_json(profile_path(game))
@@ -785,8 +796,8 @@ def save_settings(game, st, edit_layout=None):
         always.extend(radio.DEFAULTS)
         for k in always + list(SCALE_DEFAULT):
             if k in st and data.get(k) != st[k]:
-                for lay in lays.values():
-                    if isinstance(lay, dict) and (k in always or k in lay):
+                for lay in editable_layouts(data, st.get("layout_mode",data.get("layout_mode"))):
+                    if (k in always or k in lay) and not (st.get("layout_mode")=="car" and k.startswith("radio_")):
                         lay[k] = st[k]
     data.update({k: v for k, v in st.items() if k != "theme"})
     if "opacity_mode" in st:
@@ -1589,7 +1600,7 @@ def watch_launcher_backdrop(canvas):
         def queue(event=None):
             if event is not None and event.widget is not root and event.widget not in root._backdrop_canvases:
                 return
-            if root._backdrop_job is None:
+            if root._backdrop_job is None and not getattr(root, "_closing", False):
                 root._backdrop_job = root.after_idle(redraw)
 
         root._queue_backdrop = queue
@@ -2033,7 +2044,7 @@ class HomeViewport(LauncherBackdrop):
             self._target = self._home_offset
             self._settle_job = self.after(120, self._finish_scroll)
         elif args[0] == "scroll":
-            self.yview_scroll(int(args[1]), args[2])
+            self.yview_scroll(float(args[1]), args[2])
 
     def yview_moveto(self, fraction):
         self._cancel_scroll()
@@ -2260,12 +2271,12 @@ EN.update({
     "В режиме «Только фон» при 0% исчезают фон и рамка закреплённой панели. Текст и значки остаются видимыми. В режиме «Вся панель» 0% скрывает всё окно.":
         "Background only keeps text and icons fully opaque when panels are locked. While moving panels, opacity applies to the entire panel.",
     "Раскладки окон": "Window layouts", "Одна для всех": "One for everything",
-    "По сессии: практика, квалификация, гонка": "By session: practice / qualifying / race", "По классу машины": "By car class",
+    "По сессии: практика, квалификация, гонка": "By session: practice / qualifying / race", "По классу машины": "By car class", "По модели машины": "By car model",
     "класс": "class", "практика": "practice", "квалификация": "qualifying", "гонка": "race", "пока ничего": "nothing yet",
     "Сохранено: ": "Saved: ", "Сбросить сохранённые раскладки": "Reset saved layouts",
-    "Окна, их положение, размеры и виды запоминаются сами: настройте их в режиме перемещения, и оверлей подставит нужную раскладку при смене класса или сессии.":
+    "Окна, их положение, размеры и виды запоминаются сами: настройте их в режиме перемещения, и оверлей подставит нужную раскладку при смене машины, класса или сессии.":
         "Windows, their positions, sizes and views are remembered automatically: set them up in move mode (or by right-click) and the overlay applies the right layout when the class or session changes.",
-    "Удалить все сохранённые раскладки (по сессиям и по классам)? Текущие настройки останутся.": "Delete all saved layouts (by session and by class)? Current settings stay.",
+    "Удалить все сохранённые раскладки по машинам, классам и сессиям? Текущие настройки останутся.": "Delete all saved layouts (by session and by class)? Current settings stay.",
     "Все сессии в один CSV…": "All sessions to one CSV…", "Пока нет сохранённых сессий.": "No saved sessions yet.",
     "в Google Таблицах: Файл → Импортировать → Загрузка": "in Google Sheets: File → Import → Upload",
     "ПИЛОТ": "DRIVER", "ШИНЫ": "TYRES", "У каждого пилота свои раскладка окон, виды и цвета.": "Each driver has their own window layout, views and colours.",
@@ -2522,7 +2533,7 @@ EN.update({
     "Окна закреплены, режим перемещения выключен.": "Windows locked, move mode is off.",
     "Режим перемещения: двигайте окна мышью, затем нажмите эту кнопку ещё раз.": "Move mode: drag the windows with the mouse, then click this button again.",
     "Не удалось": "Failed", "Не получилось передать команду оверлею.": "Could not send the command to the overlay.",
-    "Статистика": "Statistics", "Статистика сессий": "Session statistics", "Сессии": "Sessions", "Обновить": "Refresh",
+    "Аналитика": "Analytics", "Обзор": "Overview", "Статистика": "Statistics", "Статистика сессий": "Session statistics", "Сессии": "Sessions", "Обновить": "Refresh",
     "Экспорт в CSV…": "Export to CSV…", "Очистить папку статистики": "Clear the statistics folder", "Папка статистики уже пуста.": "The statistics folder is already empty.", "Очистить статистику": "Clear statistics", "Удалить сессию": "Delete session", "Открыть папку статистики": "Open the statistics folder",
     "Пока пусто. Статистика пишется, пока работает оверлей: каждый круг сохраняется в папку stats.":
         "Nothing yet. Statistics are recorded while the overlay runs: every lap is saved to the stats folder.",
@@ -2626,7 +2637,12 @@ _WHEEL = {"areas": [], "root": None}
 def enable_wheel(canvas, area):
     """Колесо мыши листает canvas, когда курсор над area (работает и над вложенными виджетами)."""
     root = canvas.winfo_toplevel()
-    _WHEEL["areas"].append((canvas, area))
+    entry = (canvas, area)
+    _WHEEL["areas"].append(entry)
+    def release(event):
+        if event.widget is canvas and entry in _WHEEL["areas"]:
+            _WHEEL["areas"].remove(entry)
+    canvas.bind("<Destroy>", release, add="+")
     if _WHEEL["root"] is not root:
         _WHEEL["root"] = root
 
@@ -3637,6 +3653,19 @@ class ModernNavGroup(HomeRoundBox):
         self._redraw()
 
 
+def watch_setting(widget, var, callback):
+    # Tcl retains Python closures even after their panel has been destroyed.
+    if not hasattr(widget, "_setting_traces"):
+        widget._setting_traces = []
+        def release(event):
+            if event.widget is widget:
+                for variable, token in widget._setting_traces:
+                    variable.trace_remove("write", token)
+                widget._setting_traces.clear()
+        widget.bind("<Destroy>", release, add="+")
+    widget._setting_traces.append((var, var.trace_add("write", callback)))
+
+
 def nav_search(parent, var, bg):
     """2.14: поле поиска в левом меню — значок лупы и подсказка, пока поле пустое."""
     box = tk.Frame(parent, bg=UI_FIELD, highlightthickness=1, highlightbackground=UI_BORDER, highlightcolor=UI_BORDER)
@@ -3655,7 +3684,7 @@ def nav_search(parent, var, bg):
                 ph.place(in_=e, x=1, rely=0.5, anchor="w")
         except (tk.TclError, KeyError):
             pass
-    var.trace_add("write", sync)
+    watch_setting(box, var, sync)
     e.bind("<FocusIn>", sync, add="+")
     e.bind("<FocusOut>", sync, add="+")
     e.bind("<Escape>", lambda ev: var.set(""), add="+")
@@ -5025,9 +5054,9 @@ class ProfilePanel(ttk.Frame):
         every = (list(self.v.values()) + list(self.theme.values()) + list(self.cols.values()) + list(self.detail_modes.values()) +
                  list(self.relc.values()) + list(self.wxc.values()) + list(self.pedc.values()))
         for var in every:
-            var.trace_add("write", lambda *a: self.changed())
+            watch_setting(self, var, lambda *a: self.changed())
         self._tm = self.mode_val("theme_mode")
-        self.v["theme_mode"].trace_add("write", lambda *a: self.on_theme_mode())
+        watch_setting(self, self.v["theme_mode"], lambda *a: self.on_theme_mode())
         self.show_page("general")
         self._armed = True
 
@@ -5247,7 +5276,7 @@ class ProfilePanel(ttk.Frame):
         def recount(*_):
             cnt.config(text=tr("Выбрано: ") + str(sum(1 for v, it in vars_ if v.get() and not it["exists"])))
         for v, _it in vars_:
-            v.trace_add("write", recount)
+            watch_setting(cnt, v, recount)
         recount()
 
         def setall(on):
@@ -5325,14 +5354,16 @@ class ProfilePanel(ttk.Frame):
             lab.config(text=("Своя папка: " + d) if d else "Своя папка не выбрана (можно также класть .svm в папку setups рядом с лаунчером).")
 
     def refresh_layout_info(self):
-        names = [k.replace("cls:", tr("класс") + " ") if k.startswith("cls:") else tr({"practice": "практика", "qualify": "квалификация", "race": "гонка"}.get(k, k))
+        names = [k.split(":",2)[-1] if k.startswith("car:") else k.replace("cls:", tr("класс") + " ") if k.startswith("cls:") else tr({"practice": "практика", "qualify": "квалификация", "race": "гонка"}.get(k, k))
                  for k in self.saved_layouts()]
         self.lay_info.config(text=tr("Окна, их положение, размеры и виды запоминаются сами: настройте их в режиме перемещения "
-                                     "и оверлей подставит нужную раскладку при смене класса или сессии.") + "\n" +
-                             tr("Сохранено: ") + (", ".join(names) if names else tr("пока ничего")))
+                                     "и оверлей подставит нужную раскладку при смене машины, класса или сессии.") + "\n" +
+                             tr("Сохранено: ") + (", ".join(names[:5]) if names else tr("пока ничего"))
+                             + (f"  ·  ещё {len(names)-5}" if len(names)>5 else ""))
+        Tip(self.lay_info,"\n".join(names) if len(names)>5 else "")
 
     def reset_layouts(self):
-        if not mb_yesno("Сброс", "Удалить все сохранённые раскладки (по сессиям и по классам)? Текущие настройки останутся."):
+        if not mb_yesno("Сброс", "Удалить все сохранённые раскладки по машинам, классам и сессиям? Текущие настройки останутся."):
             return
         pp = profile_path(self.game)
         data = read_json(pp)
@@ -5365,7 +5396,7 @@ class ProfilePanel(ttk.Frame):
         self.q = tk.StringVar()
         qbox, qe = nav_search(nav, self.q, UI_PANEL)
         qbox.pack(fill="x", padx=12, pady=(0, 6))
-        self.q.trace_add("write", lambda *a: self.nav_filter(self.q.get()))
+        watch_setting(self, self.q, lambda *a: self.nav_filter(self.q.get()))
 
         mid = tk.Frame(nav, bg=UI_PANEL)
         mid.pack(side="top", fill="both", expand=True)
@@ -6124,7 +6155,7 @@ class ProfilePanel(ttk.Frame):
                         w_.grid() if t not in ("full", "bar", "sectors") else w_.grid_remove()
                 except tk.TclError:
                     pass
-            self.v["delta_theme"].trace_add("write", _vis)
+            watch_setting(self, self.v["delta_theme"], _vis)
             _vis()
             f._r = r_sb + 4
             self.slider(f, None, "Шкала, секунд (±)", self.v["delta_range"], 0.3, 3.0, lambda x: f"{x:.1f} с")
@@ -6214,8 +6245,8 @@ class ProfilePanel(ttk.Frame):
             en = tk.BooleanVar(value=self.game in it["games"])
             pv = tk.StringVar(value=it["path"])
             self.custom_vars[it["id"]] = (en, pv)
-            en.trace_add("write", lambda *a, i=it["id"]: self.on_custom(i))
-            pv.trace_add("write", lambda *a, i=it["id"]: self.on_custom(i))
+            watch_setting(self, en, lambda *a, i=it["id"]: self.on_custom(i))
+            watch_setting(self, pv, lambda *a, i=it["id"]: self.on_custom(i))
             self.tg(cbox, None, it["name"], en)
             r = self.nr(cbox)
             ttk.Entry(cbox, textvariable=pv, width=17).grid(row=r, column=0, columnspan=2, sticky="ew", pady=(2, 0))
@@ -7657,9 +7688,8 @@ class ProfilePanel(ttk.Frame):
             sl[sig] = ent
             if not sig.startswith("plan:") and (sig == data.get("screen_last") or not data.get("screen_last")):
                 data.update(vals)
-                for lay in (data.get("layouts") or {}).values():
-                    if isinstance(lay, dict):
-                        lay.update(vals)
+                for lay in editable_layouts(data,data.get("layout_mode")):
+                    lay.update(vals)
 
     def stand_cols(self):
         """Колонки таблицы в порядке оверлея: (ключ, ширина) только включённые."""
@@ -9706,7 +9736,7 @@ def import_ld_file(path, stats_dir=None, tel_dir=None):
     base = os.path.splitext(os.path.basename(path))[0]
     slug = "".join(ch if ch.isalnum() else "_" for ch in base)[:40].strip("_") or "import"
     now = datetime.datetime.now()
-    stem = f"import_{now.strftime('%Y%m%d-%H%M%S')}_{slug}"
+    stem = f"import_{now.strftime('%Y%m%d-%H%M%S-%f')}_{slug}"
     folder = os.path.join(tel_dir, stem)
     os.makedirs(folder, exist_ok=True)
     recs = []
@@ -9774,7 +9804,7 @@ def import_lap_files(paths, stats_dir=None, tel_dir=None):
         raise ValueError("В выбранных файлах нет данных телеметрии.")
     laps.sort(key=lambda x: x.get("lap") or 0)
     now = datetime.datetime.now()
-    stem = f"import_{now.strftime('%Y%m%d-%H%M%S')}_laps"
+    stem = f"import_{now.strftime('%Y%m%d-%H%M%S-%f')}_laps"
     folder = os.path.join(tel_dir, stem)
     os.makedirs(folder, exist_ok=True)
     recs = []
@@ -10880,6 +10910,25 @@ class TrackPanel(ttk.Frame):
             c.create_text(sx, sy - 6, text=car["key"], fill=col, font=("Segoe UI Semibold", 11))
 
 
+def import_sessions(paths):
+    made, errors = [], []
+    laps = []
+    def load(reader, source, name):
+        try:
+            made.append(reader(source))
+        except Exception as exc:
+            errors.append(f"{name} — {exc}")
+    for path in paths:
+        reader = {".ld": import_ld_file, ".ibt": import_ibt_file}.get(Path(path).suffix.lower())
+        if reader:
+            load(reader, path, Path(path).name)
+        else:
+            laps.append(path)
+    if laps:
+        load(import_lap_files, laps, tr("Круги оверлея"))
+    return made, errors
+
+
 class TelemetryView(ttk.Frame):
     """Просмотр телеметрии как в MoTeC: ряды по дистанции с общим курсором, масштаб колесом, сравнение двух кругов."""
 
@@ -10959,7 +11008,8 @@ class TelemetryView(ttk.Frame):
         bot.grid(row=2, column=0, sticky="ew", pady=(6, 0))
         self.msg = ttk.Label(bot, text="", style="Dim.TLabel")
         self.msg.pack(side="left")
-        ttk.Button(bot, text=tr("Загрузить файл…"), command=self.load_files).pack(side="left", padx=(0, 10))
+        self.import_btn = ttk.Button(bot, text=tr("Загрузить файл…"), command=self.load_files)
+        self.import_btn.pack(side="left", padx=(0, 10))
         ttk.Button(bot, text=tr("Открыть в i2 Pro"), command=self.open_i2).pack(side="right")
         ttk.Button(bot, text=tr("Экспорт сессии в .ld…"), command=self.export_ld).pack(side="right", padx=4)
         ttk.Button(bot, text=tr("CSV круга A…"), command=self.export_csv).pack(side="right")
@@ -11660,23 +11710,34 @@ class TelemetryView(ttk.Frame):
                                                        (tr("Круги оверлея"), "*.gz *.csv"), (tr("Все файлы"), "*.*")])
         if not paths:
             return
-        try:
-            lds = [p for p in paths if p.lower().endswith(".ld")]
-            made = [import_ld_file(p) for p in lds]
-            made.extend(import_ibt_file(p) for p in paths if p.lower().endswith(".ibt"))
-            others = [p for p in paths if not p.lower().endswith((".ld",".ibt"))]
-            if others:
-                made.append(import_lap_files(others))
-        except Exception as e:
-            mb_error("Не удалось загрузить", str(e))
-            return
-        self.stats.reload(keep=False)
-        if made:
-            idx = next((i for i, (pp, _) in enumerate(self.stats.sessions) if pp == made[-1]), 0)
-            self.stats.lst.selection_clear(0, "end")
-            self.stats.lst.selection_set(idx)
-            self.stats.on_select()
-        self.msg.config(text=tr("Загружено сессий: ") + str(len(made)))
+        result = queue.SimpleQueue()
+        def worker():
+            try:
+                result.put(import_sessions(paths))
+            except Exception as exc:
+                result.put(([], [str(exc)]))
+
+        def finish():
+            try:
+                made, errors = result.get_nowait()
+            except queue.Empty:
+                self.after(100, finish)
+                return
+            self.import_btn.state(["!disabled"])
+            stats = self.stats
+            if made and stats.winfo_ismapped() and stats.vmode == "tel":
+                stats.reload(keep=False, session_path=made[-1], view="tel")
+            elif made:
+                stats.reload()
+            summary = tr("Загружено сессий: ") + str(len(made))
+            self.msg.config(text=summary)
+            if errors:
+                mb_error("Не удалось загрузить", summary + "\n" + "\n".join(errors[:5]))
+
+        self.import_btn.state(["disabled"])
+        self.msg.config(text=tr("Загрузка…"))
+        threading.Thread(target=worker, daemon=False).start()
+        self.after(100, finish)
 
     def export_csv(self):
         a = self.lap(self.A)
@@ -11969,6 +12030,823 @@ class ProgressView(ttk.Frame):
                 c.create_text(x,h-13,text=self.rows[i]["date"][5:10].replace("-","."),fill=UI_DIM)
 
 
+from functools import lru_cache as _analytics_cache
+
+
+@_analytics_cache(maxsize=2048)
+def _invalid_header(fp,mtime,size):
+    with gzip.open(fp,"rb") as stream:
+        header = stream.read(320).split(b'"cols"',1)[0]
+    return bool(re.search(rb'"(?:partial|invalid)"\s*:\s*true',header))
+
+
+def analytics_record(path,data):
+    """Old lap summaries omitted the partial flag stored in their telemetry headers."""
+    if not data.get("laps"):
+        return data
+    files = dict(tel_files(path))
+    rows = []
+    for row in data["laps"]:
+        fp = files.get(row.get("lap")) if isinstance(row,dict) else None
+        if fp and "partial" not in row:
+            try:
+                stat = os.stat(fp)
+                if _invalid_header(fp,stat.st_mtime_ns,stat.st_size):
+                    row = dict(row,partial=True)
+            except (OSError,EOFError):
+                pass
+        rows.append(row)
+    return dict(data,laps=rows)
+
+
+class AnalyticsView(ttk.Frame):
+    """Session dashboard. Resolve only the two selected telemetry files."""
+    def __init__(self,parent,page):
+        super().__init__(parent)
+        self.page = page
+        self.path = self.selected = self.job = None
+        self.player = radio.Player()
+        self.speech_poll = None
+        self.bind("<Unmap>",lambda event:self.stop_note())
+        self.canvas = c = tk.Canvas(self,highlightthickness=0,bg=UI_BG,width=1,height=1)
+        scroll = ttk.Scrollbar(self,orient="vertical",command=c.yview)
+        scroll.pack(side="right",fill="y")
+        c.pack(fill="both",expand=True)
+        c.configure(yscrollcommand=scroll.set,yscrollincrement=28)
+        enable_wheel(c,self)
+        c.bind("<Configure>",self.schedule)
+        c.bind("<Map>",self.schedule)
+        c.bind("<Left>",lambda e:self.step(-1))
+        c.bind("<Right>",lambda e:self.step(1))
+        self.listen = ttk.Button(c,text="▶  Слушать",width=13,command=self.play_note)
+        self.choices = ttk.Combobox(c,state="readonly",width=12)
+        self.choices.bind("<<ComboboxSelected>>",lambda e:self.pick(self.ids[self.choices.current()]))
+
+    def stop_note(self):
+        if self.speech_poll is not None:
+            self.after_cancel(self.speech_poll)
+            self.speech_poll = None
+        self.player.stop()
+        self.listen.configure(text="▶  Слушать")
+
+    def play_note(self,task=False):
+        import yassno_debrief as db
+        if self.player.busy:
+            self.stop_note()
+            return
+        if not self.path or self.selected not in self.by_id or self.settings.get("radio_text"):
+            return
+        best = self.stats["best"]
+        parts = db.sector_pair(self.by_id[self.selected],best)
+        key = db.analysis_call(self.pack,self.selected,best["lap"],parts,self.settings.get("radio_explicit"))
+        if self.insight:
+            key = "detail_"+self.insight["code"]
+        follow = False
+        if task:
+            code = self.details[self.focus_zone]["code"] if self.details else None
+            follow = bool(code)
+            key = "detail_"+(code or "triple")
+        self.player.play(self.settings,"lap.analysis_"+key)
+        self.listen.configure(text="■  Стоп")
+        def poll():
+            nonlocal follow
+            self.speech_poll = None
+            if not self.player.busy and follow and not self.player.status:
+                follow = False
+                self.player.play(self.settings,"lap.analysis_detail_triple")
+            if self.player.busy:
+                self.speech_poll = self.after(90,poll)
+            else:
+                self.listen.configure(text="▶  Слушать")
+                if self.player.status:
+                    mb_info("Гоночный инженер",self.player.status)
+        self.speech_poll = self.after(90,poll)
+
+    def schedule(self,event=None):
+        if self.job:
+            self.after_cancel(self.job)
+        self.job = self.after(45,self.draw)
+
+    def show(self):
+        import yassno_debrief as db
+        path,d = self.page.current
+        d = analytics_record(path,d)
+        changed = path!=self.path
+        self.data,self.path = d,path
+        self.stats = stats = db.overview(d)
+        self.by_id = {r["lap"]:r for r in stats["clean"]}
+        self.ids = list(self.by_id)
+        self.choices.configure(values=[f"Круг {i}" for i in self.ids])
+        self.files = dict(tel_files(path))
+        self.race = d.get("kind")=="RACE"
+        self.report = dict(db.report(d)) if self.race else {}
+        game = d.get("game") if d.get("game") in GAMES else getattr(self.page.app,"selected",None)
+        cfg = read_json(profile_path(game)) if game in GAMES else {}
+        pack = cfg.get("radio_pack") or d.get("finish_pack") or "pizdabol"
+        self.pack = pack if pack in db.COMMENTS else "pro"
+        self.settings = {**radio.DEFAULTS,**cfg,"radio_pack":self.pack}
+        self.stop_note()
+        self.trend = db.progress(self.page.sessions,(path,d))
+        if self.trend and self.trend[-1]["path"]!=path:
+            self.trend = []
+        self.pilot = db.pilot_memory((item for _,item in self.page.sessions
+                                      if (item.get("started") or "")<=(d.get("started") or "")),d)
+        if changed:
+            self.canvas.yview_moveto(0)
+        if changed or self.selected not in self.by_id:
+            self.selected = max(self.ids,key=lambda i:self.by_id[i]["time"],default=None)
+        self.cached = None
+        self.start_training()
+        self.schedule()
+
+    def step(self,delta):
+        if self.selected in self.ids:
+            self.pick(self.ids[(self.ids.index(self.selected)+delta)%len(self.ids)])
+
+    def pick(self,n):
+        if n in self.by_id:
+            self.stop_note()
+            if n!=self.selected:
+                self.focus_zone = None
+            self.selected = n
+            self.canvas.focus_set()
+            self.draw()
+
+    def compare(self,ref):
+        key = self.selected,ref
+        if key==self.cached:
+            return
+        self.cached = key
+        import yassno_debrief as db
+        self.details = []
+        self.insight = db.session_insight(self.by_id,self.selected,ref)
+        self.pair,self.zones = None,[]
+        if not all(n in self.files for n in key):
+            return
+        a,b = (load_tlap(self.files[n]) for n in key)
+        if not a or not b:
+            return
+        length = self.data.get("track_len") or b.length
+        if not 300<=length<=100000 or not all(coach.valid(l,length) for l in (a,b)):
+            return
+        if a is not b and all(n in self.disk for n in key):
+            a,b = (coach.with_path(l,self.disk[n]) for l,n in zip((a,b),key))
+        self.pair = a,b
+        if key[0]!=key[1]:
+            peers = []
+            row = self.by_id[self.selected]
+            areas = coach.zones(b)
+            for distance in (1,2,3):
+                for sign in (-1,1):
+                    n = self.selected+distance*sign
+                    if n==ref or n not in self.files or len(peers)>=4:
+                        continue
+                    if any(j not in self.by_id or self.by_id[j].get("compound")!=row.get("compound")
+                           or self.by_id[j].get("close",0)>=5
+                           for j in range(min(n,self.selected),max(n,self.selected)+1)):
+                        continue
+                    other = load_tlap(self.files[n])
+                    if coach.valid(other,length):
+                        peers.append(other)
+            self.details,focus = coach.driving_review(a,b,areas,peers)
+            if focus:
+                self.insight = focus
+            if self.details and self.focus_zone is None:
+                self.focus_zone = max(range(len(self.details)),key=lambda i:self.details[i]["loss"])
+            for detail in self.details:
+                self.zones.append((detail["zone"],detail["loss"],[],detail["text"]))
+
+    def open_pair(self,zone=None):
+        ref = self.stats["best"]["lap"]
+        files = self.files[self.selected],self.files[ref]
+        self.page.set_view("tel")
+        tel = self.page.tel
+        if not all(fp in tel.files for fp in files):
+            return
+        tel.A,tel.B = files[0],files[1] if files[1]!=files[0] else None
+        tel.fill_tree()
+        tel.after_select()
+        if zone and self.pair:
+            a,b = self.pair
+            tel.coach_replay(("",files[0],a),("",files[1],b),zone)
+
+    def draw(self):
+        import yassno_debrief as db
+        self.job = None
+        c = self.canvas
+        if not self.path or not c.winfo_ismapped() or c.winfo_width()<100:
+            return
+        c.delete("all")
+        c.configure(cursor="")
+        W = c.winfo_width()-6
+        gap = 12
+        wide = W>=820
+        left = int(W*.62) if wide else W
+        right = left+gap if wide else 0
+        rw = W-right
+        orange = "#f4b474" if UI_BG.lower()!="#ffffff" else "#ae5200"
+        def box(x,y,w,h):
+            r = 14
+            c.create_polygon(x+r,y,x+w-r,y,x+w,y,x+w,y+r,x+w,y+h-r,x+w,y+h,
+                             x+w-r,y+h,x+r,y+h,x,y+h,x,y+h-r,x,y+r,x,y,
+                             smooth=True,fill=UI_PANEL,outline=UI_BORDER)
+        def txt(x,y,text,size=10,color=None,bold=False,anchor="nw",width=0):
+            return c.create_text(x,y,text=text,font=("Segoe UI Semibold" if bold else "Segoe UI",-size),
+                                 anchor=anchor,width=width,fill=color or UI_FG)
+        def action(item,fn):
+            c.tag_bind(item,"<Enter>",lambda e:c.configure(cursor="hand2"))
+            c.tag_bind(item,"<Leave>",lambda e:c.configure(cursor=""))
+            c.tag_bind(item,"<Button-1>",lambda e:fn())
+        def line(x,y,w):
+            c.create_line(x,y,x+w,y,fill=UI_BORDER)
+        def note(x,y,w,text,color=UI_DIM):
+            i = txt(x,y,text,14,color,width=w)
+            return c.bbox(i)[3]+7
+        def finish(y):
+            c.configure(scrollregion=(0,0,W,y+12))
+        d,s = self.data,self.stats
+        home = getattr(self.page.app,"home_page",None)
+        game = d.get("game")
+        self.cover = None
+        if home and game in GAMES:
+            path = home.session_art(game,d) or home.game_art(game)
+            self.cover = home.make_home_cover(W,100,path,UI_ACCENT,True,home.session_car_art(game,d))
+        if self.cover:
+            c.create_image(0,0,anchor="nw",image=self.cover)
+        else:
+            box(1,1,W-2,99)
+        result = next((r for r in d.get("results",[]) if r.get("player")),{})
+        pos = d.get("finish_position") or result.get("pos")
+        name = {"iracing":"iRacing","rf2":"rFactor 2","lmu":"LMU"}.get(game,"Импорт")
+        txt(20,10,f"{name}   /   {d.get('label') or d.get('kind','')}   ·   {len(s['rows'])} кр."+
+            (f"   ·   P{pos}" if pos else ""),14,UI_ACCENT,True)
+        txt(20,32,str(d.get("track") or "Трасса")[:max(22,min(61,W//15))],23,"white" if self.cover else UI_FG,True)
+        txt(20,68,(d.get("model") or d.get("car") or "—")[:50],14,"#dbe6ea" if self.cover else UI_DIM)
+        best = s["best"]
+        if not best:
+            box(1,114,W-2,126)
+            txt(20,130,"Пока нет кругов для сравнения",18,UI_FG,True)
+            note(20,166,W-40,"Нужен завершённый чистый круг. Стартовый круг гонки, пит-стопы и отмеченные ошибки исключены. Остальные данные доступны во вкладке «Круги».")
+            finish(244)
+            return
+        n,ref = self.selected,best["lap"]
+        row = self.by_id[n]
+        self.choices.current(self.ids.index(n))
+        self.compare(ref)
+        parts = db.sector_pair(row,best)
+        metrics = [(f"Лучший · № {ref}",fmt_time(best["time"])),("Темп · медиана",fmt_time(s["pace"])),
+                   ("В пределах ±0,5%",f"{s['stable']:.0%}" if s["stable"] is not None else "—"),
+                   ("Пит-стопы",", ".join(map(str,s["pits"][:4])) or "—"),
+                   ("Топливо · конец",fmt_num(s["rows"][-1].get("fuel_left"),1," л"))]
+        cols = 5 if W>=755 else 3 if W>=465 else 2
+        w = (W+gap)//cols-gap
+        for i,(label,value) in enumerate(metrics):
+            x,y = (w+gap)*(i%cols),112+82*(i//cols)
+            box(x+1,y,w-1,70)
+            txt(x+13,y+9,label,13,UI_DIM)
+            txt(x+13,y+28,value,21 if w>=144 else 17,UI_ACCENT if i==0 else UI_FG,True)
+        y = 112+82*math.ceil(5/cols)
+        box(1,y,left-1,240)
+        txt(16,y+12,"Темп по кругам",18,UI_FG,True)
+        txt(left-14,y+16,"┄  Медиана",13,UI_DIM,anchor="ne")
+        lo,hi = best["time"]-.12,max(r["time"] for r in s["clean"])+.12
+        first,last = s["rows"][0]["lap"],s["rows"][-1]["lap"]
+        def X(i):
+            return 72+(left-94)*((i-first)/(last-first) if last>first else .5)
+        def Y(t):
+            return y+56+118*(t-lo)/(hi-lo)
+        for j in range(4):
+            t = lo+(hi-lo)*j/3
+            line(70,Y(t),left-88)
+            txt(62,Y(t),fmt_time(t)[:-2],12,UI_DIM,anchor="e")
+        c.create_line(70,Y(s["pace"]),left-18,Y(s["pace"]),dash=(4,4),fill=UI_DIM)
+        for i,event in s["events"].items():
+            col = orange if event=="Пит" else "#f57474"
+            bar = c.create_line(X(i),y+51,X(i),y+178,fill=col,dash=(3,5))
+            c.tag_bind(bar,"<Enter>",lambda e,k=i,m=event:c.itemconfig(status,text=f"№ {k} · {m}"))
+            c.tag_bind(bar,"<Leave>",lambda e:c.itemconfig(status,text=current))
+        for i in range(first,last+1,max(1,math.ceil((last-first+1)/10))):
+            txt(X(i),y+183,str(i),12,UI_DIM,anchor="n")
+        current = f"№ {n}   ·   {fmt_time(row['time'])}"
+        status = txt(left-14,y+209,current,14,UI_FG,True,"ne")
+        txt(16,y+210,"Выбери точку или нажми ← →",13,UI_DIM)
+        prev = None
+        for i,r in self.by_id.items():
+            x,py = X(i),Y(r["time"])
+            if prev and i==prev[0]+1:
+                c.create_line(prev[1],prev[2],x,py,fill=UI_ACCENT,width=2)
+            prev = i,x,py
+        for i,r in self.by_id.items():
+            x,py = X(i),Y(r["time"])
+            radius = 6 if n==i else 3
+            dot = c.create_oval(x-radius,py-radius,x+radius,py+radius,outline=UI_FG if n==i else "",
+                                width=2,fill=UI_PANEL if n==i else UI_ACCENT)
+            action(dot,lambda k=i:self.pick(k))
+            c.tag_bind(dot,"<Enter>",lambda e,k=i,t=r["time"]:c.itemconfig(status,text=f"№ {k}   ·   {fmt_time(t)}"),add="+")
+            c.tag_bind(dot,"<Leave>",lambda e:c.itemconfig(status,text=current),add="+")
+        ry = y if wide else y+252
+        box(right+1,ry,rw-1,240)
+        txt(right+16,ry+12,radio_ui.crew_name(self.pack),18,UI_FG,True)
+        if self.settings.get("radio_text"):
+            txt(W-14,ry+17,"ТОЛЬКО ТЕКСТ",12,UI_DIM,True,"ne")
+        else:
+            c.create_window(W-13,ry+10,anchor="ne",window=self.listen,height=32)
+        diff = row["time"]-best["time"]
+        txt(right+16,ry+45,f"+{diff:.3f} с" if diff else "Эталон",23,UI_ACCENT,True)
+        message = db.engineer_note(self.pack,n,ref,parts)
+        if self.insight:
+            message = self.insight["text"]
+            if self.insight.get("trend"):
+                message += ". "+self.insight["trend"]
+        note(right+16,ry+78,rw-32,message,UI_FG)
+        line(right+16,ry+174,rw-32)
+        target = max(self.ids,key=lambda k:self.by_id[k]["time"])
+        if self.pair:
+            label,fn = "Открыть телеметрию  →",self.open_pair
+            if self.zones:
+                zone,loss,_,_ = max(self.zones,key=lambda v:v[1])
+                if loss>.08:
+                    action(txt(right+16,ry+146,f"Участок {zone[1]} м   ·   +{loss:.2f} с   →",14,UI_ACCENT,True),
+                           lambda z=zone:self.open_pair(z))
+        elif target!=n:
+            label,fn = "К самой большой потере  →",lambda:self.pick(target)
+        else:
+            label,fn = "Разбор гонки  →" if self.race else "Все круги  →",lambda:self.page.set_view("race" if self.race else "laps")
+        action(txt(right+16,ry+194,label,15,UI_ACCENT,True),fn)
+        y = ry+252
+        box(1,y,left-1,184)
+        txt(16,y+14,"Сравнение секторов",17,UI_FG,True)
+        c.create_window(left-14,y+12,anchor="ne",window=self.choices)
+        if parts:
+            for j,label in enumerate((f"Круг {n}",f"Круг {ref}","Разница")):
+                txt(left-16-80*(2-j),y+48,label,13,UI_DIM,anchor="ne")
+            for j,(a,b,delta) in enumerate(parts):
+                py = y+84+j*34
+                col = orange if delta>.0005 else UI_ACCENT
+                txt(16,py,f"S{j+1}",14,UI_FG,True,"w")
+                width = max(1,left-310)
+                c.create_line(53,py,53+width,py,fill=UI_BORDER,width=6)
+                c.create_line(53,py,53+width*abs(delta)/max(.001,max(abs(p[2]) for p in parts)),py,fill=col,width=6)
+                for k,v in enumerate((f"{a:.3f}",f"{b:.3f}",f"{delta:+.3f}")):
+                    txt(left-16-80*(2-k),py,v,14,col if k==2 else UI_FG,anchor="e")
+        else:
+            note(16,y+68,left-32,"Для этой пары нет трёх полных отсечек. Выбери другой круг или открой телеметрию.")
+        ry = y if wide else y+196
+        box(right+1,ry,rw-1,184)
+        txt(right+16,ry+14,"Стратегия" if self.race else "Ресурсы",17,UI_FG,True)
+        scenario = self.report.get("Сдвиг пит-стопа",[])
+        if scenario and scenario[0][0].startswith("Пит"):
+            action(txt(right+16,ry+48,scenario[0][1].split("  ·")[0],14,UI_ACCENT,True,width=rw-34),lambda:self.page.set_view("race"))
+        else:
+            txt(right+16,ry+48,f"Для сравнения · {len(self.ids)} кр.",14,UI_DIM)
+        if s["stints"]:
+            _,burn,wear = s["stints"][-1]
+            note(right+16,ry+94,rw-34,"Последний отрезок\nРасход   "+fmt_num(burn,2," л/кр.")+"\nШины   "+wear,UI_FG)
+        y = ry+196
+        tasks = coach.summary_rows(d)
+        if tasks:
+            height = 50+len(tasks)*44
+            box(1,y,W-1,height)
+            txt(16,y+11,"Итоги тренировки",17,UI_FG,True)
+            for i,(name,status,done) in enumerate(tasks):
+                yy = y+42+i*44
+                txt(16,yy,name,14,UI_FG,True)
+                txt(16,yy+19,status,13,UI_ACCENT if done else UI_DIM)
+            y += height+10
+        ideal = self.training or self.split_training
+        if ideal:
+            method = "участкам" if self.training else "секторам"
+            gain = best["time"]-ideal["ideal"]
+            box(1,y,W-1,76)
+            txt(16,y+10,"Идеальный круг   "+fmt_time(ideal["ideal"]),19,UI_ACCENT,True)
+            if gain>0:
+                txt(W-15,y+12,f"Запас   {gain:.3f} с",15,UI_FG,True,"ne")
+            txt(16,y+42,f"Сумма лучших времён по {method}   ·   {ideal['count']} кр.   ·   Теоретическая оценка",13,UI_DIM,width=W-30)
+            y += 86
+        if self.zones:
+            y = self.draw_zones(W,y,box,txt,action,line,note)
+        elif not self.pair:
+            y = self.draw_training(W,y,box,txt,action,line,note)
+            y = note(12,y,W-24,"Нет пары полных записей телеметрии. Карта потерь появится при наличии двух сопоставимых кругов с телеметрией.")
+        if s["stints"]:
+            box(1,y,W-1,58+30*len(s["stints"]))
+            for x,title in ((16,"Отрезок"),(.25*W,"Медиана расхода"),(.61*W,"Остаток шин · мин.")):
+                txt(x,y+12,title,14,UI_FG,True)
+            for i,(span,burn,wear) in enumerate(s["stints"]):
+                py = y+43+i*30
+                for x,value in ((16,span),(.25*W,fmt_num(burn,2," л/кр.")),(.61*W,wear)):
+                    txt(x,py,value,14,UI_DIM)
+            y += 70+30*len(s["stints"])
+        if len(self.trend)>=2:
+            before,now = self.trend[-2:]
+            box(1,y,W-1,86)
+            action(txt(16,y+12,"Прогресс   →",16,UI_ACCENT,True),lambda:self.page.set_view("progress"))
+            summary = [f"Лучший круг   {now['best']-before['best']:+.3f} с"]
+            if before.get("pace") and now.get("pace"):
+                summary.append(f"Темп   {now['pace']-before['pace']:+.3f} с/кр.")
+            note(16,y+41,W-32,"К прошлой сессии   ·   "+"   ·   ".join(summary),UI_FG)
+            y += 98
+            previous = next((data for p,data in self.page.sessions if p==before["path"]),{})
+            old,new = db.control_style(previous.get("laps",[])),db.control_style(s["rows"])
+            if old and new:
+                changes = [f"{label} {new[k]-old[k]:+.1f} п.п." for k,label in
+                           (("full","Полный газ"),("braking","Торможение"),("coast","Накат"))]
+                y = note(14,y,W-30,"Изменение стиля   ·   "+"   ·   ".join(changes))
+        details = db.race_focus(s["rows"])+db.style_rows(db.control_style(s["rows"]))
+        details += [item for item in db.profile_rows(self.pilot) if item[0] in ("Повторная потеря","Улучшено","Где отыграть")]
+        if details:
+            txt(14,y+6,"Следующая тренировка",17,UI_ACCENT,True)
+            y += 38
+            for key,val in details[:6]:
+                y = note(14,y,W-30,key+"   ·   "+val)
+        finish(y)
+
+    def start_training(self):
+        import yassno_debrief as db
+        token = self.training_token = object()
+        self.split_training = db.sector_training(self.by_id)
+        self.training = None
+        self.disk = {}
+        self.focus_zone = None
+        if not self.stats["best"]:
+            return
+        ref = self.stats["best"]["lap"]
+        if ref not in self.files:
+            return
+        reference = load_tlap(self.files[ref])
+        length = self.data.get("track_len") or getattr(reference,"length",0)
+        if not coach.valid(reference,length):
+            return
+        if self.data.get("game")=="iracing" and not any(reference.c["x"]):
+            result = queue.SimpleQueue()
+            data = self.data
+            def scan():
+                result.put(coach.disk_paths(data))
+            def poll():
+                if token is not self.training_token:
+                    return
+                if result.empty():
+                    if thread.is_alive():
+                        self.after(90,poll)
+                    return
+                self.disk = result.get()
+                if self.disk:
+                    self.cached = None
+                    self.draw()
+            thread = threading.Thread(target=scan,daemon=True)
+            thread.start()
+            self.after(90,poll)
+        areas = coach.zones(reference)
+        if not areas:
+            return
+        pending = [n for n in self.ids if n in self.files]
+        samples = {}
+        def step():
+            if token is not self.training_token:
+                return
+            if pending:
+                n = pending.pop()
+                lap = load_tlap(self.files[n])
+                if coach.valid(lap,length) and abs(lap.time-self.by_id[n]["time"])<.3:
+                    samples[n] = coach.training_sample(lap,areas)
+                self.after(12,step)
+            else:
+                self.training = coach.training_summary(samples)
+                self.draw()
+        self.after(10,step)
+
+    def choose_corner(self,i):
+        self.stop_note()
+        self.focus_zone = i
+        self.draw()
+        region = self.canvas.cget("scrollregion").split()
+        if region:
+            self.canvas.yview_moveto(max(0,self.corner_top-22)/float(region[-1]))
+
+    def draw_training(self,W,y,box,txt,action,line,note):
+        import yassno_debrief as db
+        c = self.canvas
+        detailed = bool(self.zones)
+        analysis = self.training if detailed and self.training else self.split_training
+        if not detailed and not analysis:
+            return y
+        by_zone = detailed and analysis is self.training and analysis is not None
+        best = self.stats["best"]
+        row = self.by_id[self.selected]
+        if detailed:
+            i = self.focus_zone
+            d = self.details[i]
+            z = d["zone"]
+            title = f"Участок {i+1}   ·   {z[1]} м"
+            a,b = self.pair
+            track,paths = coach.corner_view(a,b,z)
+            box(1,y,W-1,264)
+            txt(16,y+12,title,17,UI_FG,True)
+            action(txt(W-16,y+14,"Телеметрия  →",14,UI_ACCENT,True,"ne"),lambda:self.open_pair(z))
+            end = W*.54 if W>=700 else W-4
+            cyan = "#67cbf9"
+            txt(16,y+44,"●  Круг "+str(self.selected),13,cyan,True)
+            txt(122,y+44,"●  Эталон "+str(best["lap"]),13,UI_ACCENT,True)
+            xs,ys = zip(*(paths[0]+paths[1]))
+            sx,sy = (end-68)/max(max(xs)-min(xs),1),128/max(max(ys)-min(ys),1)
+            if track:
+                sx = sy = min(sx,sy)
+            mx,my = (min(xs)+max(xs))/2,(min(ys)+max(ys))/2
+            for path,color in ((paths[1],UI_ACCENT),(paths[0],cyan)):
+                pts = [(end/2+(x-mx)*sx,y+144-(v-my)*sy) for x,v in path]
+                c.create_line(*pts,fill=color,width=4 if color==UI_ACCENT else 2,capstyle="round")
+                x,h = pts[0]
+                c.create_oval(x-4,h-4,x+4,h+4,fill=color,outline=UI_PANEL)
+            caption = ("Траектории из .ibt" if self.selected in self.disk and best["lap"] in self.disk else "Траектории") if track else "Скорость по дистанции · нет координат"
+            txt(16,y+226,caption+("   ·   ● вход" if track else ""),13,UI_DIM)
+            x = end+12
+            if W<700:
+                y += 266
+                box(1,y,W-1,264)
+                x = 16
+            else:
+                c.create_line(end,y+50,end,y+241,fill=UI_BORDER)
+            w = W-x-20
+            def cells(yy,fields,head=False):
+                for j,t in enumerate(fields):
+                    txt(x+(0,.68,1)[j]*w,yy,t,13 if w<390 else 14,
+                        (UI_DIM,cyan,UI_ACCENT)[j],head or j>0,"ne" if j else "nw")
+            cells(y+47,("Показатель",f"Круг {self.selected}",f"Круг {best['lap']}"),True)
+            def fields(l,gear):
+                brake,gas,speed = coach.metrics(l,z)
+                return (f"{brake} м" if brake and brake>z[0]+2 else "—",
+                        f"{gas} м" if gas and l.at("thr",gas-2)<.75 else "—",
+                        f"{speed:.0f} км/ч",str(gear or "—"),f"{coach.duration(l,z):.3f} с")
+            for j,values in enumerate(zip(("Торможение","Газ 75%","Мин. скорость","Передача","Время"),fields(a,d["gear"][0]),fields(b,d["gear"][1]))):
+                line(x,y+72+32*j,w)
+                cells(y+78+32*j,values)
+            y += 274
+        else:
+            parts = db.sector_pair(row,best)
+            if not parts:
+                return y
+            i = max(range(3),key=lambda j:parts[j][2])
+            title = f"Сектор {i+1}"
+        if not analysis or (detailed and not by_zone):
+            return y
+        goal = analysis["goals"][i]
+        potential = max(0,(coach.duration(a,z) if detailed else parts[i][0])-goal["best"])
+        advice = d["text"] if detailed else ""
+        if detailed and d["code"]=="exit" and d["gas"] and d["gas"]>=7:
+            advice = f"До 75% газа доходишь на {d['gas']} м позже. Распрями руль на выходе и попробуй плавнее прибавить газ."
+        if detailed and d["code"] in ("early","late"):
+            direction = "позже" if d["code"]=="early" else "раньше"
+            advice = f"Сдвинь начало торможения на {min(5,abs(d['brake'])//2)} м {direction}. Сравни скорость на выходе."
+        if not advice:
+            advice = f"Ориентир — круг {goal['source']}. Повтори его время на этом участке."
+        height = 166 if W>=740 else 218
+        box(1,y,W-1,height)
+        txt(16,y+13,("Следующая цель   /   " if self.data.get("training_tasks") else "Задание   /   ")+title,16,UI_FG,True)
+        if not self.settings.get("radio_text"):
+            action(txt(W-16,y+15,"▶  "+radio_ui.crew_name(self.pack),14,UI_ACCENT,True,"ne"),lambda:self.play_note(True))
+        p = note(16,y+43,W-32,advice,UI_FG)
+        p = note(16,p,W-32,f"Цель — три раза подряд за {goal['limit']:.2f} с или быстрее. Лучшая серия в сессии — {goal['streak']}/3.",UI_ACCENT)
+        note(16,p,W-32,f"До лучшего прохождения   {potential:.3f} с    ·    Разброс   {goal['spread']:.2f} с")
+        return y+height+10
+
+    def draw_zones(self,W,y,box,txt,action,line,note):
+        c = self.canvas
+        a,b = self.pair
+        red,green = "#fd896e","#96db8b"
+        length = min(a.length,b.length)
+        points = [(a.at("x",i),a.at("z",i),i) for i in range(0,int(length),max(2,int(length/500)))]
+        xs,zs,_ = zip(*points)
+        dx,dz = max(xs)-min(xs),max(zs)-min(zs)
+        box(1,y,W-1,320)
+        txt(16,y+12,"Карта потерь",18,UI_FG,True)
+        amber = "#f4c559"
+        if W>=530:
+            txt(W-210,y+16,"●  Нестабильно",14,amber,anchor="ne")
+        def mark(i,loss):
+            if self.training and self.training["goals"][i-1]["unstable"]:
+                return amber
+            return red if loss>.005 else green if loss<-.005 else UI_DIM
+        txt(W-117,y+16,"●  Потеря",14,red,anchor="ne")
+        txt(W-16,y+16,"●  Выигрыш",14,green,anchor="ne")
+        if max(dx,dz)>10:
+            # Align the longest axis with the available width.
+            cx,cz = (min(xs)+max(xs))/2,(min(zs)+max(zs))/2
+            def far(p):
+                return max(points,key=lambda q:(q[0]-p[0])**2+(q[1]-p[1])**2)
+            u = far(points[0])
+            v = far(u)
+            theta = math.atan2(v[1]-u[1],v[0]-u[0])
+            co,si = math.cos(theta),math.sin(theta)
+            def rotate(p):
+                x,z = p[0]-cx,p[1]-cz
+                return x*co+z*si,z*co-x*si
+            xx,zz = zip(*(rotate(p) for p in points))
+            mx,mz = (min(xx)+max(xx))/2,(min(zz)+max(zz))/2
+            scale = min((W-70)/max(1,max(xx)-min(xx)),210/max(1,max(zz)-min(zz)))
+            def loc(p):
+                x,z = rotate(p)
+                return W/2+(x-mx)*scale,y+159-(z-mz)*scale
+            for p,q in zip(points,points[1:]):
+                lo,hi = max(0,p[2]-65),min(length,q[2]+65)
+                diff = coach.duration(a,(lo,0,hi))-coach.duration(b,(lo,0,hi))
+                c.create_line(*loc(p),*loc(q),fill=red if diff>.04 else green if diff<-.04 else UI_DIM,width=4,capstyle="round")
+            for i,(zone,loss,_,_) in enumerate(self.zones,1):
+                x,z = loc((a.at("x",zone[1]),a.at("z",zone[1])))
+                item = c.create_oval(x-11,z-11,x+11,z+11,fill=UI_PANEL,outline=mark(i,loss),width=4 if self.focus_zone==i-1 else 2)
+                for tag in (item,txt(x,z,str(i),12,UI_FG,True,"center")):
+                    action(tag,lambda j=i-1:self.choose_corner(j))
+        else:
+            txt(18,y+58,"Без координат · потери по дистанции",14,UI_DIM)
+            for i in range(150):
+                start,end = i*length/150,(i+1)*length/150
+                diff = coach.duration(a,(start,0,end))-coach.duration(b,(start,0,end))
+                x = 20+i*(W-40)/150
+                c.create_rectangle(x,y+130,x+(W-40)/150,y+130-min(.3,max(-.3,diff))*138,
+                                   fill=red if diff>0 else green,outline="")
+            line(20,y+130,W-40)
+            for i,(zone,loss,_,_) in enumerate(self.zones,1):
+                action(txt(20+zone[1]*(W-40)/length,y+188,str(i),15,mark(i,loss),True,"center"),lambda j=i-1:self.choose_corner(j))
+        txt(16,y+278,"Выбери участок по номеру. Жёлтый контур — разброс больше 0,25 с. Нумерация по минимумам скорости.",13,UI_DIM,width=W-32)
+        y += 332
+        self.corner_top = y
+        y = self.draw_training(W,y,box,txt,action,line,note)
+        for i,(zone,loss,observations,tip) in enumerate(self.zones,1):
+            loss = 0. if abs(loss)<.0005 else loss
+            detail = self.details[i-1]
+            height = 114 if W>=780 else 150
+            box(1,y,W-1,height)
+            txt(14,y+10,f"{i:02}   ·   {zone[1]} м",15,UI_FG,True)
+            txt(W-18,y+10,f"{loss:+.3f} с   →",15,red if loss>0 else green,True,"ne")
+            values = []
+            for name,key in (("Тормоз","brake"),("Газ 75%","gas")):
+                delta = detail[key]
+                if delta is not None:
+                    values.append(f"{name} на {abs(delta)} м " + ("позже" if delta>0 else "раньше") if delta else f"{name} там же")
+            values.append(f"Минимум {detail['minimum']:+.0f} км/ч")
+            values.append(f"Выход {detail['exit']:+.0f} км/ч")
+            g,h = detail["gear"]
+            if g and h and g!=h:
+                values.append(f"Передача {g} вместо {h}")
+            if detail["steer"]>=2:
+                values.append(f"Коррекции рулём +{detail['steer']}")
+            if detail["release"]>.25:
+                values.append("Резче отпускаешь тормоз")
+            if abs(detail["extra"])>=.05:
+                values.append(f"Прямая {detail['extra']:+.2f} с")
+            bottom = note(14,y+35,W-32,"   ·   ".join(values))
+            if tip:
+                note(14,bottom,W-32,tip,UI_FG)
+            for tag in c.find_overlapping(2,y+2,W-2,y+height-2):
+                action(tag,lambda j=i-1:self.choose_corner(j))
+            y += height+8
+        return y
+
+
+class EngineerReplay(tk.Toplevel):
+    def __init__(self,parent,path,data):
+        super().__init__(parent)
+        self.title("Повтор с инженером · "+str(data.get("track","")))
+        self.geometry("920x520")
+        self.minsize(700,360)
+        self.player = radio.Player()
+        self.player.jobs = queue.Queue()
+        self.closed = threading.Event()
+        self.protocol("WM_DELETE_WINDOW",self.destroy)
+        self.settings = dict(radio.DEFAULTS,**read_json(profile_path(data["game"])))
+        self.settings["_replay"] = True
+        self.session = os.path.basename(path)
+        self.rows = []
+        self.running = False
+        bar = ttk.Frame(self,padding=10)
+        bar.pack(fill="x")
+        self.packs = ("pro","katya","pizdabol")
+        self.crew = ttk.Combobox(bar,state="readonly",width=17,values=[radio_ui.crew_name(p) for p in self.packs])
+        self.crew.current(self.packs.index(self.settings["radio_pack"]) if self.settings["radio_pack"] in self.packs else 0)
+        self.crew.pack(side="left")
+        self.crew.bind("<<ComboboxSelected>>",lambda e:self.player.stop())
+        self.sound = tk.BooleanVar(self,False)
+        ttk.Checkbutton(bar,text="Озвучка",variable=self.sound).pack(side="left",padx=4)
+        self.run = ttk.Button(bar,text="▶  10×",command=self.toggle)
+        self.run.pack(side="left",padx=5)
+        self.listen = ttk.Button(bar,text="Слушать",command=self.play,state="disabled")
+        self.listen.pack(side="left")
+        for text,save in (("Сравнить",False),("Сохранить прогон",True)):
+            ttk.Button(bar,text=text,command=lambda s=save:self.compare(s)).pack(side="right",padx=3)
+        self.info = ttk.Label(self,text="Восстанавливаю события…",padding=8,wraplength=680)
+        self.info.pack(side="bottom",fill="x")
+        self.detail = ttk.Label(self,padding=8,wraplength=680)
+        self.detail.pack(side="bottom",fill="x")
+        self.tree = tree = ttk.Treeview(self,columns=("time","lap","source","event"),show="headings",selectmode="browse")
+        for key,title,width in zip(tree["columns"],("Время","Круг","Источник","Событие"),(90,60,130,480)):
+            tree.heading(key,text=title)
+            tree.column(key,width=width,stretch=key=="event")
+        scroll = ttk.Scrollbar(self,command=tree.yview)
+        scroll.pack(side="right",fill="y")
+        tree.configure(yscrollcommand=scroll.set)
+        tree.pack(fill="both",expand=True,padx=(10,0))
+        tree.bind("<<TreeviewSelect>>",self.select)
+        tree.bind("<Double-1>",lambda e:self.play())
+        result = queue.Queue()
+        def worker():
+            try:
+                result.put(radio.replay_session(data,tel_folder(path),self.settings,self.closed.is_set))
+            except Exception as exc:
+                result.put(exc)
+        threading.Thread(target=worker,daemon=True,name="Replay").start()
+        self.after(80,self.poll,result)
+
+    def destroy(self):
+        self.closed.set()
+        self.player.stop()
+        if self.player.thread:
+            self.player.jobs.put_nowait(None)
+        super().destroy()
+
+    def poll(self,result):
+        try:
+            rows = result.get_nowait()
+        except queue.Empty:
+            self.after(80,self.poll,result)
+            return
+        if isinstance(rows,Exception) or not rows:
+            self.info.configure(text=f"Не удалось прочитать запись · {rows}" if rows else "Нет завершённых кругов")
+            return
+        self.rows = rows
+        for i,(t,n,source,text,key,words) in enumerate(rows):
+            self.tree.insert("","end",iid=str(i),values=(f"{int(t)//60}:{t%60:04.1f}",n,source,text))
+        self.goto(0)
+        self.info.configure(text="Расчёт по записи с текущими настройками. Итог — только круг. Телеметрия — без флагов и соперников. Выбери реплику для прослушивания.")
+
+    def goto(self,i):
+        self.tree.selection_set(str(i))
+        self.tree.see(str(i))
+
+    def select(self,event):
+        if self.tree.selection():
+            t,n,source,text,key,words = self.rows[int(self.tree.selection()[0])]
+            self.detail.configure(text=f"Круг {n} · {text}  {key}")
+            self.listen.configure(state="normal" if key else "disabled")
+            self.position = t
+            self.clock = time.monotonic()
+
+    def play(self):
+        if self.tree.selection():
+            key,words = self.rows[int(self.tree.selection()[0])][4:]
+            if key and not self.player.busy:
+                self.player.play(dict(self.settings,radio_pack=self.packs[self.crew.current()]),key,words=words)
+
+    def toggle(self):
+        if not self.rows:
+            return
+        self.running = not self.running
+        self.run.configure(text="Пауза" if self.running else "▶  10×")
+        if self.running:
+            if not self.tree.selection() or self.tree.selection()==(str(len(self.rows)-1),):
+                self.goto(0)
+            self.clock = time.monotonic()
+            self.timer = self.after(120,self.advance)
+        elif hasattr(self,"timer"):
+            self.after_cancel(self.timer)
+
+    def advance(self):
+        i = int(self.tree.selection()[0])+1
+        if i>=len(self.rows):
+            self.toggle()
+            return
+        if self.position+10*(time.monotonic()-self.clock)>=self.rows[i][0]:
+            if not self.sound.get() or not self.player.busy:
+                self.goto(i)
+                if self.sound.get():
+                    self.play()
+        self.timer = self.after(100,self.advance)
+
+    def compare(self,save):
+        if not self.rows:
+            return
+        dialog = filedialog.asksaveasfilename if save else filedialog.askopenfilename
+        path = dialog(parent=self,defaultextension=".json",filetypes=[("Прогон","*.json")])
+        if not path:
+            return
+        try:
+            events = [json.dumps([round(t,1),n,s,text,key,w],ensure_ascii=False)
+                      for t,n,s,text,key,w in self.rows if key or s in ("расчёт","пауза")]
+            if save:
+                with open(path,"w",encoding="utf-8") as out:
+                    json.dump(dict(session=self.session,version=APP_VERSION,events=events),out,ensure_ascii=False)
+                self.info.configure(text="Прогон сохранён")
+            else:
+                from collections import Counter
+                with open(path,encoding="utf-8") as src:
+                    old = json.load(src)
+                if old["session"]!=self.session:
+                    raise ValueError("Выбери прогон этого же заезда")
+                a,b = Counter(old["events"]),Counter(events)
+                added,removed = list((b-a).elements()),list((a-b).elements())
+                self.info.configure(text=f"Добавлено {len(added)} · убрано {len(removed)}  "+next(iter(added or removed),"Совпадает"))
+        except (ValueError,OSError,KeyError,TypeError) as exc:
+            self.info.configure(text=str(exc))
+
+
 class StatsPage(ttk.Frame):
     """Вкладка «Статистика»: сохранённые сессии, круги, сектора, топливо, шины, скорость."""
 
@@ -12001,6 +12879,12 @@ class StatsPage(ttk.Frame):
         self.lst.pack(side="left", fill="both", expand=True)
         enable_wheel(self.lst, listing)
         self.visible_sessions = []
+        def replay():
+            if self.current and self.current[1].get("game") in ("rf2","lmu","iracing"):
+                EngineerReplay(self,*self.current)
+            else:
+                mb_info("Повтор","Выбери заезд LMU, rFactor 2 или iRacing")
+        ttk.Button(left,text="▶  Повтор с инженером",command=replay).pack(fill="x",pady=2)
         ttk.Button(left, text="Обновить", command=self.reload).pack(fill="x", pady=2)
         ttk.Button(left, text="Экспорт в CSV…", command=self.export).pack(fill="x", pady=2)
         ttk.Button(left, text="Все сессии в один CSV…", command=self.export_all).pack(fill="x", pady=2)
@@ -12012,18 +12896,27 @@ class StatsPage(ttk.Frame):
         right.grid(row=0, column=1, sticky="nsew")
         right.columnconfigure(0, weight=1)
         right.rowconfigure(3, weight=1)
-        self.title = BackdropText(right, "Статистика сессий", ("Segoe UI Semibold", 20), UI_FG, initial_width=600)
+        heading = LauncherBackdrop(right)
+        heading.grid(row=0,column=0,sticky="ew")
+        heading.columnconfigure(0,weight=1)
+        self.title = BackdropText(heading, "Статистика сессий", ("Segoe UI Semibold", 20), UI_FG, initial_width=420)
         self.title.grid(row=0, column=0, sticky="ew")
+        self.week_label = ttk.Label(heading,style="Dim.TLabel")
+        self.week_label.grid(row=0,column=1,padx=10)
+        self.week_pick = ttk.Combobox(heading,width=24,state="readonly")
+        self.week_pick.bind("<<ComboboxSelected>>",self.select_stage)
+        self.week_stages = []
         ibar = LauncherBackdrop(right)
         ibar.grid(row=1, column=0, sticky="ew", pady=(2, 6))
         self.info = BackdropText(ibar, " ", ("Segoe UI", 9), UI_DIM, initial_width=180)
         self.back_btn = ttk.Button(ibar, text=tr("← Мои круги"), command=lambda: self.pick_subject(None))
         self.view_btns = {}
-        for k, name in (("tel", "Телеметрия"), ("res", "Результаты"), ("laps", "Круги"), ("race", "Разбор гонки"), ("progress", "Прогресс")):
+        for k, name in (("tel", "Телеметрия"), ("res", "Результаты"), ("laps", "Круги"), ("race", "Разбор гонки"), ("progress", "Прогресс"), ("overview","Обзор")):
             self.view_btns[k] = ttk.Button(ibar, text=tr(name), command=lambda k=k: self.set_view(k))
             self.view_btns[k].pack(side="right", padx=(4, 0))
         self.info.pack(side="left", fill="x", expand=True)
-        self.vmode = "laps"
+        self.vmode = "overview"
+        self.analytics = AnalyticsView(right,self)
         tbox = HomeRoundBox(right, radius=19, fill=UI_PANEL, border=mix(UI_BORDER, UI_DIM, .12), outer=UI_BG, fillh=True, autow=False)
         watch_launcher_backdrop(tbox)
         tbox.grid(row=3, column=0, sticky="nsew")
@@ -12092,7 +12985,7 @@ class StatsPage(ttk.Frame):
         self.reload()
 
     # ---- данные
-    def reload(self, keep=True, session_path=None):
+    def reload(self, keep=True, session_path=None, view="overview"):
         previous = self.current[0] if self.current else None
         sel = session_path if session_path is not None else (previous if keep else None)
         self.sessions = load_sessions()
@@ -12103,17 +12996,22 @@ class StatsPage(ttk.Frame):
             self.session_filter.set("Все игры")
             self.visible_sessions = list(self.sessions)
         if not self.visible_sessions:
+            self.subject = None
             self.lst.set_sessions([], None)
             self.current = None
             self.show(None)
             return
-        idx = next((i for i, (path, _) in enumerate(self.visible_sessions) if path == sel), 0)
+        idx = next((i for i, (path, _) in enumerate(self.visible_sessions) if path == sel),None)
+        if idx is None:
+            import yassno_debrief as db
+            idx = next((i for i,(p,d) in enumerate(self.visible_sessions)
+                        if d.get("laps") and db.overview(analytics_record(p,d))["best"]),0)
         self.lst.set_sessions(self.visible_sessions, idx)
         self.current = self.visible_sessions[idx]
         if session_path is not None or self.current[0] != previous:
             self.subject = None
         if session_path is not None:
-            self.vmode = "laps"
+            self.vmode = view
         self.show(self.current[1])
 
     RES_COLS = [("pos", "Поз", 40, "center"), ("cpos", "В классе", 66, "center"), ("number", "№", 40, "center"),
@@ -12143,6 +13041,8 @@ class StatsPage(ttk.Frame):
         text.configure(state="normal")
         text.delete("1.0","end")
         sections = yassno_debrief.report(data)
+        if len(self.week_stages)>1:
+            sections.insert(1,("Гоночный уикенд",yassno_debrief.weekend_rows(self.week_stages)))
         if data.get("game") in GAMES and data.get("laps") and data.get("finish_code") in (None,1):
             pack = data.get("finish_pack") or read_json(profile_path(data["game"])).get("radio_pack","pizdabol")
             if pack in yassno_debrief.COMMENTS:
@@ -12150,7 +13050,20 @@ class StatsPage(ttk.Frame):
                 review = yassno_debrief.review_text(data,prior,pack)
                 if review:
                     name = radio_ui.crew_name(pack)
-                    sections.insert(1,(name+"  ·  Разбор",[("Комментарий",review[0]),("По записи",review[1])]))
+                    notes = [("Комментарий",review[0]),("По записи",review[1])]
+                    pace = yassno_debrief.race_pace(data)
+                    if prior and pace:
+                        notes.append(("К прошлой гонке",f"{pace-prior:+.2f} с/кр. по медиане чистых кругов"))
+                    experiment = None if yassno_debrief.race_goal(data) else yassno_debrief.next_session(data,pack)
+                    if experiment:
+                        notes.append(experiment)
+                    sections.insert(1,(name+"  ·  Разбор",notes))
+        goal = yassno_debrief.race_goal(data)
+        if goal:
+            matches = yassno_debrief.matching_sessions((d for _,d in self.sessions),data)
+            done = any(yassno_debrief.goal_done(goal,d) for d in matches)
+            lines = yassno_debrief.goal_rows(goal)+[("Медиана гонки",f"{goal['base']:.3f} с")]
+            sections.insert(1,("Цель выполнена" if done else "Следующая тренировка",lines))
         for heading, lines in sections:
             text.insert("end",tr(heading)+"\n","section")
             for name,value in lines:
@@ -12178,8 +13091,32 @@ class StatsPage(ttk.Frame):
             btn.pack_forget()
             if self.vmode=="progress":
                 self.vmode = "laps"
+        self.analytics.grid_remove()
         self.progress.grid_remove()
         self.debrief.grid_remove()
+        if self.vmode=="overview":
+            self.tel.close_track()
+            for w in (self.wrap,self.cards,self.tabs,self.chart_box,self.tel):
+                w.grid_remove()
+            if self.subject:
+                self.subject = None
+                self.show(self.current[1])
+                return
+            self.title.set_text("Центр аналитики")
+            self.analytics.grid(row=2,column=0,rowspan=4,sticky="nsew")
+            if self.current:
+                self.analytics.show()
+            else:
+                self.analytics.stop_note()
+                self.analytics.path = None
+                self.analytics.canvas.yview_moveto(0)
+                self.analytics.canvas.delete("all")
+                self.analytics.canvas.create_text(16,28,anchor="nw",text="Здесь появится обзор после первого заезда.",fill=UI_DIM)
+            for k,b in self.view_btns.items():
+                b.configure(style="Accent.TButton" if k==self.vmode else "TButton")
+            return
+        if self.current:
+            self.title.set_text(session_title(self.current[1]) + (f" — {self.shown.get('driver','')}" if self.subject and self.shown else ""))
         if self.vmode in ("race","progress"):
             self.tel.close_track()
             for w in (self.wrap,self.cards,self.tabs,self.chart_box,self.tel):
@@ -12270,6 +13207,38 @@ class StatsPage(ttk.Frame):
         self.ctab = k
         self.draw_chart()
 
+    def select_stage(self,event=None):
+        i = self.week_pick.current()
+        if 0<=i<len(self.week_stages):
+            path = self.week_stages[i][0]
+            idx = next((n for n,(p,_) in enumerate(self.visible_sessions) if p==path),None)
+            if idx is not None:
+                self.vmode = "overview"
+                self.lst.select(idx)
+
+    def update_weekend(self,data):
+        import yassno_debrief as db
+        label,self.week_stages = db.weekend_view(self.visible_sessions,data)
+        self.week_label.configure(text=label)
+        self.week_pick.grid_remove()
+        if len(self.week_stages)>1:
+            labels = [f'{n}. {db.WEEKEND_STAGES[d["kind"]]} · {len(d.get("laps") or [])} кр.'
+                      for n,(_,d) in enumerate(self.week_stages,1)]
+            self.week_pick.configure(values=labels)
+            self.week_pick.current(next(i for i,(p,d) in enumerate(self.week_stages) if p==self.current[0]))
+            self.week_pick.grid(row=0,column=2)
+            Tip(self.week_pick,"Перейти к другому этапу этого уикенда")
+        meta = (data or {}).get("weekend")
+        source = meta.get("source") if isinstance(meta,dict) else None
+        hint = {"program":"Гонка есть в программе события iRacing.",
+                "transition":"Зафиксирован переход между этапами одной сессии.",
+                "plan":"Сохранён план для этой машины и трассы."}.get(source,"")
+        if len(self.week_stages)>1 and not hint:
+            hint = "Связь подтверждена переходом к следующему этапу."
+        if isinstance(meta,dict) and meta.get("scheduled"):
+            hint = (hint+"\n" if hint else "")+"В расписании на этой трассе · "+str(meta["scheduled"])
+        Tip(self.week_label,hint)
+
     def on_select(self, index):
         if 0 <= index < len(self.visible_sessions):
             if self.current is None or self.visible_sessions[index][0] != self.current[0]:
@@ -12296,6 +13265,7 @@ class StatsPage(ttk.Frame):
         self._stat_cards = []
         self._stat_cols = 0
         self.fill_results(d)
+        self.update_weekend(d)
         base = d
         d = driver_view(d, self.subject) if (d is not None and self.subject) else d
         if d is None and base is not None:
@@ -12308,11 +13278,12 @@ class StatsPage(ttk.Frame):
             self.back_btn.pack_forget()
         self.apply_view()
         if d is None:
-            self.title.set_text("Статистика сессий")
+            self.title.set_text("Центр аналитики" if self.vmode=="overview" else "Статистика сессий")
             self.info.set_text("Пока пусто. Статистика пишется, пока работает оверлей: каждый круг сохраняется в папку stats.")
             self.draw_chart()
             return
-        self.title.set_text(session_title(d) + (f" — {d.get('driver', '')}" if self.subject else ""))
+        if self.vmode!="overview":
+            self.title.set_text(session_title(d) + (f" — {d.get('driver', '')}" if self.subject else ""))
         self.info.set_text(f"{d.get('car', '')}   {d.get('cls', '')}   {tr('начало')}: {d.get('started', '')}")
         sm = summarize(d)
         laps = [x for x in d["laps"] if isinstance(x, dict)]
@@ -12500,6 +13471,11 @@ class StatsPage(ttk.Frame):
             return
         try:
             os.remove(self.current[0])
+            folder = tel_folder(self.current[0])
+            if os.path.isdir(folder):
+                for name in os.listdir(folder):
+                    if re.fullmatch(r"radio\d+\.json\.gz",name):
+                        os.remove(os.path.join(folder,name))
         except OSError as e:
             mb_error("Не удалось удалить", str(e))
         self.current = None
@@ -12690,7 +13666,7 @@ class SettingsPage(ttk.Frame):
         path.pack(side="left")
         Tip(path,"Путь к программе MoTeC i2 для открытия телеметрии.")
         ttk.Button(r2, text="Обзор…", command=self.browse_i2).pack(side="left", padx=(6, 0))
-        self.i2_var.trace_add("write", lambda *a: (self.app.cfg.__setitem__("i2_path", self.i2_var.get().strip()), self.app.save_cfg()))
+        watch_setting(self, self.i2_var, lambda *a: (self.app.cfg.__setitem__("i2_path", self.i2_var.get().strip()), self.app.save_cfg()))
 
         box = self.settings_card(P["upd"], "Обновление программы")
         box.pack(fill="x", pady=(0, 10))
@@ -12731,10 +13707,12 @@ class SettingsPage(ttk.Frame):
         ttk.Button(box, text="Проверить систему…", command=self.diagnose).grid(row=0, column=0, sticky="w", pady=3)
         ttk.Label(box, text="Покажет, запущена ли игра, виден ли оверлею\nеё поток данных и что писал оверлей в журнал.",
                   style="Dim.TLabel", justify="left").grid(row=1, column=0, sticky="w", pady=(2, 0))
+        ttk.Button(box, text="Открыть журналы заездов", command=lambda: self.open_dir(os.path.join(HERE, "logs"))).grid(row=3, column=0, sticky="w", pady=5)
+        ttk.Label(box, text="Файлы race-*.log · запись автоматическая, только на этом ПК", style="Dim.TLabel").grid(row=4, column=0, sticky="w")
         self.tg(box, 2, "Замер скорости оверлея (после перезапуска пишет logs/perf-*.log)", "perf_log")
 
         for key in ("win_start", "start_min", "min_tray", "close_tray", "stop_on_exit", "telemetry", "auto_update", "intro_anim", "ui_anim", "accent_by_game", "shadows", "perf_log"):
-            self.v[key].trace_add("write", lambda *a: self.apply())
+            watch_setting(self, self.v[key], lambda *a: self.apply())
         self.refresh_tray()
         self.style_settings_cards()
 
@@ -13611,9 +14589,13 @@ class PilotView(ttk.Frame):
         if i>=0:
             self.selection = list(self.choices)[i]
             profile = db.pilot_memory(self.sessions,self.choices[self.selection])
-        for j,(name,value) in enumerate(db.profile_rows(profile)):
+        rows = db.profile_rows(profile)
+        familiar = db.familiar_rows(profile)
+        if familiar:
+            rows += [("Знакомые соперники","До 40 прошлых гонок · темп только на этой трассе и машине")] + familiar
+        for j,(name,value) in enumerate(rows):
             color = UI_ACCENT if name.startswith(("Гоночный","Темп","Где отыграть")) else UI_FG
-            tk.Label(self.body,text=name,bg=UI_PANEL,fg=UI_DIM,font=("Segoe UI",10)).grid(
+            tk.Label(self.body,text=name,bg=UI_PANEL,fg=UI_DIM,font=("Segoe UI",10),wraplength=190,justify="left").grid(
                 row=j,column=0,sticky="nw",padx=(0,16),pady=6)
             tk.Label(self.body,text=value,bg=UI_PANEL,fg=color,font=("Segoe UI Semibold",11),
                      wraplength=480,justify="left").grid(row=j,column=1,sticky="w",pady=6)
@@ -16077,7 +17059,7 @@ class Sidebar(tk.Frame):
         actions = (
             ("home", "Главная", app.show_home),
             ("overlay", "Панели оверлея", app.open_overlay),
-            ("stats", "Статистика", app.show_stats),
+            ("stats", "Аналитика", app.show_stats),
             ("setups", "Сетапы", lambda: app.open_panel_page("general", "Сетапы")),
             ("apps", "Программы", lambda: app.open_panel_page("apps")),
             ("lts", "Инженер", app.show_lts),
@@ -16183,6 +17165,109 @@ def _cover_shade(compact):
     return shade
 
 
+def race_brief(data, history=()):
+    """Use only the last recorded combination. Never imply a plan for a scheduled event."""
+    import statistics
+    import yassno_debrief as db
+    if not data:
+        return (("Машина","Нет заездов","Выйди на трассу для записи"),
+                ("Стратегия","Авторасчёт","Нужны данные о расходе"),
+                ("Инженер","Первый выезд","Запиши три чистых круга"))
+    car = data.get("model") or data.get("car") or "Модель неизвестна"
+    if data.get("game")=="rf2" and not data.get("model"):
+        identity = intel.car_layout("rf2",data)
+        if identity:
+            car = identity.split(":",2)[-1].upper()
+    track = data.get("track") or "Трасса неизвестна"
+    laps = [r for r in data.get("laps") or [] if isinstance(r,dict) and db.clean_race_lap(r)]
+    fuel = sorted(r["fuel_used"] for r in laps if db.number(r.get("fuel_used")) and 0<r["fuel_used"]<100)
+    recent = False
+    if len(fuel)<3:
+        for old in db.matching_sessions(history,data)[:8]:
+            if (old is data or old.get("kind") not in ("PRACTICE","TEST","RACE")
+                    or (old.get("track_config") or "")!=(data.get("track_config") or "")):
+                continue
+            before = len(fuel)
+            fuel.extend(r["fuel_used"] for r in old.get("laps") or [] if isinstance(r,dict)
+                        and db.clean_race_lap(r) and db.number(r.get("fuel_used")) and 0<r["fuel_used"]<100)
+            recent |= len(fuel)>before
+            if len(fuel)>=3:
+                break
+    ready = len(fuel)>=3
+    burn = f"{statistics.median(fuel):.2f} л/кр." if ready else "Нужны замеры расхода"
+    plan = intel.active_plan(dict(data,kind="RACE",max_laps=data.get("race_laps") or 0),
+                             dict(data,vehicle=data.get("car")))
+    if plan:
+        stops = plan["stops"]
+        title = f'Пит на {stops[0][0]} круге' if stops else "Без остановок"
+        strategy = ("Сохранённый план",title,f'{plan["laps"]} кр.  ·  резерв {plan["reserve"]:.1f} л')
+    else:
+        strategy = ("Авторасчёт",burn,("По истории" if recent else "Последняя сессия")+f"  ·  {len(fuel)} кр. с расходом")
+    tip = ("Собери данные","Проедь три чистых круга с замером топлива")
+    if ready:
+        tip = ("Проверь запас",f"На дополнительный круг нужно ≈ {statistics.median(fuel):.2f} л")
+    splits = [[r.get(k) for r in laps] for k in ("s1","s2","s3")]
+    if ready and len(laps)>=4 and all(all(db.number(x) and x>0 for x in col) for col in splits):
+        gaps = [statistics.median(col)-min(col) for col in splits]
+        if max(gaps)>=.15:
+            tip = (f"Сравни сектор S{gaps.index(max(gaps))+1}",f"Медиана на {max(gaps):.2f} с медленнее лучшего сектора")
+    status = "План готов" if plan else "Расход известен" if ready else "Нужны круги"
+    return (("Последний выезд  ·  "+status,str(car),str(track)),strategy,("Совет инженера",*tip))
+
+
+class BriefTile(tk.Frame):
+    """Keyboard accessible, stable width even for long track names and timers."""
+    def __init__(self,parent,action):
+        super().__init__(parent,bg=UI_PANEL,highlightthickness=1,highlightbackground=UI_PANEL,
+                         highlightcolor=UI_ACCENT,takefocus=True,cursor="hand2")
+        self.action = action
+        self.labels = []
+        self.values = ()
+        for index,color in enumerate((UI_ACCENT,UI_FG,UI_DIM)):
+            lab = tk.Label(self,bg=UI_PANEL,fg=color,anchor="w",width=1,
+                           font=("Segoe UI Semibold" if index!=2 else "Segoe UI", 13 if index==1 else 10))
+            lab.pack(fill="x",padx=14,pady=((9,0),(2,0),(1,10))[index])
+            self.labels.append(lab)
+        for widget in (self,*self.labels):
+            widget.bind("<Button-1>",lambda e:self.action())
+        self.bind("<Return>",lambda e:self.action())
+        self.bind("<space>",lambda e:self.action())
+        self.bind("<Enter>",lambda e:self.glow(True))
+        self.bind("<Leave>",lambda e:self.glow(False))
+        self.bind("<Configure>",lambda e:self.fit())
+
+    def glow(self,on):
+        title = self.labels[1]
+        start = title.cget("fg")
+        end = UI_ACCENT if on else UI_FG
+        animate(self,"title",130,lambda p:title.configure(fg=mix(start,end,p)))
+
+    def show(self,values):
+        if values!=self.values:
+            self.values = values
+            self.fit()
+
+    def fit(self):
+        width = self.winfo_width()-32
+        if width<20:
+            return
+        for label,value in zip(self.labels,self.values):
+            text = str(value)
+            measure = lambda s: int(self.tk.call("font","measure",label.cget("font"),s))
+            if measure(text)>width:
+                lo,hi = 0,len(text)
+                while lo<hi:
+                    mid = (lo+hi+1)//2
+                    if measure(text[:mid]+"…")<=width:
+                        lo = mid
+                    else:
+                        hi = mid-1
+                text = text[:lo]+"…"
+            Tip(label,str(value) if text!=str(value) else "")
+            if label.cget("text")!=text:
+                label.configure(text=text)
+
+
 class HomePage(tk.Frame):
     """2.15: экран «Главная» — свой заголовок с вкладками, ряд игр, карточка выбранной игры с кнопками запуска, статус,
     последняя сессия, сетапы и программы, которые стартуют вместе с игрой. Шапка с играми и левое меню здесь скрыты, верхняя панель вкладок — общая для всех страниц."""
@@ -16267,6 +17352,12 @@ class HomePage(tk.Frame):
             def go(event=None,k=key):
                 self.shortcut(k)
             line.configure(takefocus=True,highlightthickness=1,highlightbackground=UI_PANEL,highlightcolor=UI_ACCENT)
+            def highlight(active, target=line):
+                start = target.cget("highlightbackground")
+                end = UI_ACCENT if active else UI_PANEL
+                animate(target,"highlight",130,lambda p:target.configure(highlightbackground=mix(start,end,p)))
+            line.bind("<Enter>",lambda e,h=highlight:h(True))
+            line.bind("<Leave>",lambda e,h=highlight:h(False))
             line.bind("<Return>",go)
             line.bind("<space>",go)
             for widget in (box,box.inner,line,*line.winfo_children()):
@@ -16307,6 +17398,18 @@ class HomePage(tk.Frame):
                                       command=lambda:self.panel_call("setup_rf2_plugin"))
         for text,var in (("Запускать оверлей с игрой",app.auto_var),("Закрывать вместе с игрой",app.close_var)):
             Toggle(tools,text,var,bg=UI_PANEL,command=app.save_cfg).pack(side="left",padx=(0,28))
+
+        self.brief_row = LauncherBackdrop(mid)
+        self.brief_row.grid(row=4,column=0,sticky="ew",pady=(12,0))
+        self.brief_tiles = []
+        for i in range(3):
+            self.brief_row.columnconfigure(i,weight=1,uniform="brief")
+            container = self.rounded_card(self.brief_row,radius=14)
+            container.fillh = False
+            container.grid(row=0,column=i,sticky="ew",padx=(10 if i else 0,0))
+            tile = BriefTile(container.inner,lambda col=i:self.open_brief(col))
+            tile.pack(fill="x")
+            self.brief_tiles.append(tile)
 
         # RaceControl — published start times, countdown calculated on the PC.
         self.race_section = LauncherBackdrop(main)
@@ -16461,6 +17564,64 @@ class HomePage(tk.Frame):
         scroll = self.home_scroll
         scroll.yview_moveto(self.race_section.winfo_y()/max(scroll._extent,1))
 
+    def open_brief(self, col):
+        if self.app.home_game is None and col<2:
+            game = ("lmu","iracing")[col]
+            self.app.show_home(game)
+            self.after_idle(self.jump_schedule)
+        elif col==1:
+            self.shortcut("strategy")
+        elif getattr(self,"_brief_path",None):
+            self.app.show_stats(self._brief_path)
+        else:
+            self.shortcut("pilot")
+
+    def refresh_brief(self, rebuild=False):
+        game = self.app.home_game
+        if game is not None and game not in GAMES:
+            self.brief_row.grid_remove()
+            return
+        self.brief_row.grid()
+        if rebuild or not hasattr(self,"_brief"):
+            target = game or self._cover_game
+            self._brief_path,data = next(((p,d) for p,d in self._home_sessions
+                                          if d.get("game")==target and d.get("kind") in ("RACE","PRACTICE","TEST")
+                                          and d.get("laps")), (None,None))
+            self._brief = race_brief(data,(d for _,d in self._home_sessions))
+            if data and game and data.get("weekend"):
+                import yassno_debrief as db
+                label,_ = db.weekend_view(self._home_sessions,data)
+                if label:
+                    first,*rest = self._brief
+                    self._brief = ((first[0].replace("Последний выезд",label),*first[1:]),*rest)
+        values = list(self._brief)
+        if game is None:
+            now = time.time()
+            for col,sim in enumerate(("lmu","iracing")):
+                state = self.poll_schedule(sim)
+                try:
+                    category = self.ir_category.get() if sim=="iracing" else ""
+                    key = (id(state["cache"]),category)
+                    cached = state.get("home_next")
+                    if not cached or cached[0]!=key or now>=cached[1]:
+                        rows = ir_schedule.upcoming(state["cache"],now,category) if sim=="iracing" else lmu_schedule.upcoming(state["cache"],now)
+                        state["home_next"] = (key,min(now+30,rows[0][0]) if rows else now+30,rows[:1])
+                    else:
+                        rows = cached[2]
+                except (KeyError,ValueError,TypeError,AttributeError):
+                    rows = []
+                if rows:
+                    start,event = rows[0]
+                    h, rest = divmod(max(0,math.ceil(start-now)),3600)
+                    m,s = divmod(rest,60)
+                    values[col] = (f"{GAMES[sim]}   ·   {h:02d}:{m:02d}:{s:02d}",event["track"],event["name"])
+                else:
+                    values[col] = (GAMES[sim],"Обновляем…" if state["busy"] else "Нет ближайших стартов",
+                                   "Расписание недоступно" if state["error"] else "Открыть расписание")
+            values[2] = (f"Инженер  ·  {GAMES.get(self._cover_game,'')}  ·  {self._brief[0][2] if self._brief_path else 'первый выезд'}",*values[2][1:])
+        for tile, item in zip(self.brief_tiles,values):
+            tile.show(item)
+
     def refresh_shortcuts(self):
         game = self.app.home_game
         if game not in GAMES:
@@ -16475,7 +17636,10 @@ class HomePage(tk.Frame):
             value = lambda key: settings.get(key,DEFAULTS.get(key))
         key = value("radio_pack") or "pizdabol"
         mark,detail = self.shortcuts["radio"]
-        detail.configure(text=radio_ui.crew_name(key)+"  ·  "+tr("Рация включена" if value("radio_enabled") else "Рация выключена"))
+        mode = "Рация выключена"
+        if value("radio_enabled"):
+            mode = "Только текст" if value("radio_text") else "Звук на нуле" if value("radio_volume")==0 else "Рация включена"
+        detail.configure(text=radio_ui.crew_name(key)+"  ·  "+tr(mode))
         try:
             if not hasattr(self,"_portraits"):
                 from types import SimpleNamespace
@@ -16484,7 +17648,8 @@ class HomePage(tk.Frame):
         except (ImportError,OSError,tk.TclError):
             pass
         count = sum(bool(value(k)) for k,_ in ELEMENTS)
-        self.shortcuts["general"][1].configure(text=tr("Включено панелей")+"  ·  "+str(count))
+        label = "По модели машины" if value("layout_mode") in ("car",tr("По модели машины")) else "Включено панелей"
+        self.shortcuts["general"][1].configure(text=tr(label)+"  ·  "+str(count))
         self.shortcuts["strategy"][1].configure(text=tr("План гонки и пит-стопы"))
 
     def launch_cover(self):
@@ -16951,6 +18116,7 @@ class HomePage(tk.Frame):
             self.update_home_data(force=True)
             self.apply_mode()
             self.refresh_shortcuts()
+            self.refresh_brief(True)
             self.fill_cards()
             self.draw_hero()
             self.fill_status()
@@ -16989,6 +18155,7 @@ class HomePage(tk.Frame):
                     self.draw_hero()
                     if self.app.home_game in GAMES:
                         self.fill_session()
+                self.refresh_brief(refresh)
                 if self.app.home_game in self._schedule_states:
                     self.update_race_schedule()
                 if self.app.home_game == "iracing":
@@ -17005,8 +18172,8 @@ class HomePage(tk.Frame):
             provider = state["provider"]
             webbrowser.open(provider.SOURCE if source else provider.OFFICIAL)
 
-    def request_race_schedule(self):
-        state = self._schedule_states.get(self.sel())
+    def request_race_schedule(self, game=None):
+        state = self._schedule_states.get(game or self.sel())
         if state is None:
             return
         provider = state["provider"]
@@ -17030,8 +18197,7 @@ class HomePage(tk.Frame):
         self._race_signature = None
         self.update_race_schedule()
 
-    def update_race_schedule(self):
-        game = self.sel()
+    def poll_schedule(self, game):
         state = self._schedule_states.get(game)
         if state is None:
             return
@@ -17051,7 +18217,14 @@ class HomePage(tk.Frame):
                 except OSError:
                     pass
         if time.monotonic() >= state["next"]:
-            self.request_race_schedule()
+            self.request_race_schedule(game)
+        return state
+
+    def update_race_schedule(self):
+        game = self.sel()
+        state = self.poll_schedule(game)
+        if state is None:
+            return
         now = time.time()
         rows = ir_schedule.upcoming(state["cache"], now, self.ir_category.get()) if game == "iracing" else lmu_schedule.upcoming(state["cache"], now)
         if not self._race_show_all:
@@ -18002,6 +19175,21 @@ def startup_checks(game, settings, rf2_dir=None):
 
 
 class App:
+    def cancel_widget_jobs(self, children):
+        if children:
+            # Tk keeps pending after scripts when their owning widgets are destroyed.
+            # Cancel only callbacks owned by the outgoing widget tree.
+            owners = {}
+            pending = list(children)
+            while pending:
+                widget = pending.pop()
+                owners.update((command, widget) for command in (widget._tclCommands or ()))
+                pending.extend(widget.winfo_children())
+            for timer in self.root.tk.splitlist(self.root.tk.call("after", "info")):
+                script, _ = self.root.tk.splitlist(self.root.tk.call("after", "info", timer))
+                if script in owners:
+                    owners[script].after_cancel(timer)
+
     def __init__(self):
         self.root = tk.Tk()
         self.root.title("Yassno Overlay — лаунчер")
@@ -18069,7 +19257,7 @@ class App:
         self.root.after(4000, self.auto_check)
         self.root.bind("<FocusIn>", self.check_update_on_focus, add="+")
         threading.Thread(target=prune_backups, daemon=True).start()     # разовая уборка накопившихся копий
-        if os.name == "nt" and "--minimized" not in sys.argv and not self.cfg.get("shortcut_asked"):
+        if os.name == "nt" and "--minimized" not in sys.argv and not self.cfg.get("shortcut_asked") and not os.path.isfile(os.path.join(HERE,".yassno-installed")):
             self.root.after(2500, self.offer_shortcut)
 
     def preview_intro(self):
@@ -18149,19 +19337,7 @@ class App:
             except Exception:
                 pass
         children = self.root.winfo_children()
-        if children:
-            # Tk keeps pending after scripts when their owning widgets are destroyed.
-            # Cancel only callbacks owned by the outgoing widget tree.
-            owners = {}
-            pending = list(children)
-            while pending:
-                widget = pending.pop()
-                owners.update((command, widget) for command in (widget._tclCommands or ()))
-                pending.extend(widget.winfo_children())
-            for timer in self.root.tk.splitlist(self.root.tk.call("after", "info")):
-                script, _ = self.root.tk.splitlist(self.root.tk.call("after", "info", timer))
-                if script in owners:
-                    owners[script].after_cancel(timer)
+        self.cancel_widget_jobs(children)
         for w in children:
             w.destroy()
         setup_style(self.root)
@@ -18312,6 +19488,10 @@ class App:
         """Клик по игре в шапке: на «Главной» остаёмся на ней, иначе открываем страницы игры."""
         if self.view == "home":
             self.home_pick(game)
+            return
+        if self.view=="stats" and game in GAMES and self.stats_current() is self.stats_page:
+            self.selected = game
+            self.show_stats()
             return
         if self.view=="lts" and game in GAMES:
             self.selected = game
@@ -18517,6 +19697,7 @@ class App:
         return self.ets2_stats_page if (self.home_sub == "ets2" and ETS2STATS) else self.stats_page
 
     def show_stats(self, session_path=None):
+        prior_view = self.view
         self.view = "stats"
         for p in self.panels.values():
             p.pack_forget()
@@ -18530,7 +19711,12 @@ class App:
             self.lts_page.pack_forget()
         pg = self.stats_page if session_path is not None else self.stats_current()
         pg.pack(fill="both", expand=True)
-        if session_path is None:
+        if pg is self.stats_page:
+            pg.vmode = "overview"
+            game = self.home_game if prior_view=="home" and self.home_game in GAMES else self.selected
+            pg.session_filter.set({"lmu":"Le Mans Ultimate","iracing":"iRacing","rf2":"rFactor 2"}.get(game,"Все игры"))
+            pg.reload(keep=False,session_path=session_path)
+        elif session_path is None:
             pg.reload()
         else:
             pg.reload(session_path=session_path)
@@ -19121,6 +20307,10 @@ class App:
         self.quit_app(stop=False)
 
     def quit_app(self, stop=False):
+        for panel in self.panels.values():
+            if getattr(panel, "_dirty", False):
+                panel.apply_live_settings()
+        self.root._closing = True
         self.lts_client.close()
         if stop:
             self.runner.stop()
@@ -19135,6 +20325,7 @@ class App:
                 self.tray.stop()
             except Exception:
                 pass
+        self.cancel_widget_jobs([self.root])
         self.root.destroy()
 
     def ets2_running(self):

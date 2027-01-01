@@ -2,6 +2,8 @@
 rem Shared Windows bootstrap. Called by the launcher, overlay, demo and diagnostics.
 set "YASSNO_PYTHON="
 set "YASSNO_LOCAL_PY=%LOCALAPPDATA%\Yassno\Python313\python.exe"
+if exist "%~dp0runtime\python.exe" call :check "%~dp0runtime\python.exe"
+if defined YASSNO_PYTHON goto packages
 if exist "%YASSNO_LOCAL_PY%" call :check "%YASSNO_LOCAL_PY%"
 if not defined YASSNO_PYTHON for /f "delims=" %%P in ('where.exe python.exe 2^>nul ^| findstr.exe /i /v /l /c:"WindowsApps"') do if not defined YASSNO_PYTHON call :check "%%P"
 if not defined YASSNO_PYTHON for /f "delims=" %%P in ('py -3 -c "import sys; print(sys.executable)" 2^>nul') do call :check "%%P"

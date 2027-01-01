@@ -35,6 +35,10 @@ class PersonalCoach(unittest.TestCase):
                 run_laps(second,False)
                 self.assertNotEqual(second.notes[-1][2],"done")
                 run_laps(second,False)
+                self.assertEqual(second.streak,2)
+                self.assertNotEqual(second.notes[-1][2],"done")
+                run_laps(second,False)
+                self.assertEqual(second.notes[-1][2],"done")
                 self.assertAlmostEqual(second.notes[-1][-1],.32)
                 later=session(game,kind,second.notes)
                 later["started"]="2026-12-31"

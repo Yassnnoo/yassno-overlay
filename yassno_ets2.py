@@ -892,8 +892,8 @@ class Ets2Reader:
         path = os.environ.get("YASSNO_ETS2_FILE")
         if path:
             try:
-                f = open(path, "rb")
-                self.mm = mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ)
+                with open(path, "rb") as f:
+                    self.mm = mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ)
                 return True
             except (OSError, ValueError):
                 self.err = "нет файла проверки"
@@ -3113,7 +3113,7 @@ class App:
                 self.move_panel.lift()
         except Exception as e:                           # noqa: BLE001
             print("ошибка:", repr(e), file=sys.stderr)
-        self.root.after(15, self.tick)
+        self._tick_job = self.root.after(15, self.tick)
 
     def prefetch(self, d):
         """Заранее просим тайлы вокруг грузовика на уровне, который понадобится карте."""
@@ -3132,6 +3132,9 @@ class App:
 
     def quit(self):
         self.running = False
+        if getattr(self, "_tick_job", None):
+            self.root.after_cancel(self._tick_job)
+            self._tick_job = None
         self.convoy.alive = False
         try:
             if self.trips.dirty and not self.demo:

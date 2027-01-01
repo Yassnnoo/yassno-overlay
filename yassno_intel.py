@@ -4,6 +4,7 @@ import hashlib
 from dataclasses import dataclass, field
 import json
 from statistics import median
+import math
 import time
 
 import yassno_settings as profiles
@@ -23,6 +24,26 @@ def loss_seconds(value):
         return seconds if 0 < seconds <= 3600 else None
     except (ValueError, TypeError):
         return None
+
+
+def car_layout(game, me):
+    """Use a stable car identifier, never the driver's name alone."""
+    def clean(value):
+        return " ".join(str(value or "").split()).casefold()
+    model = clean(me.get("car_path") if game=="iracing" else "") or clean(me.get("model"))
+    if not model or model=="unknown":
+        import re
+        vehicle = clean(me.get("vehicle") or me.get("car"))
+        model = re.sub(r"(?:^#\d+\s*|\s+#\d+$)", "", vehicle).strip()
+        if game=="rf2" and model==clean(me.get("driver")) and me.get("cls"):
+            number = re.search(r"#(\d+)",vehicle)
+            if number and clean(me["cls"])!="unknown":
+                return "car:rf2:" + clean(me["cls"]) + " #" + number.group(1)
+        if not model or model in ("unknown", clean(me.get("driver"))):
+            return None
+        if game=="rf2" and me.get("cls"):
+            model = clean(me["cls"]) + " · " + model
+    return "car:" + game + ":" + model
 
 
 def identity(frame, me):
@@ -84,6 +105,46 @@ class History:
     stints: deque = field(default_factory=lambda: deque(maxlen=6))
     recent: deque = field(default_factory=lambda: deque(maxlen=5))
     tracking: bool = False
+    sectors: deque = field(default_factory=lambda: deque(maxlen=5))
+
+    # A visit alone cannot date a set. Require four fresh readings after service.
+    tyre_lap: int | None = None
+    tread: tuple | None = None
+    before_service: tuple | None = None
+    service_lap: int | None = None
+
+    def track_tyres(self,car,stops):
+        lap = car["laps"]
+        if (car.get("garage") or car.get("missing_position") or lap-self.laps>1
+                or stops not in (self.stops,self.stops+1)):
+            self.tyre_lap = self.tread = self.before_service = self.service_lap = None
+            return
+        if in_lane(car) or stops!=self.stops:
+            if self.service_lap is None:
+                self.before_service = self.tread
+                self.tyre_lap = self.tread = None
+            self.service_lap = lap
+            return
+        wear = car.get("tyre_wear")
+        if (not wear or len(wear)!=4 or not all(isinstance(w,(float,int)) and 0<w<=1 for w in wear)
+                or any(not w.get("wear_known",True) for w in car.get("wheels") or [])):
+            return
+        if self.service_lap is not None:
+            if lap-self.service_lap<=1 and self.before_service:
+                if min(wear)>=.975 and all(w-b>=.025 for w,b in zip(wear,self.before_service)):
+                    self.tyre_lap = self.service_lap
+                    self.before_service = self.service_lap = None
+            if self.service_lap is not None and lap>self.service_lap:
+                self.before_service = self.service_lap = None
+        elif lap==0 and not stops and min(wear)>=.99:
+            self.tyre_lap = 0
+        elif self.tread and any(w-b>.025 for w,b in zip(wear,self.tread)):
+            self.tyre_lap = None
+        self.tread = tuple(wear)
+
+    def tyre_age(self):
+        if self.tyre_lap is not None and self.entry is None:
+            return max(0,self.laps-self.tyre_lap)
 
     def track_stop(self, car, stops):
         lap = car["laps"]
@@ -104,6 +165,7 @@ class History:
                 self.stint_start = None
                 self.stints.clear()
             self.recent.clear()
+            self.sectors.clear()
         if not in_lane(car) or car.get("garage"):
             self.entry = None
 
@@ -158,9 +220,11 @@ class History:
                     self.pace = sum(clean[-window:]) / window
         return self.pace
 
-    def observe(self, car, now, neutral):
+    def observe(self, car, now, neutral, live_wear=True):
         laps, last = car["laps"], car["last"]
         stops = car.get("pitstops", 0)
+        if live_wear:
+            self.track_tyres(car,stops)
         self.track_stop(car,stops)
         pit = in_lane(car) or stops != self.stops
         bad = (pit or neutral or car.get("lap_invalid") or car.get("off_track")
@@ -183,6 +247,11 @@ class History:
                 if not valid(best) or .985 * best <= last <= 1.18 * best:
                     self.samples.append(last)
                     self.recent.append(last)
+                    a,b = car.get("last_s1"),car.get("last_s2")
+                    if all(isinstance(v,(float,int)) for v in (a,b)) and 1<a<b-1<last-2:
+                        self.sectors.append((a,b-a,last-b))
+                    else:
+                        self.sectors.clear()
                     self.window = 0
             elif now - start >= 3:
                 self.pending = None
@@ -215,6 +284,52 @@ def interval(me, other, length, lap_time):
     if dt and abs(gap) < lap_time and abs(dt - gap) <= .08 * lap_time:
         return dt
     return gap
+
+
+def age_edge(own,other):
+    a,b = own.tyre_age(),other.tyre_age()
+    return b-a if a is not None and b is not None else None
+
+
+def traffic_ahead(frame,me,rival,pace):
+    """Cars close to the rival on the road, including traffic a lap apart."""
+    length = frame.get("track_len")
+    distance = rival.get("lap_dist")
+    count = 0
+    for car in frame.get("cars",()):
+        if (car.get("key") in (me.get("key"),rival.get("key")) or in_lane(car)
+                or any(car.get(k) for k in ("finish","missing_position","off_track","garage"))):
+            continue
+        d = car.get("lap_dist")
+        if length and distance is not None and d is not None and 0<=d<=length and 0<=distance<=length:
+            sec = ((d-distance)/length+.5)%1-.5
+            sec *= pace
+            if -.35<=sec<=1.05:
+                count += 1
+        elif (car.get("place") and car["place"]<rival["place"]
+              and car.get("laps")==rival.get("laps") and car.get("laps_leader")==rival.get("laps_leader")):
+            gap = interval(rival,car,None,pace)
+            if gap and 0<gap<=1.05:
+                count += 1
+    return count
+
+
+def sector_edge(own, other):
+    """Report a repeatable advantage on comparable recent completed laps."""
+    if len(own.sectors)<3 or len(other.sectors)<3:
+        return None
+    def stats(col):
+        m = median(col)
+        return m,median(abs(v-m) for v in col)
+    edges = []
+    for i,(a,b) in enumerate(zip(zip(*own.sectors),zip(*other.sectors)),1):
+        x,u = stats(a)
+        y,v = stats(b)
+        if x-y>max(.18,2*(u+v)):
+            edges.append((x-y,i))
+    if edges:
+        delta,i = max(edges)
+        return f"S{i} · {delta:.2f} с"
 
 
 def catch_laps(gap, delta):
@@ -289,6 +404,105 @@ def lap_clock(seconds):
     return f"{mins}:{ms/1000:06.3f}"
 
 
+
+def rival_key(car, game):
+    from yassno_debrief import driver_key
+    uid = driver_key(car.get("driver_id"))
+    if uid:
+        return uid
+    # rF2 does not normally expose a permanent account identifier.
+    name = " ".join(str(car.get("driver") or "").casefold().split())
+    if game=="rf2" and len(name)>=4 and car.get("cls") and not car.get("driver_id"):
+        return "name:"+str(car["cls"])+":"+name
+
+
+def unique_rival(frame, car):
+    game = frame.get("game")
+    uid = rival_key(car,game)
+    if uid and sum(rival_key(c,game)==uid for c in frame.get("cars",()))==1:
+        return uid
+
+
+class DuelTracker:
+    """One pressure episode until separation. Confirm swaps after four seconds."""
+    def __init__(self):
+        self.active = {}
+        self.last = None
+
+    def update(self, frame, me, data):
+        t = frame.get("elapsed")
+        if t is None or frame.get("kind")!="RACE":
+            self.active.clear()
+            return
+        if self.last is not None:
+            if not 0<=t-self.last<=1.5:
+                self.active.clear()
+            elif t-self.last<.25:
+                return
+        self.last = t
+        def ok(c):
+            return (c.get("place") and not in_lane(c) and not any(c.get(k) for k in
+                    ("finish","missing_position","off_track","local_yellow","lap_invalid","flag")))
+        if (not ok(me) or frame.get("game_phase")!=5 or caution(frame) or frame.get("safety_flag")
+                or frame.get("teammate_driving") or (me.get("laps") or 0)<2):
+            self.active.clear()
+            return
+        next_states = {}
+        for c in frame["cars"]:
+            if not ok(c) or abs(c["place"]-me["place"])!=1 or c.get("cls")!=me.get("cls"):
+                continue
+            uid = unique_rival(frame,c)
+            if not uid:
+                continue
+            pace = me.get("last") or me.get("best")
+            gap = interval(me,c,frame.get("track_len"),pace)
+            if (gap is None or not math.isfinite(gap) or abs(gap)>3
+                    or ((gap>0)!=(c["place"]<me["place"]) and abs(gap)>.2)):
+                continue
+            if (not frame.get("track_len") or me.get("lap_dist") is None or c.get("lap_dist") is None) and c.get("laps")!=me.get("laps"):
+                continue
+            side = "attack" if c["place"]<me["place"] else "defend"
+            key = (uid,c["key"],me.get("driver"),c.get("driver"),me.get("pitstops"),c.get("pitstops"))
+            s = self.active.get(key)
+            if not s:
+                if abs(gap)<=1.2:
+                    next_states[key] = dict(side=side,start=t,close=t)
+                continue
+            next_states[key] = s
+            if side!=s["side"]:
+                if "event" not in s:
+                    del next_states[key]
+                    continue
+                if t-s.setdefault("swap",t)>=4 and abs(gap)>.08:
+                    s["event"]["pass"] = True
+                    del next_states[key]
+                continue
+            s.pop("swap",None)
+            if abs(gap)>1.2:
+                if t-s["close"]>=6 or "event" not in s:
+                    del next_states[key]
+                continue
+            s["close"] = t
+            if abs(gap)<=.6:
+                s["tight"] = True
+            if t-s["start"]>=3 and "event" not in s:
+                event = dict(uid=uid,driver=c.get("driver",""),lap=me["laps"]+1,side=side)
+                s["event"] = event
+                data.setdefault("duels",[]).append(event)
+            if "event" in s and s.get("tight"):
+                s["event"]["tight"] = True
+        self.active = next_states
+
+
+def duel_tip(prior, code):
+    if not prior or prior.get("meetings",0)<2:
+        return
+    if code=="defend" and prior.get("pressure",0)>=3 and prior["pressure"]*3>=prior["defend"]*2:
+        return "pressure"
+    if code=="attack" and prior.get("won",0)>=2 and prior["won"]*2>=prior["attack"]:
+        return "rematch"
+
+
 class RaceIntel:
     def __init__(self):
         self.session = None
@@ -298,6 +512,7 @@ class RaceIntel:
         self.lookup = None
         self.next_read = 0.
         self.loss = None
+        self.pilot = {}
 
     def update(self, frame, cfg):
         now = frame.get("elapsed", 0.)
@@ -307,6 +522,7 @@ class RaceIntel:
             self.session = session
             self.elapsed = -1
             self.plan, self.lookup, self.next_read, self.loss = {}, None, 0., None
+            self.pilot = {}
         if self.elapsed >= 0 and now - self.elapsed < .10:
             return
         self.elapsed = now
@@ -318,7 +534,7 @@ class RaceIntel:
             driver = car.get("driver", "")
             if not h or h.driver != driver or car["laps"] < h.laps:
                 h = self.history[key] = History(car["laps"], car.get("pitstops", 0), car["last"], driver)
-            h.observe(car, now, neutral)
+            h.observe(car, now, neutral, frame.get("game")!="iracing")
         if len(self.history) != len(cars):
             active = {c["key"] for c in cars}
             self.history = {k: v for k, v in self.history.items() if k in active}
@@ -335,6 +551,31 @@ class RaceIntel:
             return rows+[("Статус","В боксах")]
         if self.session != session_key(frame) or frame.get("kind")!="RACE":
             return rows+[("Последний круг",lap_clock(other.get("last")))]
+        uid = unique_rival(frame,other)
+        prior = self.pilot.get("rivals",{}).get(uid)
+        known = self.pilot.get("familiar",{}).get(uid)
+        if known and (not prior or known["races"]>prior["races"]):
+            rows.append(("На всех трассах",f'{known["races"]} гон. · обгоны {known["won"]}/{known["lost"]}'))
+            if not prior and uid.startswith("name:"):
+                rows.append(("Совпадение","Имя и класс"))
+            if known["defend"]>=3:
+                rows.append(("Плотные атаки",f'{known["pressure"]} из {known["defend"]}'))
+        if prior:
+            if uid.startswith("name:"):
+                rows.append(("Совпадение","Имя и класс"))
+            if prior.get("meetings"):
+                rows.append(("Обгоны · ты / он",f'{prior["won"]} / {prior["lost"]}'))
+                if prior["defend"]>=3:
+                    fraction = prior["pressure"]/prior["defend"]
+                    style = "Напористый" if fraction>=2/3 else "Выжидает" if fraction<=1/3 else "Умеренный"
+                    rows.append(("Стиль атак",f'{style} · {prior["pressure"]}/{prior["defend"]}'))
+            if prior["races"]>=2:
+                ratio = prior["spread"]/prior["pace"]
+                rows.append(("Стабильность","Высокая" if ratio<=.004 else "Средняя" if ratio<=.01 else "Низкая"))
+            rows.append(("Общих гонок",str(prior["races"])))
+            rows.append(("Темп в прошлом",f'{lap_clock(prior["pace"])} ± {prior["spread"]:.2f} с'))
+            if prior["observed"]:
+                rows.append(("С ошибками",f'{prior["errors"]} из {prior["observed"]} кр.'))
         h = self.history.get(other.get("key"))
         own = self.history.get(me.get("key"))
         if not h or not own or h.driver!=other.get("driver","") or other.get("missing_position"):
@@ -352,10 +593,20 @@ class RaceIntel:
         blocked = (caution(frame) or frame.get("safety_flag") or in_lane(me)
                    or any(c.get("off_track") or c.get("local_yellow") or c.get("missing_position")
                           for c in (me,other)))
+        if h.tyre_age() is not None:
+            rows.append(("Шины · оценка",f"≈ {h.tyre_age()} кр."))
+            diff = age_edge(own,h)
+            if diff:
+                rows.append(("Наши шины",("свежее" if diff>0 else "старше")+f" на ≈ {abs(diff)} кр."))
         if mine and theirs and not blocked:
+            if gap and 0<gap<=3 and traffic_ahead(frame,me,other,mine[0]):
+                rows.append(("Трафик","Впереди плотная группа"))
             delta = theirs[0]-mine[0]
             rows.append(("Наш темп",("быстрее" if delta>0 else "медленнее")+f" на {abs(delta):.2f} с"
                          if abs(delta)>=.01 else "На равных"))
+            edge = sector_edge(own,h)
+            if edge:
+                rows.append(("Сильнее соперник",edge))
             catch = catch_laps(gap,delta)
             ahead = other["place"] < me["place"]
             if gap and (gap>0)==ahead and catch and abs(delta)>=max(.1,mine[2]+theirs[2]):
@@ -417,6 +668,8 @@ class RaceIntel:
                      not me.get("missing_position") and not caution(frame))
         race = green and frame.get("kind") == "RACE"
         loss = self.loss if pit and race else None
+        if pit and race and not loss and not frame.get("safety_flag") and (frame.get("rain") or 0)<=.02 and (frame.get("wet") or 0)<=.05:
+            loss = self.pilot.get("calibration",{}).get("loss")
         predicted = None
         length = frame.get("track_len")
         rows = {}
@@ -510,6 +763,29 @@ class PitContext:
     exits: dict = field(default_factory=dict)
     pit_offsets: dict = field(default_factory=dict)
 
+    place: int = 0
+    complete: bool = False
+    noise: dict = field(default_factory=dict)
+
+    def rejoin(self, option, at):
+        # Overall position at our exit. Rivals keep circulating, with no assumed pit.
+        distance = option.lap-at
+        if (self.blocked or not self.complete or not self.place or not self.pace
+                or not .15<=distance<=4 or not option.loss or not option.split
+                or option.lap not in option.split):
+            return None
+        elapsed = option.split[option.lap]
+        lo = hi = 1
+        for place,gap,pace,_ in self.cars:
+            margin = gap+elapsed-distance*pace
+            error = max(.7,2*(self.scatter+self.noise.get(place,0))*distance**.5)
+            if not math.isfinite(margin):
+                return None
+            lo += int(margin>error)
+            hi += int(margin>=-error)
+        rank = f"≈ P{lo}" if lo==hi else f"P{lo}–P{hi}"
+        return rank+(f" · за P{option.blocker}" if option.blocker else "")
+
     def traffic(self, distance, loss, out_pace):
         # Project two laps of obstruction. A repeatable stop window reduces exposure.
         if not loss or not self.pace or distance > 4 or self.blocked:
@@ -568,7 +844,8 @@ def pit_field(frame, me, loss, history):
 def pit_context(frame, me, history, override=None, observed=None):
     ctx = PitContext(loss=loss_seconds(override) or loss_seconds(observed),
                      measured=not loss_seconds(override) and bool(loss_seconds(observed)))
-    ctx.blocked = bool(in_lane(me) or me.get("finish") or me.get("off_track")
+    ctx.blocked = bool((frame.get("rain") or 0)>.02 or (frame.get("wet") or 0)>.05
+                       or in_lane(me) or me.get("finish") or me.get("off_track")
                        or me.get("local_yellow") or me.get("lap_invalid")
                        or frame.get("safety_flag") or caution(frame)
                        or frame.get("teammate_driving") or me.get("missing_position")
@@ -578,6 +855,8 @@ def pit_context(frame, me, history, override=None, observed=None):
     if not stats:
         return ctx
     ctx.pace,_,mad = stats
+    ctx.place = me.get("place") or 0
+    field = [c.get("place") for c in frame.get("cars",())]
     ctx.scatter = 1.4826*mad
     cars = []
     for car in frame.get("cars",()):
@@ -594,6 +873,7 @@ def pit_context(frame, me, history, override=None, observed=None):
             continue
         gap = interval(me,car,frame.get("track_len"),ctx.pace)
         if gap is not None:
+            ctx.noise[car["place"]] = 1.4826*stats[2]
             cars.append((car["place"],gap,pace,car.get("cls")==me.get("cls")))
             window = h.pit_window(finish_lap(frame,car,pace))
             if window:
@@ -606,6 +886,8 @@ def pit_context(frame, me, history, override=None, observed=None):
                     and h.laps==car.get("laps") and not car.get("flag") and not own.dirty):
                 ctx.exits[car["place"]] = (car["key"],1.4826*fresh[2])
     ctx.cars = tuple(cars)
+    ctx.complete = bool(cars and len(cars)+1==len(field) and ctx.place in field
+                        and set(field)==set(range(1,len(field)+1)))
     return ctx
 
 
@@ -652,6 +934,25 @@ def cover_stop(options, base, at, ctx):
     return max(choices,key=lambda x:x[:2])[2] if choices else {}
 
 
+def rejoin_rows(options,target,alternative,at,ctx):
+    visible = [o for o in options if .15<=o.lap-at<=4]
+    base = next((o for o in visible if o.lap==target),None)
+    if not base:
+        return []
+    other = next((o for o in visible if o.lap==alternative),None)
+    if not other or other==base:
+        other = min((o for o in visible if o!=base),key=lambda o:o.cost+o.traffic,default=None)
+    if not other:
+        return []
+    rows = []
+    for opt in (base,other):
+        rank = ctx.rejoin(opt,at)
+        if not rank:
+            return []
+        rows.append((f"Пит на {opt.lap}-м",rank))
+    return rows
+
+
 def compare_stops(options, target, at, ctx):
     base = next((o for o in options if o.lap==target),None)
     if not base or ctx.blocked or target-at>4 or target<=at or not ctx.pace:
@@ -670,6 +971,21 @@ def compare_stops(options, target, at, ctx):
     elif best.loss and base.loss and base.loss-best.loss>=1:
         reason = "Короче обслуживание"
     result = dict(stop=best.lap,gain=gain,reason=reason,loss=best.loss)
+    # A rival who already stopped needs no hypothetical second service.
+    if (best.lap>target and ctx.exits and best.split and base.split
+            and best.lap in best.split and best.lap in base.split):
+        for place,gap,pace,same in ctx.cars:
+            if not same or place not in ctx.exits or not -ctx.pace<gap<0:
+                continue
+            opponent,noise = ctx.exits[place]
+            line = (best.lap-at)*pace-gap
+            margin = line-best.split[best.lap]-best.traffic
+            baseline = line-base.split[best.lap]-base.traffic
+            cushion = max(.8,2*noise,2*ctx.scatter)
+            if baseline<=-cushion and margin>=cushion:
+                result.update(cut=f"Оверкат P{place}",opponent=opponent,rival_place=place,
+                              rival_lap=None,margin=margin,baseline=baseline)
+                return result
     # Assume equal pit loss. Fall back to an explicitly conditional same-lap comparison.
     if ctx.pace and base.loss and best.loss and best.split is not None and base.split is not None:
         for place,gap,pace,same in sorted(ctx.cars,key=lambda car:car[1]):
@@ -727,16 +1043,195 @@ def refine_auto(plan, accepted, frame, me, ctx):
         options.append(PitOption(stop,elapsed(end),ctx.loss,traffic,blocker,splits))
     benefit = compare_stops(options,target,at,ctx)
     chosen = benefit.get("stop",target)
+    rows = rejoin_rows(options,target,chosen,at,ctx)
+    if rows:
+        plan["rejoins"] = rows
     if benefit:
+        plan.pop("save_target",None)
         plan.update(reason=benefit["reason"],gain=benefit["gain"],previous=target)
         if benefit.get("cover"):
             plan.update({k:benefit[k] for k in ("cover","opponent","margin","baseline")})
         if "cut" in benefit:
             plan.update(cut=benefit["cut"],rival_lap=benefit["rival_lap"],rival_place=benefit["rival_place"])
-    elif accepted and chosen==accepted.get("target"):
-        plan["reason"] = accepted["reason"]
+            if benefit.get("rival_lap") is None:
+                plan.update({k:benefit[k] for k in ("opponent","baseline","margin")})
+    # Keep the live constraint if the target stays the same but its reason changes.
     plan["target"] = plan["stops"][i][0] = chosen
     return plan
+
+
+def reason_rows(plan):
+    """Explain the constraint or comparison behind the current recommendation."""
+    if not plan:
+        return []
+    reason = plan.get("reason")
+    if plan.get("save_target"):
+        return [("Можно избежать пита",f'≤ {plan["save_target"]:.2f} л/кр.')]
+    if plan.get("switch"):
+        return [("Покрытие","Устойчиво мокрое" if plan["switch"]=="wettyres" else "Трасса просохла")]
+    if plan.get("pace_loss"):
+        return [("Потеря темпа",f'≈ {plan["pace_loss"]:.1f} с/кр.')]
+    if plan.get("gain"):
+        return [("Тактика",reason or "Смена окна"),("Выигрыш",f'≈ {plan["gain"]:.1f} с')]
+    if reason in ("Топливо","Энергия","Шины") and plan.get("range_left") is not None:
+        return [(reason+" · до резерва",f'≈ {max(0,plan["range_left"]):.1f} кр.')]
+    if reason=="До финиша" and plan.get("revision"):
+        return [("Причина","Запаса хватает до финиша")]
+    if reason:
+        return [("Причина",reason)]
+    return []
+
+
+def explain_revision(plan, accepted):
+    """Describe the difference without changing the accepted plan or its stops."""
+    if not plan or not accepted or accepted.get("visits")!=plan["visits"]:
+        return plan
+    old,new = accepted.get("target"),plan["target"]
+    if old!=new:
+        def label(n):
+            return f"кр. {n}" if n else "финиш"
+        plan["revision"] = f"{label(old)} → {label(new)}"
+    before = accepted.get("burn")
+    if before and abs(plan["burn"]-before) >= .02*before:
+        plan["burn_change"] = f"{before:.2f} → {plan['burn']:.2f} л"
+    return plan
+
+
+def tyre_kind(car):
+    import re
+    def classify(name):
+        words = set(re.findall(r"[a-z]+",str(name).lower()))
+        if words & {"wet","wets","rain","fullwet","inter","intermediate","intermediates"}:
+            return "wet"
+        if words & {"dry","slick","slicks","hard","medium","soft","supersoft","h","m","s"}:
+            return "dry"
+    ir = car.get("ir_tyre_name")
+    if ir:
+        return classify(ir)
+    kinds = {classify(car.get(axle)) for axle in ("front","rear")}
+    return kinds.pop() if len(kinds)==1 else None
+
+
+class WeatherWindow:
+    """Track persistent surface conditions on simulator time, separate from rain onset."""
+    def __init__(self):
+        self.samples = deque(maxlen=125)
+        self.pending = self.since = self.last = self.state = None
+        self.was_wet = False
+        self.current = {}
+        self.spoken = None
+        self.next_call = 0.
+
+    def update(self, frame, me):
+        t = frame.get("elapsed")
+        wet,rain,temp = (frame.get(k) for k in ("wet","rain","track_temp"))
+        def valid(v,lo,hi):
+            return isinstance(v,(int,float)) and lo<=v<=hi
+        if not valid(t,0,1e9):
+            self.__init__()
+            return
+        if self.last is not None:
+            if not 0<=t-self.last<=5:
+                self.__init__()
+            elif t-self.last<.5:
+                return
+        self.last = t
+        self.current = {}
+        if not valid(wet,0,1) or not valid(rain,0,1) or frame.get("weather_valid") is False:
+            self.samples.clear()
+            self.pending = self.state = None
+            return
+        if not valid(temp,-30,85):
+            temp = None
+        self.samples.append((t,wet,temp))
+        while self.samples and t-self.samples[0][0]>60:
+            self.samples.popleft()
+        t0,w0,c0 = self.samples[0]
+        if t-t0>=30:
+            self.current["surface"] = "Мокнет" if wet-w0>=.08 else "Подсыхает" if w0-wet>=.08 else "Без изменений"
+            if temp is not None and c0 is not None:
+                self.current["temp_delta"] = temp-c0
+                self.current["seconds"] = round(t-t0)
+        kind = tyre_kind(me)
+        ir = frame.get("game")=="iracing"
+        soaked = wet>=(.5 if ir else .35) or (rain>=.15 and wet>=(.33 if ir else .18))
+        dry = wet<=.05 and rain<=.01
+        signal = "wet" if soaked else "dry" if dry else None
+        if signal!=self.pending:
+            self.pending,self.since = signal,t
+        if not signal or t-self.since < (30 if soaked else 60):
+            self.state = None
+            return
+        self.state = signal
+        if self.spoken and self.spoken!=signal+"tyres":
+            self.spoken = None
+        if soaked:
+            self.was_wet = True
+        if not soaked and not self.was_wet and kind!="wet":
+            return
+        if kind==signal or (ir and me.get("ir_has_wet") is False):
+            return
+        self.current["note"] = "Проверь дождевые" if soaked else "Проверь слики"
+        if (kind and not in_lane(me) and not me.get("finish") and not me.get("local_yellow")
+                and not me.get("off_track") and not caution(frame) and not frame.get("safety_flag")
+                and frame.get("game_phase")==5 and not frame.get("teammate_driving")):
+            self.current["switch"] = "wettyres" if soaked else "drytyres"
+            self.current["strong"] = wet>=.5 if soaked else t-self.since>=100
+
+    def rows(self):
+        w = self.current
+        rows = []
+        if "surface" in w:
+            rows.append(("Покрытие",w["surface"]))
+        if "temp_delta" in w:
+            rows.append((f'Асфальт за {w["seconds"]} с',f'{w["temp_delta"]:+.1f} °C'))
+        if w.get("note"):
+            rows.append(("Шины",w["note"]))
+        return rows
+
+
+def plan_pair(frame, me, data, plan, candidate=None, advice=None, stable=True):
+    """Show comparable options only. Contact owns acceptance and the saved stops."""
+    active = plan or candidate
+    if not active or frame.get("kind")!="RACE" or in_lane(me) or me.get("finish"):
+        return []
+    i = int(me.get("pitstops") or 0)
+    stops = active.get("stops",[])[i:]
+    target = stops[0][0] if stops else None
+    def label(n):
+        return f"пит · кр. {n}" if n else "без пита"
+    a = ("План А", label(target))
+    grade = data.get("confidence") or ("средняя" if (data.get("n") or 0)>=3 else "мало данных")
+    if caution(frame):
+        return [a,("План Б","после рестарта")]
+    if advice and advice.get("stop")!=target:
+        if not stable:
+            return [a,("План Б","проверяем расчёт")]
+        gain = advice.get("gain")
+        impact = f"≈ −{gain:.1f} с" if gain and gain>0 else "по ресурсу"
+        return [a,("План Б",label(advice["stop"])),(advice.get("reason") or "Темп",impact),("Уверенность",grade)]
+    if not active.get("auto"):
+        alt = data.get("backup")
+        if alt and alt[0]!=target:
+            return [a,("План Б",label(alt[0])),(alt[2],f"≈ {alt[1]:+.1f} с"),("Уверенность",grade)]
+        return [a,("План Б","нет расчёта")]
+    p = candidate or {}
+    if not p or p.get("visits")!=i:
+        return [a,("План Б","ждём данные")]
+    if target!=p["target"] or len(stops)!=p["count"]:
+        if not stable:
+            return [a,("План Б","проверяем расчёт")]
+        impact = f'{p["count"]-len(stops):+d} пит.' if p["count"]!=len(stops) else f'{p["target"]-target:+d} кр.'
+        if p.get("gain"):
+            impact = f'≈ −{p["gain"]:.1f} с'
+        return [a,("План Б",label(p["target"])),(p["reason"],impact),("Уверенность",grade)]
+    if p.get("save_target"):
+        return [a,("План Б","без пита"),("Расход до",f'{p["save_target"]:.2f} л/кр.'),("Уверенность",grade)]
+    if p.get("reason")=="Топливо" and target and target>(me.get("laps") or 0)+1:
+        end = stops[1][0] if len(stops)>1 else p["laps"]
+        if end-target+1<=p["full"]:
+            return [a,("План Б",label(target-1)),("При росте расхода","на круг раньше"),("Уверенность",grade)]
+    return [a,("План Б","нет расчёта")]
 
 
 def auto_plan(frame, me, fuel, rates):
@@ -763,15 +1258,30 @@ def auto_plan(frame, me, fuel, rates):
         full = min(full,100/ve["avg"])
     wheels = me.get("wheels") or []
     wear = [w.get("wear") if w.get("wear_known",True) else None for w in wheels] or me.get("tyre_wear") or []
+    # The iRacing scoring snapshot can still describe the previous set.
+    report = fuel.get("tyre_report") or {}
+    if frame.get("game")=="iracing":
+        rates = None
+        estimate = fuel.get("ir_tread") or {}
+        if report.get("grade") in ("средняя","высокая") and estimate.get("count",0)>=3:
+            wear = [v/100 for v in estimate["pct"]]
+            rates = estimate["rates"]
+    threshold = 10
+    if report.get("grade") in ("средняя","высокая"):
+        threshold += min(7,math.ceil(report.get("error") or 0))
     if (rates and len(rates)==len(wear)==4 and max(rates)>0
             and all(isinstance(w,(float,int)) and 0<=w<=1 for w in wear)):
-        limits["Шины"] = min((100*w-10)/r for w,r in zip(wear,rates) if r>0)
-        full = min(full,90/max(rates))
+        limits["Шины"] = min((100*w-threshold)/r for w,r in zip(wear,rates) if r>0)
+        full = min(full,(100-threshold)/max(rates))
     reason = min(limits,key=limits.get)
     safe = math.floor(pos+limits[reason]+1e-6)
     if full < 1 or safe < lap+1 and tank/burn < lap+1-pos:
         return {}
     target = max(lap+1,safe)
+    weather = fuel.get("weather") or {}
+    switch = weather.get("switch")
+    fade = report.get("fade") if report.get("grade") in ("средняя","высокая") else None
+    move = None
     aero = frame.get("aero") or {}
     if aero.get("puncture") or any(w.get("puncture") for w in wheels):
         reason, target = "Прокол", lap+1
@@ -779,8 +1289,16 @@ def auto_plan(frame, me, fuel, rates):
         reason, target = "Повреждение", lap+1
     elif target < end and target <= lap+3 and (frame.get("safety_flag") or frame.get("game_phase")==6):
         reason, target = "Нейтрализация", lap+1
-    elif target < end and target <= lap+3 and (frame.get("rain") or 0)>=.15 and (frame.get("wet") or 0)>=.1:
-        reason, target = "Мокрая трасса", lap+1
+    elif (switch and not caution(frame) and not frame.get("safety_flag") and not me.get("off_track") and
+          ((target<end and target<=lap+3) or (weather.get("strong") and left>=3))):
+        move = switch
+        reason = "На дождевые" if switch=="wettyres" else "На слики"
+        target = lap+1
+    elif (fade and fade>=.6 and not switch and not me.get("local_yellow") and target<end and lap+2<=target<=lap+3 and not caution(frame)
+          and not frame.get("safety_flag") and (frame.get("wet") or 0)<=.05 and (frame.get("rain") or 0)<=.02
+          and math.ceil((end-target+1)/int(full))==math.ceil((end-target)/int(full))):
+        target -= 1
+        reason = "Потеря темпа на шинах"
     step = math.floor(full)
     if (end-target)/step > 100:
         return {}
@@ -788,10 +1306,21 @@ def auto_plan(frame, me, fuel, rates):
     if not 0 <= visits <= 100:
         return {}
     stops = [[n,None] for n in range(target,end,step)]
+    # Offer a fuel target only when saving alone can avoid the last stop.
+    saving = None
+    if (len(stops)==1 and reason=="Топливо" and fuel.get("n",0)>=3 and not caution(frame)
+            and all(v>=left for k,v in limits.items() if k!="Топливо")):
+        budget = (tank-reserve)/left
+        if .95*burn<=budget<burn-.01:
+            saving = math.floor(budget*100)/100
     return dict(auto=True, full=step, visits=visits, laps=end, reserve=reserve, capacity=cap,
+                save_target=saving, minimum=threshold if "Шины" in limits else 10,
+                tyre_estimate=frame.get("game")=="iracing" and "Шины" in limits,
                 history=fuel.get("history"), burn=burn,
                 fade=fuel.get("fade",0.), age=fuel.get("age",0.),
-                stops=[[0,None]]*visits+stops, changes=["—"]*(visits+len(stops)),
+                range_left=limits.get(reason), switch=move, pace_loss=fade if reason=="Потеря темпа на шинах" else None,
+                stops=[[0,None]]*visits+stops,
+                changes=["—"]*visits+[(reason if move and not i else "—") for i in range(len(stops))],
                 reason=reason if stops else "До финиша", target=target if stops else None,
                 count=len(stops), tyres="Шины" in limits)
 
@@ -840,7 +1369,8 @@ def live_values(frame, me, fuel, rates, plan, marker, advice=None, context=None,
             limit = plan.get("minimum", 10.)
             life = max(0., min((w-limit)/r for w,r in zip(pct,rates) if r>0))
             values["life"] = ("≈ " if estimated else "")+f"{life:.1f} кр."
-            if not estimated:
+            if not estimated or ((fuel.get("tyre_report") or {}).get("grade") in ("средняя","высокая")
+                                 and estimated.get("count",0)>=3):
                 limits.append(life)
             if left is not None:
                 values["finish"] = tyres([w-left*r for w,r in zip(pct,rates)])
@@ -866,7 +1396,7 @@ def live_values(frame, me, fuel, rates, plan, marker, advice=None, context=None,
         loss = (context.loss if context and (not context.measured or plan.get("auto")) else None) or next_loss(plan,visits)
         if loss:
             values["loss"] = f"{loss:.1f} с"
-    if plan.get("auto") and stops and context and context.pace:
+    if plan.get("auto") and stops and context and context.pace and not context.blocked:
         loss = context.loss or next_loss(plan,visits)
         delay,blocker = context.traffic(stops[0][0]-at,loss,context.pace)
         if blocker:
@@ -885,6 +1415,11 @@ def live_values(frame, me, fuel, rates, plan, marker, advice=None, context=None,
     target = max(lap+1, target)
     if target >= round(at+left):
         return values
+    if spoken is not None and stops and target<stops[0][0] and not plan.get("auto"):
+        spoken["limit_stop"] = target
+        spoken["limit_reason"] = ("Энергия" if energy is not None and energy==min(limits)
+                                  else "Топливо" if burn and available is not None and
+                                  (available-reserve)/burn<=min(limits)+1e-6 else "Шины")
     earliest = max(lap+1, target-2)
     end = stops[1][0] if len(stops)>1 else round(at+left)
     latest = target
@@ -930,12 +1465,30 @@ def live_values(frame, me, fuel, rates, plan, marker, advice=None, context=None,
                 results.append(PitOption(stop,elapsed+after_cost,service,delay,blocker,split))
             if results:
                 best = min(r.cost+r.traffic for r in results)
+                if (advice is not None and spoken and spoken.get("limit_stop")==target
+                        and not ctx.blocked and .15<=target-at<=4 and target<stops[0][0]):
+                    feasible = next((r for r in results if r.lap==target),None)
+                    if feasible:
+                        advice.update(stop=target,gain=0.,reason=spoken["limit_reason"],
+                                      loss=feasible.loss,resource=True)
                 if advice is not None and target==stops[0][0]:
                     advice.update(compare_stops(results,target,at,ctx))
+                    rows = rejoin_rows(results,target,advice.get("stop"),at,ctx)
+                    if rows:
+                        if spoken is not None:
+                            spoken["rejoins"] = rows
+                        if advice.get("stop"):
+                            advice["rejoins"] = rows
                 options = [r.lap for r in results if r.cost+r.traffic<=best+.5]
                 earliest,latest = min(options+[target]),max(options+[target])
                 base = next((r for r in results if r.lap==target),None)
                 if base:
+                    if spoken is not None and not ctx.blocked and target==stops[0][0]:
+                        alt = min((r for r in results if r.lap!=target),
+                                  key=lambda r:r.cost+r.traffic,default=None)
+                        if alt:
+                            spoken["backup"] = (alt.lap,alt.cost+alt.traffic-base.cost-base.traffic,
+                                                "Трафик" if alt.traffic<base.traffic else "К плану А")
                     values["loss"] = f"{base.loss:.1f} с"
                     if base.blocker:
                         values["traffic"] = f"За P{base.blocker} · +{base.traffic:.1f} с"

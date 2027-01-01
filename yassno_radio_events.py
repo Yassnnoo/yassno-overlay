@@ -36,6 +36,24 @@ def add(group, level, rows):
         EVENTS[group + "." + name] = Event(title, rule, level, mode, not options)
 
 
+add("lap",4,[
+    ("analysis_detail_"+key,title,"Разбор выбранного круга в аналитике.")
+    for key,title in zip(("early","late","release","slow","gas","rush","steer","gear","exit","repeat","single","fade","triple"),
+                         ("Раннее торможение","Позднее торможение","Отпускание тормоза","Скорость в повороте",
+                          "Поздний газ","Быстрый вход","Коррекции рулём","Выбор передачи","Потеря на прямой",
+                          "Повторная потеря","Соседние круги","Снижение темпа","Три стабильных прохождения"))
+])
+
+
+# On-demand analytics only. No detector emits these keys on track.
+add("lap", 4, [
+    ("analysis_"+key, title, "По нажатию в обзоре аналитики.")
+    for key,title in (("s1","Потеря в первом секторе"),("s2","Потеря во втором секторе"),
+                      ("s3","Потеря в третьем секторе"),("s3_clean","Третий сектор без мата"),
+                      ("best","Эталон сессии"),("close","Ровные сектора"),("missing","Нет отсечек"))
+])
+
+
 # Session cues follow the reactions switch, with no mid-lap calls in qualifying.
 add("coach", 4, [
     ("earlier", "Тормози чуть раньше", "Позднее торможение с потерей скорости."),
@@ -48,6 +66,7 @@ add("coach", 4, [
     ("release", "Плавнее отпускай тормоз", "Резкий отпуск тормоза."),
     ("better", "Этот участок уже быстрее", "Улучшение на выбранном участке."),
     ("done", "Стабильное улучшение", "Два улучшения подряд."),
+    ("triple", "Задание выполнено", "Три успешных прохождения подряд."),
 ])
 add("qual", 2, [
     ("start", "Квалификация. Удачи!", "Первый выезд на квалификацию."),
@@ -75,6 +94,11 @@ add("tyres", 1, [
     ("puncture", "Прокол шины", "Только при явном признаке прокола колеса."),
 ])
 add("tyres", 3, [
+    ("change", "Шин может не хватить до финиша", "Прогноз ниже заданного остатка с учётом погрешности."),
+    ("keep", "По шинам есть запас", "До финиша до шести кругов и прогноз выше порога."),
+    ("fade", "Падает темп на изношенных шинах", "Потеря темпа на чистых кругах при заметном износе."),
+    ("front_loss", "Береги передние шины", "Передние шины изнашиваются заметно быстрее задних."),
+    ("rear_loss", "Береги задние шины", "Задние шины изнашиваются заметно быстрее передних."),
     ("hot", "Перегрев шин", "Температура хотя бы одного колеса выше 118 °C."),
     ("cold", "Шины холодные", "Все измеренные шины холоднее 55 °C на скорости от 15 м/с."),
     ("worn", "Пора менять шины", "Минимальный известный остаток протектора от 10 до 25%."),
@@ -82,6 +106,8 @@ add("tyres", 3, [
     ("spin", "Пробуксовка", "Устойчивое превышение скорости вращения колеса под газом со скольжением."),
 ])
 add("weather", 3, [
+    ("wettyres","Проверь дождевые","Покрытие устойчиво мокрое, стоят сухие шины."),
+    ("drytyres","Проверь слики","Трасса просохла, стоят дождевые шины."),
     ("rain_start", "Начался дождь", "Интенсивность пересекла 0,04 снизу после сухой трассы."),
     ("rain_heavy", "Дождь усиливается", "Дождь усилился до 0,35 и выше."),
     ("rain_end", "Дождь прекратился", "После дождя интенсивность устойчиво ниже 0,02."),
@@ -93,6 +119,8 @@ add("pit", 1, [
     ("speed", "Превышение на пит-лейне", "Скорость выше достоверного лимита пит-лейна на 2 км/ч или больше."),
 ])
 add("strategy", 4, [
+    ("calibrated","Учтена история гонок","Расчёт обновлён по проверенным замерам."),
+    ("overcut","Оверкат","Более поздний пит даёт шанс опередить соперника."),
     ("offer", "Предлагаю заехать раньше", "Есть более быстрый вариант остановки."),
     ("accept", "Меняем план", "Перенос подтверждён кнопкой."),
     ("keep", "Держимся этой стратегии", "Оставлен прежний план."),
@@ -117,6 +145,7 @@ add("race", 4, [
     ("half", "Половина дистанции", "Пройдена половина заданной дистанции гонки."),
     ("five_left", "Осталось пять кругов", "До финиша пять полных кругов при известном числе кругов."),
     ("last_lap", "Последний круг", "Последний круг гонки с известной дистанцией."),
+    ("winbattle","Борьба за победу","Под конец гонки держишься вторым в классе в двух секундах от лидера."),
     ("lead", "Ты лидируешь", "Выход на первое место общего зачёта."),
     ("win", "Победа!", "Подтверждённый финиш гонки на первом месте."),
     ("podium", "На подиуме!", "Подтверждённый финиш гонки на втором или третьем месте."),
@@ -129,7 +158,18 @@ add("lap", 4, [
     ("sector", "Сектор улучшен", "Новый личный результат в одном из измеренных секторов чистого круга."),
 ])
 add("rivals", 4, [
-    ("pass", "Вышли вперёд", "Выиграна позиция в гонке без питов, зафиксирована более секунды."),
+    ("leadlost","Уступили лидерство","Прямой обмен первым и вторым местами в классе."),
+    ("retake","Вернули позицию","Обратный обгон того же соперника в течение трёх минут."),
+    ("setback","Потеря позиции","Соперник прошёл на трассе. Позиция подтвердилась."),
+    ("quickattack","Коротко · атака","Есть преимущество в темпе в плотной борьбе."),
+    ("quickdefend","Коротко · защита","Быстрый соперник на хвосте."),
+    ("quickwait","Коротко · выждать","Впереди группа машин."),
+    ("quicksave","Коротко · экономия","В плотной борьбе лучше сохранить шины."),
+    ("packwait","Плотная группа","Впереди несколько машин с малым интервалом. Выжди момент."),
+    ("evenpace","Равный темп","Ты близко, но стабильного преимущества в темпе нет."),
+    ("pressure","Плотные атаки","Знакомый соперник часто сокращал отрыв до шести десятых."),
+    ("rematch","Повторная атака","Есть преимущество в темпе над соперником, которого уже обгоняли."),
+    ("conserve","Береги шины","Соперник заметно быстрее, до финиша далеко."),    ("pass", "Вышли вперёд", "Выиграна позиция в гонке без питов, зафиксирована более секунды."),
     ("lost", "Потеря позиции", "Потеряна позиция в гонке без питов, зафиксирована более секунды."),
     ("closing", "Соперник догоняет", "Машина позади в пределах двух секунд, её средний темп выше."),
     ("pit", "Соперник в боксах", "Ближайшая по позиции машина заехала на пит-лейн."),
@@ -489,9 +529,116 @@ class PitComparison:
 
 
 
+# Patience in a late chase, minimum space between reactions, laps considered late.
+CREW_STYLE = {"pro":(7.,50.,3),"katya":(5.,36.,4),"pizdabol":(4.,28.,5)}
+STORY_EVENTS = ("race.winbattle","rivals.leadlost","rivals.retake","rivals.setback")
+POSITION_EVENTS = frozenset(("race.lead","rivals.pass","rivals.lost",*STORY_EVENTS))
+
+
+class RaceStory:
+    """Confirm a direct swap against one known car. Never count pit cycles as passes."""
+    def __init__(self):
+        self.order = self.change = self.chase = self.last = None
+        self.lost = {}
+        self.chase_done = False
+        self.next_reaction = self.retake_after = 0.
+        self.position = None
+        self.chasing = False
+
+    @staticmethod
+    def clean(car):
+        return is_active(car) and not any(car.get(k) for k in ("missing_position","local_yellow","off_track"))
+
+    def update(self,frame,me,pack,now):
+        self.chasing = False
+        if (frame.get("kind")!="RACE" or frame.get("game_phase")!=5 or not self.clean(me)
+                or intel.caution(frame) or frame.get("safety_flag") or frame.get("teammate_driving")
+                or not positive(me.get("place")) or not me.get("laps") or (me.get("speed") or 0)<12):
+            self.order = self.change = self.chase = self.position = None
+            self.lost.clear()
+            return
+        if self.last is not None and not 0<=now-self.last<=2:
+            self.order = self.change = self.chase = None
+            self.lost.clear()
+        self.last = now
+        patience,_,late = CREW_STYLE.get(pack,CREW_STYLE["pro"])
+        # Class order uses the overall places of the same class, including cars in the lane.
+        cars = [c for c in frame["cars"] if c.get("cls")==me.get("cls") and positive(c.get("place"))]
+        place = me["place"]
+        rank = 1+sum(c["place"]<place for c in cars)
+        if len(cars)<2 or len({c["place"] for c in cars})!=len(cars):
+            self.order = self.change = self.chase = self.position = None
+            self.lost.clear()
+            return
+        self.position = rank
+        pace = me.get("last") or me.get("best")
+        def identity(c):
+            return c.get("key"),c.get("driver_id"),c.get("driver"),c.get("pitstops",0)
+        def nearby(c):
+            if not self.clean(c):
+                return None
+            gap = intel.interval(me,c,frame.get("track_len") if "laps" in c else None,pace)
+            return abs(gap) if gap is not None and abs(gap)<=3 else None
+        ahead = max((c for c in cars if c["place"]<place),key=lambda c:c["place"],default=None)
+        behind = min((c for c in cars if c["place"]>place),key=lambda c:c["place"],default=None)
+        def neighbour(c):
+            return identity(c) if c and nearby(c) is not None else None
+        order = (rank,identity(me),neighbour(ahead),neighbour(behind))
+        old = self.order
+        if not old or old[1]!=order[1]:
+            self.order,self.change,self.chase = order,None,None
+            self.lost.clear()
+            return
+        self.lost = {k:v for k,v in self.lost.items() if v>=now}
+        if rank!=old[0]:
+            self.chase = None
+            gained = rank<old[0]
+            key = old[2 if gained else 3]
+            if abs(rank-old[0])!=1 or not key or key!=order[3 if gained else 2]:
+                self.order,self.change = order,None
+                return
+            if not self.change or self.change[:2]!=(rank,key):
+                self.change = rank,key,now
+                return
+            if now-self.change[2]<2:
+                return
+            self.order,self.change = order,None
+            if gained:
+                recovered = self.lost.pop(key,None)
+                if recovered and now>=self.retake_after:
+                    return "rivals.retake"
+                return "race.lead" if rank==1 and place==1 else "rivals.pass"
+            self.lost[key] = now+180
+            if old[0]==1:
+                return "rivals.leadlost"
+            return "rivals.setback" if now>=self.next_reaction else "rivals.lost"
+        self.order,self.change = order,None
+        if rank!=2 or not order[2] or self.chase_done:
+            self.chase = None
+            return
+        total = intel.finish_lap(frame,me,pace)
+        if not total or not 1<=total-me["laps"]<=late or nearby(ahead)>2:
+            self.chase = None
+            return
+        self.chasing = True
+        if not self.chase or self.chase[0]!=order[2]:
+            self.chase = (order[2],now)
+        elif now-self.chase[1]>=patience and now>=self.next_reaction:
+            self.chase = order[2],now+12
+            return "race.winbattle"
+
+    def spoken(self,key,pack,now):
+        if key=="race.winbattle":
+            self.chase_done = True
+        if key in STORY_EVENTS:
+            self.next_reaction = now+CREW_STYLE.get(pack,CREW_STYLE["pro"])[1]
+            self.retake_after = now+10
+
+
 class Detector:
     """Only edges cross into the sound queue. No driver data is read from disk here."""
     def __init__(self):
+        self.story = RaceStory()
         self.driving = DrivingEvents()
         self.pit_compare = PitComparison()
         self.start = self.chase = None
@@ -698,18 +845,10 @@ class Detector:
                     edge({3:"strategy.window", 2:"strategy.reminder", 0:"strategy.pit_lap", -1:"strategy.missed"}[distance], True)
                 edge("pit.box", distance == 0 and frame.get("track_len") and
                      (me.get("lap_dist") or 0) > frame["track_len"] * .66)
-        if race and live and not neutral and prev and not intel.in_lane(prev):
-            edge("race.lead", me.get("place") == 1 and positive(prev.get("place")) and prev["place"] > 1)
-            place = me.get("place")
-            if place and self.driver_pos and place != self.driver_pos:
-                if now - self.until.setdefault("place",now) > 1:
-                    out.append("rivals.pass" if place < self.driver_pos else "rivals.lost")
-                    self.driver_pos = place
-                    self.until.pop("place", None)
-            else:
-                self.until.pop("place", None)
-        else:
-            self.driver_pos = me.get("place")
+        self.driver_pos = me.get("place")
+        story = self.story.update(frame,me,cfg.get("radio_pack"),now)
+        if story:
+            out.append(story)
 
         practice = coaching_session(frame)
         personal = me.get("best")
