@@ -1424,6 +1424,45 @@ def team_view(page,tab=0):
     tick()
 
 
+def invite_field(win,background,initial=''):
+    import tkinter as tk
+    from tkinter import ttk, messagebox
+    row=tk.Frame(win,bg=background)
+    row.pack(fill='x',pady=(10,4))
+    entry=ttk.Entry(row,width=48)
+    entry.pack(side='left',fill='x',expand=True)
+    entry.insert(0,initial)
+
+    def paste(event=None):
+        try:
+            value=entry.clipboard_get().strip()
+        except tk.TclError:
+            value=''
+        if value:
+            entry.delete(0,'end')
+            entry.insert(0,value)
+            entry.icursor('end')
+            entry.xview_moveto(0)
+        else:
+            messagebox.showwarning('Приглашение','Скопируй ссылку Yassno или Google Таблиц.',parent=win)
+        entry.focus_set()
+        return 'break'
+
+    def shortcut(event):
+        # Windows reports the same virtual key for V and Cyrillic М.
+        if event.keycode==86 and entry.tk.call('tk','windowingsystem')=='win32':
+            return paste()
+
+    entry.bind('<Control-KeyPress>',shortcut)
+    entry.bind('<<Paste>>',paste)
+    menu=tk.Menu(entry,tearoff=False)
+    menu.add_command(label='Вставить ссылку',command=paste)
+    entry.bind('<Button-3>',lambda event:menu.tk_popup(event.x_root,event.y_root))
+    ttk.Button(row,text='Вставить ссылку',command=paste).pack(side='left',padx=(8,0))
+    entry.focus_set()
+    return entry
+
+
 def dialog(page,invited=None):
     import tkinter as tk
     from tkinter import ttk, filedialog, messagebox
@@ -1475,12 +1514,8 @@ def dialog(page,invited=None):
                     messagebox.showwarning('Передача данных',result[0],parent=win)
             win.after(250,done)
         ttk.Checkbutton(prefs,text='Передавать гонку команде',variable=share,command=toggle).pack(side='left')
-    entry=ttk.Entry(win,width=68)
-    entry.pack(fill='x',pady=(10,4))
-    if invited:
-        entry.insert(0,invite_url(page.game,invited))
-    elif team.guest:
-        entry.insert(0,invite_url(page.game,team.guest))
+    initial=invite_url(page.game,invited or team.guest) if invited or team.guest else ''
+    entry=invite_field(win,page.ui.UI_PANEL,initial)
     def choose():
         return filedialog.askopenfilename(parent=win,title='OAuth · Desktop app',filetypes=[('Google OAuth','*.json')])
     def join():
@@ -1601,4 +1636,4 @@ def dialog(page,invited=None):
         win.after(450,refresh)
     refresh()
     if invited:
-        win.after(150,join)
+        win.after(150,lambda:join() if entry.get()==initial else None)
