@@ -87,3 +87,39 @@ class TeamTests(unittest.TestCase):
         with self.assertRaises(g.Issue):g.client_file(path)
         path.write_text('{"installed":{"client_id":"test.apps.googleusercontent.com","client_secret":"abc","token_uri":"fake"}}')
         self.assertNotIn('token_uri',g.client_file(path))
+
+
+class ScheduleColors(unittest.TestCase):
+    def test_theme_is_format_only_and_idempotent(self):
+        sheets=[dict(properties=dict(title=name,sheetId=i,gridProperties=dict(rowCount=3000)))
+                for i,name in enumerate(g.TABS+[g.CREW],1)]
+        changes=g.schedule_style(sheets)
+        for change in changes:
+            self.assertIn(next(iter(change)),('repeatCell','updateDimensionProperties','addConditionalFormatRule','updateSheetProperties'))
+            if 'repeatCell' in change:
+                self.assertEqual(list(change['repeatCell']['cell']),['userEnteredFormat'])
+            if 'addConditionalFormatRule' in change:
+                rule=change['addConditionalFormatRule']['rule']
+                sid=rule['ranges'][0]['sheetId']
+                sheets[sid-1].setdefault('conditionalFormats',[]).append(rule)
+        for i,col in [(1,1),(4,0),(6,6)]:
+            colors=[r['booleanRule']['format']['backgroundColor'] for r in sheets[i-1]['conditionalFormats']
+                    if r['ranges'][0]['startColumnIndex']==col and r['ranges'][0]['endColumnIndex']==col+1]
+            self.assertEqual(len(colors),len(e.COLORS))
+            self.assertEqual(round(colors[0]['red']*255),int(e.COLORS[0][1:3],16))
+        self.assertEqual(g.schedule_style(sheets),[])
+
+    def test_overview_never_replaces_existing_tabs(self):
+        sheets=[dict(properties=dict(title=name,sheetId=i)) for i,name in enumerate(g.TABS,1)]
+        for game in g.GAMES:
+            changes=g.race_cover(sheets,game,'demo')
+            props=changes[0]['addSheet']['properties']
+            self.assertEqual(props['index'],0)
+            self.assertEqual(props['gridProperties']['frozenRowCount'],5)
+            self.assertEqual(g.race_cover(sheets+[dict(properties=props)],game,'demo'),[])
+            for change in changes[1:]:
+                self.assertNotIn('deleteSheet',change)
+                if 'repeatCell' in change:
+                    self.assertEqual(change['repeatCell']['range']['sheetId'],props['sheetId'])
+            self.assertIn('A2:G2881',str(changes))
+            self.assertIn('L2:L2881',str(changes))

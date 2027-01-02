@@ -399,12 +399,168 @@ CREW_HEADER=['UTC','Кто','Событие','Изменения']
 STAT_HEADERS=e.PIT_COLUMNS[1:]
 
 
-def ensure_stats(api,sid):
+def schedule_style(sheets):
+    """Format the schedule without touching data, validations or access rights."""
+    by_title={s['properties']['title']:s for s in sheets}
+    requests=[]
+    def rgb(color):
+        return dict(zip(('red','green','blue'),[int(color[i:i+2],16)/255 for i in (1,3,5)]))
+    def fmt(bg,fg,bold=False):
+        return dict(backgroundColor=rgb(bg),textFormat=dict(foregroundColor=rgb(fg),bold=bold))
+    for title,first,widths,driver in [
+        (TABS[0],0,[72,205,158,158,112,118,155,205,106,108,335,168,120,125,94],1),
+        (TABS[3],0,[210,230,110,142],0),
+        (CREW,5,[72,205,160,160,90,90,155],6)]:
+        tab=by_title.get(title)
+        if not tab:
+            continue
+        props=tab['properties']
+        sheet=props['sheetId']
+        end=first+len(widths)
+        marker='YassnoSchedule1'
+        if any(marker in str(rule) for rule in tab.get('conditionalFormats',[])):
+            continue
+        def area(a,b,row=1,stop=None):
+            target=dict(sheetId=sheet,startColumnIndex=a,endColumnIndex=b,startRowIndex=row)
+            if stop is not None:
+                target['endRowIndex']=stop
+            return target
+        def paint(target,style):
+            requests.append(dict(repeatCell=dict(range=target,cell=dict(userEnteredFormat=style),
+                fields=','.join('userEnteredFormat.'+key for key in style))))
+        def rule(target,expression,style):
+            condition=dict(type='CUSTOM_FORMULA',values=[dict(userEnteredValue=expression)])
+            requests.append(dict(addConditionalFormatRule=dict(index=0,
+                rule=dict(ranges=[target],booleanRule=dict(condition=condition,format=style)))))
+        def size(axis,a,b,px):
+            requests.append(dict(updateDimensionProperties=dict(
+                range=dict(sheetId=sheet,dimension=axis,startIndex=a,endIndex=b),
+                properties=dict(pixelSize=px),fields='pixelSize')))
+        if title==TABS[0]:
+            requests.append(dict(updateSheetProperties=dict(properties=dict(sheetId=sheet,
+                gridProperties=dict(frozenColumnCount=2,hideGridlines=True)),
+                fields='gridProperties.frozenColumnCount,gridProperties.hideGridlines')))
+        size('ROWS',0,1,39)
+        size('ROWS',1,min(2881,props['gridProperties']['rowCount']),31)
+        for col,w in enumerate(widths,first):
+            size('COLUMNS',col,col+1,w)
+        paint(area(first,end,0,1),dict(fmt('#152D40','#F2FAFF',True),verticalAlignment='MIDDLE',horizontalAlignment='CENTER'))
+        paint(area(first,end),dict(fmt('#FFFFFF','#243B50'),verticalAlignment='MIDDLE'))
+        if title==TABS[0]:
+            paint(area(7,10,0,1),dict(fmt('#106653','#FFFFFF',True),horizontalAlignment='CENTER'))
+            paint(area(7,10),fmt('#E2F6EC','#135B47'))
+            paint(area(10,15,0,1),fmt('#304B68','#F2FAFF',True))
+            paint(area(2,7),dict(horizontalAlignment='CENTER'))
+            paint(area(8,15),dict(horizontalAlignment='CENTER'))
+        if title!=TABS[3]:
+            paint(area(first,first+1),dict(horizontalAlignment='CENTER'))
+        col=chr(65+driver)
+        stripe=area(first,7 if title==TABS[0] else end)
+        rule(stripe,f'=ISEVEN(ROW())*(${col}2<>"")+N("{marker}")=1',fmt('#F0F5FA','#243B50'))
+        if title!=TABS[3]:
+            status=first+6
+            for value,bg,fg in [('На трассе','#C7F5D7','#116038'),('На пит-лейне','#FFE6BD','#844508'),
+                                ('Готовиться','#FFF0AA','#735108'),('Завершён','#E3E9F0','#56677D')]:
+                rule(area(status,status+1),f'=${chr(65+status)}2="{value}"',fmt(bg,fg,True))
+        else:
+            rule(area(0,4),'=$A2="Пилот · игра"',fmt('#304B68','#FFFFFF',True))
+        for i,color in enumerate(e.COLORS):
+            # Match the roster by position so renaming and swapping drivers need no format writes.
+            ref=f"""INDIRECT("'Пилоты'!A{i+2}")""" if title!=TABS[3] else f'$A${i+2}'
+            expr=f'=(${col}2<>"")*(${col}2={ref})*(${col}2<>"Пилот · игра")*(${col}2<>"* По записи")=1'
+            ink='#'+''.join(f'{int(int(color[j:j+2],16)*.36):02x}' for j in (1,3,5))
+            rule(area(driver,driver+1),expr,fmt(color,ink,True))
+    return requests
+
+
+def race_cover(sheets,game,sid):
+    """Add a linked overview without shifting any cells used by older launchers."""
+    tabs={s['properties']['title']:s['properties']['sheetId'] for s in sheets}
+    title='Обзор гонки'
+    if title in tabs or not set(TABS).issubset(tabs):
+        return []
+    sheet=secrets.randbelow(1000000000)+100
+    while sheet in tabs.values():
+        sheet+=1
+    def rgb(color):
+        return {key:int(color[i:i+2],16)/255 for key,i in zip(('red','green','blue'),(1,3,5))}
+    lime='#D5F572'
+    navy='#0C1C30'
+    blue='#173653'
+    white='#FFFFFF'
+    props=dict(title=title,sheetId=sheet,index=0,tabColorStyle=dict(rgbColor=rgb(lime)),
+               gridProperties=dict(rowCount=2885,columnCount=8,frozenRowCount=5,hideGridlines=True))
+    req=[dict(addSheet=dict(properties=props))]
+    def area(r,b,c,d):
+        return dict(sheetId=sheet,startRowIndex=r,endRowIndex=b,startColumnIndex=c,endColumnIndex=d)
+    def size(axis,a,b,px):
+        req.append(dict(updateDimensionProperties=dict(range=dict(sheetId=sheet,dimension=axis,
+            startIndex=a,endIndex=b),properties=dict(pixelSize=px),fields='pixelSize')))
+    def style(bg,fg,bold):
+        return dict(backgroundColor=rgb(bg),textFormat=dict(foregroundColor=rgb(fg),bold=bold))
+    def block(row,a,b,value,bg,fg,points,number=None,link=None):
+        target=area(row,row+1,a,b)
+        fmt=style(bg,fg,True)
+        fmt.update(verticalAlignment='MIDDLE',horizontalAlignment='CENTER')
+        fmt['textFormat'].update(fontSize=points,fontFamily='Roboto')
+        if link:
+            fmt['textFormat']['link']=dict(uri='https://docs.google.com/spreadsheets/d/'+sid+'/edit#gid='+str(tabs[link]))
+        if number:
+            fmt['numberFormat']=dict(type='TIME',pattern=number)
+        val={'formulaValue' if value.startswith('=') else 'stringValue':value}
+        req.append(dict(repeatCell=dict(range=area(row,row+1,a,a+1),
+            cell=dict(userEnteredValue=val,userEnteredFormat=fmt),fields='userEnteredValue,userEnteredFormat')))
+        if b>a+1:
+            req.append(dict(mergeCells=dict(range=target,mergeType='MERGE_ALL')))
+    for i,w in enumerate((76,234,159,159,94,105,182,156)):
+        size('COLUMNS',i,i+1,w)
+    for i,h in enumerate((38,64,28,44,36)):
+        size('ROWS',i,i+1,h)
+    size('ROWS',5,2885,32)
+    sim={'iracing':'iRacing','lmu':'Le Mans Ultimate','rf2':'rFactor 2'}[game]
+    block(0,0,2,'YASSNO    /    ENDURANCE',lime,navy,12)
+    block(0,2,6,"='Гонка LIVE'!B1",blue,'#9ADFFF',12)
+    block(0,6,8,'Изменить расписание  ↗',blue,lime,11,link=TABS[0])
+    block(1,0,2,sim,navy,white,20)
+    block(1,2,6,"='Расписание'!C2&\"   →   \"&'Стратегия'!B2",navy,white,18)
+    block(1,6,8,"='Стратегия'!F2/1440",navy,lime,23,'[h]" ч "mm" мин"')
+    for j,(label,formula) in enumerate([
+        ('НА СТАРТЕ',"='Расписание'!B2"),
+        ('СТИНТОВ',"=COUNT('Расписание'!A2:A2881)"),
+        ('ПИТОВ ВПЕРЕДИ',"='Стратегия'!B3"),
+        ('ПИЛОТОВ В ПЛАНЕ',"=COUNTUNIQUE('Расписание'!B2:B2881)")]):
+        bg=blue if j%2==0 else '#1D405B'
+        block(2,j*2,j*2+2,label,bg,'#B6D7EE',9)
+        block(3,j*2,j*2+2,formula,bg,white,15)
+    for i,name in enumerate(('СТИНТ','ПИЛОТ','ВЫЕЗД','КОНЕЦ','МИН','ПИТ, С','СТАТУС','ПОГОДА')):
+        block(4,i,i+1,name,navy,'#BCEAFF',10)
+    body=area(5,2885,0,8)
+    req.append(dict(repeatCell=dict(range=body,cell=dict(userEnteredFormat=dict(style(white,blue,False),
+        verticalAlignment='MIDDLE',horizontalAlignment='CENTER')),fields='userEnteredFormat')))
+    for col,src in [(0,'A2:G2881'),(7,'L2:L2881')]:
+        formula=f"""=ARRAYFORMULA('Расписание'!{src}&"")"""
+        req.append(dict(repeatCell=dict(range=area(5,6,col,col+1),cell=dict(userEnteredValue=dict(formulaValue=formula)),
+            fields='userEnteredValue.formulaValue')))
+    def rule(target,expr,fmt):
+        cond=dict(type='CUSTOM_FORMULA',values=[dict(userEnteredValue=expr)])
+        req.append(dict(addConditionalFormatRule=dict(index=0,rule=dict(ranges=[target],
+            booleanRule=dict(condition=cond,format=fmt)))))
+    rule(body,'=ISODD(ROW())*($A6<>"")=1',style('#EFF5FA',blue,False))
+    for i,color in enumerate(e.COLORS):
+        rule(area(5,2885,1,2),f"""=($B6<>"")*($B6=INDIRECT("'Пилоты'!A{i+2}"))=1""",style(color,navy,True))
+    for value,bg in [('На трассе',lime),('Готовиться','#FFE38A'),('На пит-лейне','#FFBF92')]:
+        rule(area(5,2885,6,7),f'=$G6="{value}"',style(bg,navy,True))
+    req.append(dict(addProtectedRange=dict(protectedRange=dict(range=dict(sheetId=sheet),
+        description='Обзор обновляется из расписания',warningOnly=True))))
+    return req
+
+
+def ensure_stats(api,sid,game=None):
     """Owner installs protected relative references once. Editors publish to the crew tab."""
     if getattr(api,'stats_id',None)==sid:
         return
     url='/'+sid
-    props=api.call(url+'?fields=sheets(properties(sheetId,title,gridProperties(columnCount,rowCount)))')['sheets']
+    props=api.call(url+'?fields=sheets(properties(sheetId,title,gridProperties(columnCount,rowCount)),conditionalFormats(booleanRule(condition(values))))')['sheets']
     tabs={s['properties']['title']:s['properties'] for s in props}
     requests=[]
     linked=0
@@ -445,6 +601,16 @@ def ensure_stats(api,sid):
         api.call(url+':batchUpdate',dict(requests=requests))
     api.stats_id=sid
     api.stats_rows=linked
+    api.style_warning=""
+    theme=schedule_style(props)
+    if game in GAMES:
+        theme.extend(race_cover(props,game,sid))
+    if theme:
+        try:
+            api.call(url+':batchUpdate',dict(requests=theme))
+        except (Issue,OSError,ValueError):
+            # A formatting failure must not block race sync.
+            api.style_warning='Не удалось оформить таблицу. Повтор при следующем запуске.'
 
 
 def link_stats(api,sid,size):
@@ -1261,7 +1427,7 @@ class Team:
         approved={}
         remote_live={}
         if isinstance(self.api,Google) and crew_sheet(self.api,s['id'],True):
-            ensure_stats(self.api,s['id'])
+            ensure_stats(self.api,s['id'],game)
             ranges=["'Экипаж'!A1:D3000","'Экипаж'!M1:M3000","'Экипаж'!F1:F3000","'Экипаж'!N2:N3000"]
             result=self.api.call(url+'/values:batchGet?'+parse.urlencode(dict(ranges=ranges,valueRenderOption='UNFORMATTED_VALUE'),doseq=True))
             history,raw,board,accepted=[r.get('values',[]) for r in result['valueRanges']]
@@ -1634,7 +1800,7 @@ def dialog(page,invited=None):
             win.destroy()
             page.rebuild()
             return
-        status.configure(text=('Пилот · ' if team.guest else 'Организатор · ' if team.state else '')+team.status)
+        status.configure(text=('Пилот · ' if team.guest else 'Организатор · ' if team.state else '')+team.status+(' · '+team.api.style_warning if not team.guest and getattr(team.api,'style_warning','') else ''))
         detail.configure(text=team.join_status or 'Вставь приглашение Yassno или ссылку на командную Google Таблицу.')
         signin.configure(text='Сменить аккаунт пилота' if team.reader.path.is_file() else 'Войти через Google',
                          state='disabled' if team.joining else 'normal')

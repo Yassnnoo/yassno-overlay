@@ -733,8 +733,11 @@ class EndurancePage(tk.Frame):
         ttk.Button(actions,text="К текущему",command=self.follow).pack(side="right",padx=5)
         names=("№","Пилот","Начало","За рулём","Конец","Пит","Резина, %","Погода","Воздух °C","Асфальт °C","Инки","Статус")
         self.label(left,"Данные последнего пита за стинт   ·   Остаток до замены (ПЛ / ПП / ЗЛ / ЗП)   ·   ≈ расчёт   ·   — нет данных",9,ui.UI_DIM).pack(fill="x",pady=(0,6))
-        self.table=tree=ttk.Treeview(left,columns=names,show="headings",style="Card.Treeview",height=3,selectmode="browse")
-        for k,w in zip(names,(36,137,60,67,56,48,192,87,74,83,44,90)):
+        style=ttk.Style(self)
+        style.configure("Schedule.Card.Treeview",rowheight=31)
+        style.configure("Schedule.Card.Treeview.Heading",foreground=ui.UI_FG)
+        self.table=tree=ttk.Treeview(left,columns=names,show="headings",style="Schedule.Card.Treeview",height=3,selectmode="browse")
+        for k,w in zip(names,(44,165,60,67,56,48,192,87,74,83,44,90)):
             tree.heading(k,text=k,anchor="w")
             tree.column(k,width=w,minwidth=w,anchor="w")
         horizontal=ttk.Scrollbar(left,orient="horizontal",command=tree.xview)
@@ -750,7 +753,14 @@ class EndurancePage(tk.Frame):
         bar.pack(side="right",fill="y")
         tree.configure(yscrollcommand=bar.set)
         tree.pack(fill="both",expand=True)
-        tree.tag_configure("live",background=ui.mix(ui.UI_PANEL,ui.UI_GREEN,.16),foreground=ui.UI_FG)
+        tree.tag_configure("live",background=ui.mix(ui.UI_PANEL,ui.UI_GREEN,.17),foreground=ui.UI_FG)
+        tree.tag_configure("stripe",background=ui.mix(ui.UI_PANEL,ui.UI_FG,.035))
+        self.cell_colors=int(tree.tk.call("info","patchlevel").split(".")[0])>=9
+        light=sum(int(ui.UI_PANEL[i:i+2],16) for i in (1,3,5))>400
+        for driver,color in enumerate(COLORS):
+            ink=ui.mix(color,"#081825",.63) if light else color
+            tree.tag_configure(f"pilot{driver}",foreground=ink,background=ui.mix(ui.UI_PANEL,color,.21 if light else .12),
+                               font=("Segoe UI Semibold",10))
         tree.tag_configure("past",foreground=ui.UI_DIM)
         tree.bind("<Double-1>",lambda e:self.edit() if tree.identify_row(e.y) else None)
         tree.bind("<Return>",lambda e:self.edit())
@@ -1228,6 +1238,8 @@ class EndurancePage(tk.Frame):
             self.table.insert("","end",iid=str(i),values=(f"{i+1:02}"+mark,p["names"][driver],
                 stamp(self.start,start),clock(stop-start),stamp(self.start,stop),
                 clock(leave-stop)[3:] if 0<leave-stop<3600 else "1:00:00" if leave>stop else "—",*stats.get(i,missing),""))
+            if self.cell_colors:
+                self.table.tk.call(self.table,"tag","cell","add",f"pilot{driver}",(str(i),"Пилот"))
         self.total.configure(text=f"Пит-стопов   {pits}       В боксах   {clock(lost)}")
         self.active=None
         self.draw_team()
@@ -1453,7 +1465,12 @@ class EndurancePage(tk.Frame):
             self.active=self.index,status,tuple(pending)
             for j,row in enumerate(self.rows):
                 tag="past" if j<self.index else "live" if j==self.index else "future"
-                self.table.item(str(j),tags=(tag,))
+                tags=[tag]
+                if not self.cell_colors and tag=="future":
+                    tags.append(f"pilot{row[0]}")
+                elif j%2 and tag!="live":
+                    tags.append("stripe")
+                self.table.item(str(j),tags=tags)
                 self.table.set(str(j),"Статус","Отправлен" if j in pending else "Факт" if synced and missed<=j<pits+missed else "Завершён" if tag=="past" else status if tag=="live" else "По плану")
             self.table.see(str(i))
             self.timeline()
