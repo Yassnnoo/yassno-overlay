@@ -302,7 +302,7 @@ td:first-child,th:first-child{text-align:left}tr:hover{background:#243845}svg{wi
 .bar{display:grid;grid-template-columns:24% 1fr 100px;align-items:center;margin:10px 0;gap:12px}.bar i{height:8px;background:#ffb765;border-radius:20px}.bar strong{text-align:right;font-size:14px}
 pre{white-space:pre-wrap;overflow-wrap:anywhere}button{background:#c6ef73;color:#101920;border:none;padding:10px 18px;font-weight:700;border-radius:8px;cursor:pointer}
 @media print{body{background:white;color:black}button{display:none}.scroll{overflow:visible}td,th{font-size:10px;padding:4px;white-space:normal}}
-</style><header>YASSNO &nbsp; / &nbsp; ENDURANCE &nbsp; / &nbsp; 5.1.3</header>"""+f"""
+</style><header>YASSNO &nbsp; / &nbsp; ENDURANCE &nbsp; / &nbsp; 5.1.4</header>"""+f"""
 <h1>{esc(r['title'])}</h1><section class="grid">{cards}</section>
 <h2>Позиция по кругам</h2>{graph or '<p>Недостаточно замеров</p>'}
 <h2>Пилоты</h2>{table(DRIVER_COLS,r['drivers'])}

@@ -771,6 +771,9 @@ def send_stint(api,sid,game,index,base,changes,other=None,author='Пилот',te
             plan=fetch_plan(api,sid,game)
             publish_board(team,api,sid,plan,{},api.remote,game,author,True)
 
+    return plan
+
+
 def fetch_plan(api, sid, game):
     ranges=["'Расписание'!A1:J2881","'Гонка LIVE'!A1:F48","'Пилоты'!A1:D128","'Стратегия'!A1:I2000","'Пит-стопы'!A1:F2000"]
     shared=crew_sheet(api,sid)
@@ -978,6 +981,7 @@ class Team:
         self.busy = False
         self.accept = False
         self.thread = None
+        self.schedule_lock=threading.Lock()
         self.guest_path=e.guest_file(self.path)
         self.guest=e.live_read(self.guest_path).get('sheet')
         self.reader=Google(PRIVATE/'guest.bin',self.stop)
@@ -1051,13 +1055,16 @@ class Team:
                 if index is None:
                     self.remember(self.alias,True)
                 else:
-                    send_stint(self.reader,sid,self.path.stem,index,base,changes,other,self.alias,self)
-                with LOCK:
-                    if index is not None:
+                    # A poll started before the write must not overwrite its confirmation.
+                    with self.schedule_lock:
+                        if self.stop.is_set() or self.guest!=sid:
+                            raise Issue('Команда изменилась. Открой стинт заново.')
+                        plan=send_stint(self.reader,sid,self.path.stem,index,base,changes,other,self.alias,self)
                         pending={index:{j:v for j,v in enumerate(changes) if v!=base[j]}}
                         if other:
                             pending[other[0]]={0:other[2][0]}
-                        self.pending={**self.pending,**pending}
+                        self.store_guest(sid,plan,pending)
+                if index is None:
                     self.edit_status=''
                 result.append('')
             except Exception as exc:
@@ -1144,6 +1151,10 @@ class Team:
         self.wake.set()
 
     def follow(self,sid):
+        with self.schedule_lock:
+            self._follow(sid)
+
+    def _follow(self,sid):
         if sid!=sheet_id('https://docs.google.com/spreadsheets/d/'+sid):
             raise Issue('Проверь ссылку команды.')
         if self.joining:
@@ -1156,11 +1167,17 @@ class Team:
                 saved=e.live_read(self.guest_path)
                 local=live_data(self.path,dict(p,sync=saved.get('sync',True),bind=saved.get('bind')))
                 publish_board(self,self.reader,sid,p,local,self.shared,self.path.stem,self.alias)
+        self.store_guest(sid,p)
+
+    def store_guest(self,sid,p,submitted=None):
         with LOCK:
             if self.stop.is_set() or self.guest!=sid:
                 return
             old=e.live_read(self.guest_path)
-            if self.pending and not self.joining and self.reader.snapshot:
+            if submitted is not None:
+                self.pending={**self.pending,**submitted}
+                self.edit_status=''
+            if self.pending and self.reader.snapshot:
                 waiting={}
                 rows=self.reader.snapshot[1][0]
                 for i,fields in self.pending.items():

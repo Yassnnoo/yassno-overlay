@@ -118,6 +118,11 @@ class Relay(unittest.TestCase):
                         break
                     time.sleep(.01)
                 self.assertEqual(result,[''])
+                # The editor must see both changes before the next background poll.
+                saved=e.read_plan(guest.guest_path)
+                self.assertEqual(g.settings(saved,0)[0],second[0])
+                self.assertEqual(g.settings(saved,1)[0],first[0])
+                self.assertFalse(guest.pending)
                 guest.follow(SID)
                 self.assertFalse(guest.pending)
                 reader=Sheets(db,False)

@@ -1,6 +1,20 @@
-![Yassno Overlay 5.1.3](docs/releases/5.1.3/banner.svg)
+![Yassno Overlay 5.1.4](docs/releases/5.1.4/banner.svg)
 
-**[Установщик Windows x64 · 159 МБ](https://github.com/Yassnnoo/yassno-overlay/releases/download/v5.1.3/Yassno-Overlay-5.1.3-Setup-x64.exe)**　·　[Переносная версия · 76 МБ](https://github.com/Yassnnoo/yassno-overlay/releases/download/v5.1.3/yassno-overlay-5.1.3.zip)
+**[Установщик Windows x64 · 159 МБ](https://github.com/Yassnnoo/yassno-overlay/releases/download/v5.1.4/Yassno-Overlay-5.1.4-Setup-x64.exe)**　·　[Переносная версия · 76 МБ](https://github.com/Yassnnoo/yassno-overlay/releases/download/v5.1.4/yassno-overlay-5.1.4.zip)
+
+## 5.1.4 — Расписание команды обновляется без переключения вкладок
+
+Исправили задержку в «Эндурансе» у напарников с правами редактора. После подтверждения правки в Google Таблицах лаунчер сразу показывает новое расписание и возвращает выделение на изменённый стинт.
+
+- Обновляются пилот, время за рулём, длительность пита и время следующих смен.
+- При обмене пилотами обновляются обе строки. Фоновая синхронизация больше не перезаписывает правку старым ответом.
+- Работает в iRacing, Le Mans Ultimate и rFactor 2. Обновите лаунчер на компьютере каждого редактора. Заново подключать таблицу не нужно.
+
+![Расписание после изменения второго стинта · демонстрационные данные](docs/releases/5.1.4/schedule.png)
+
+**Обновление.** Нажмите на номер версии в лаунчере. При первой установке используйте EXE для Windows x64. Установщик без цифровой подписи.
+
+[Все изменения](https://github.com/Yassnnoo/yassno-overlay/blob/v5.1.4/CHANGELOG.md)　·　[Контрольные суммы](https://github.com/Yassnnoo/yassno-overlay/releases/download/v5.1.4/SHA256SUMS.txt)　·　[Сообщить об ошибке](https://github.com/Yassnnoo/yassno-overlay/issues)
 
 ## 5.1.3 — Вставка приглашений в «Эндурансе»
 
@@ -11,10 +25,6 @@
 - Исправление общее для iRacing, Le Mans Ultimate и rFactor 2.
 
 ![Кнопка справа от поля приглашения](docs/releases/5.1.3/invite.png)
-
-**Обновление.** Нажмите на номер версии в лаунчере. При первой установке используйте EXE для Windows x64. Установщик без цифровой подписи.
-
-[Все изменения](https://github.com/Yassnnoo/yassno-overlay/blob/v5.1.3/CHANGELOG.md)　·　[Контрольные суммы](https://github.com/Yassnnoo/yassno-overlay/releases/download/v5.1.3/SHA256SUMS.txt)　·　[Сообщить об ошибке](https://github.com/Yassnnoo/yassno-overlay/issues)
 
 ## 5.1.2 — Обращения по имени и сетапы для Портимана
 
@@ -88,7 +98,7 @@
 
 Локальный план работает без Google. Вход пилотов проходит через Cloudflare. Приложение ещё не прошло проверку Google, поэтому при входе возможно предупреждение. При редактировании Google запрашивает широкое разрешение на чтение, изменение, создание и удаление доступных аккаунту таблиц. Используйте командную таблицу только с доверенными участниками.
 
-Для первой установки запустите EXE. Он включает среду запуска, три голоса и дополнительные компоненты для rFactor 2. Установщик без цифровой подписи. Для переносной версии распакуйте ZIP и запустите `run-launcher.cmd`. Подробности — в [инструкции](https://github.com/Yassnnoo/yassno-overlay/blob/v5.1.3/README.txt).
+Для первой установки запустите EXE. Он включает среду запуска, три голоса и дополнительные компоненты для rFactor 2. Установщик без цифровой подписи. Для переносной версии распакуйте ZIP и запустите `run-launcher.cmd`. Подробности — в [инструкции](https://github.com/Yassnnoo/yassno-overlay/blob/v5.1.4/README.txt).
 
 ## Аналитика и гоночный инженер
 

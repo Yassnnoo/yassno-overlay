@@ -1135,12 +1135,18 @@ class EndurancePage(tk.Frame):
                 "создавать и удалять все доступные аккаунту таблицы. Лаунчер обновит расписание "
                 "и журнал команды в подключённой таблице.",parent=self.grab_current() or self):
             return False
+        sid=bridge.guest
         result=bridge.submit_stint(i,base,changes,other)
         def check():
+            if self.bridge is not bridge or bridge.guest!=sid:
+                return
             if not result:
                 self.after(250,check)
             elif result[0]:
                 messagebox.showwarning("Стинт "+str(i+1),result[0],parent=self)
+            elif self.winfo_ismapped():
+                self.tick()
+                self.choose(i)
         self.after(250,check)
         return True
 
@@ -1194,7 +1200,7 @@ class EndurancePage(tk.Frame):
             ("Пилот",pilot,p["names"][:p["count"]]),("Стинт, мин",old.get("stint",p["stint"]),None),
             ("Пит после, сек",old.get("pit",p["pit"]),None)],save,change if old else None)
 
-    def refresh(self,restore=True):
+    def refresh(self,restore=True,*,run_tick=True):
         p=self.plan
         self.start=self.live.get("start",p["start"])
         self.rows=adjusted(p,self.live)
@@ -1225,7 +1231,7 @@ class EndurancePage(tk.Frame):
         self.total.configure(text=f"Пит-стопов   {pits}       В боксах   {clock(lost)}")
         self.active=None
         self.draw_team()
-        if restore:
+        if restore and run_tick:
             self.tick()
 
     def focus_index(self):
@@ -1319,12 +1325,8 @@ class EndurancePage(tk.Frame):
                     current=read_plan(self.path)
                     if current!=self.plan:
                         self.plan=current
-                        if self.bridge.guest:
-                            self.sync.set(current.get("sync",True))
-                            self.refresh()
-                            return
-                        self.refresh(False)
                         self.sync.set(current.get("sync",True))
+                        self.refresh(restore=bool(self.bridge.guest),run_tick=False)
                 except (OSError,ValueError,TypeError,KeyError):
                     pass
         else:
