@@ -11,9 +11,22 @@ import yassno_radio_audio as audio
 from yassno_radio_events import CATEGORIES, EVENTS, MODES, Detector, PitCycle, STORY_EVENTS, POSITION_EVENTS
 from yassno_radio_packs import Library, voices_dir
 
+DRIVER_NAMES = ("Вован", "Леха", "Пахан", "Миха", "Игорёк")
+ADDRESS_EVENTS = {
+    "practice.hello", "practice.slump", "qual.start", "qual.end",
+    "race.half", "race.win", "race.podium", "race.finish",
+    "lap.personal_best", "lap.session_best",
+}
+
+
+def driver_name(cfg):
+    name = cfg.get("radio_driver_name")
+    return name if name in DRIVER_NAMES and cfg.get("radio_pack") in ("katya", "pro", "pizdabol") else ""
+
+
 DEFAULTS = {
     "radio_enabled": False, "radio_pack": "pizdabol", "radio_mode": 1,
-    "radio_volume": 80, "radio_device": "", "radio_fx": False, "radio_strength": 65,
+    "radio_driver_name": "", "radio_volume": 80, "radio_device": "", "radio_fx": False, "radio_strength": 65,
     "radio_frequency": 50, "radio_explicit": False, "radio_captions": True,
     "radio_text": False, "radio_mute": "", "radio_repeat": "", "radio_contact": "",
     **{"radio_cat_" + group: True for group in CATEGORIES}
@@ -491,6 +504,7 @@ class Player:
                             self.last_key = key
                             if not repeat and not cfg.get("_replay"):
                                 library.played()
+                        pcm = audio.with_address(pcm, cfg, 24000, 1)
                         pcm = audio.prepare(pcm,24000,cfg.get("radio_volume",80),False,cancel)
                         if pcm and not cancel.is_set():
                             audio.play_pcm(pcm,24000,1,cfg.get("radio_device",""),cancel,on_air)
@@ -499,6 +513,12 @@ class Player:
                         skipped(key,"не удалось собрать фразу")
                         continue
                 clip = self.last if repeat else library.choose(cfg, key, preview, defer=True)
+                if preview and cfg.get("_address") and not clip:
+                    pcm = audio.with_address(b"", cfg, 24000, 1)
+                    if pcm:
+                        pcm = audio.prepare(pcm,24000,cfg.get("radio_volume",80),False,cancel)
+                        audio.play_pcm(pcm,24000,1,cfg.get("radio_device",""),cancel)
+                        continue
                 if clip is None and key == "practice.slump" and not repeat:
                     clip = library.choose(cfg, "reactions.bad_run", defer=True)
                 if clip is None and key == "lap.session_best" and not repeat:
@@ -1047,6 +1067,7 @@ class TeamRadio:
         self.timing = RadioTiming()
         self.pit_card = None
         self.training_card = None
+        self.next_address = 0
         self.hello_until = 0
         self.slump_until = 0
         self.practice_record = None
@@ -1176,7 +1197,12 @@ class TeamRadio:
         saved = self.timing.context.pop(key,(None,None))[1]
         if key in STORY_EVENTS and cfg.get("radio_pack") in STORY_LINES:
             saved = STORY_LINES[cfg["radio_pack"]][STORY_EVENTS.index(key)]
-        self.caption = (7-level,key,self.detector.captions.get(key) or saved or EVENTS[key].title)
+        name = driver_name(cfg) if not repeat and key in ADDRESS_EVENTS and now >= self.next_address else ""
+        if name:
+            cfg = dict(cfg, _address=name)
+            self.next_address = now + 180
+        prefix = name + ", " if name else ""
+        self.caption = (7-level,key,prefix + (self.detector.captions.get(key) or saved or EVENTS[key].title))
         self.until = now + 4
         gap = 1 - min(100,max(0,cfg.get("radio_frequency",50))) / 100
         mode = cfg.get("radio_mode", 1)
@@ -1200,7 +1226,7 @@ class TeamRadio:
                 self.caption = (7-level,key,title+" · "+self.coach_card[1])
                 self.until = now+4.5
         if key=="practice.hello" and not repeat and cfg.get("radio_cat_coach",True) and self.coach.brief():
-            self.caption = (7-level,key,"План тренировки")
+            self.caption = (7-level,key,prefix + "План тренировки")
             self.training_card = (self.caption,self.coach.brief())
             self.until = now+6
             word = None if self.coach.race_goal else self.coach.trend.get("word")
@@ -1209,7 +1235,7 @@ class TeamRadio:
                 return
         elif key=="practice.hello" and not repeat and self.coach.trend.get("word"):
             from yassno_debrief import trend_rows
-            self.caption = (7-level,key,"Цель тренировки")
+            self.caption = (7-level,key,prefix + "Цель тренировки")
             self.training_card = (self.caption,trend_rows(self.coach.trend))
             self.until = now+6
             if not (self.muted or cfg.get("radio_text")):

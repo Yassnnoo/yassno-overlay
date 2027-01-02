@@ -1,6 +1,6 @@
 {
- "version": "5.1.1",
- "notes": "Эндуранс · Автоматические итоги гонки, история команды, сравнение пилотов и питов, номинации, экспорт в HTML, Google Таблицы и сводка для Discord.",
+ "version": "5.1.2",
+ "notes": "15 обращений по имени для трёх инженеров. 27 сетапов P1Doks для LMU на Algarve (Portimao).",
  "files": [
   "README.txt",
   "artwork/lmu-car-astonmartin-gte.png",
@@ -91,6 +91,7 @@
   "lts_engine_bundle.txt",
   "plugins/rf2-shared-memory-license.txt",
   "plugins/rf2-shared-memory-readme.txt",
+  "radio_names.txt",
   "run-demo-lmu.cmd",
   "run-demo-rf2.cmd",
   "run-launcher-debug.cmd",
@@ -139,7 +140,7 @@
   "yassno_wheels.py"
  ],
  "sha256": {
-  "README.txt": "0b42ced0e8e11dae4bc34ff85fd8876a698d6f1f7b00f68bde2fb7959b2d0d29",
+  "README.txt": "02497a3ef971fbd4b2de499f01faeb55e822876128e27dc010b52b783f3f9567",
   "artwork/lmu-car-astonmartin-gte.png": "bb1ad332fe8ba8fbc06fe8524c30d2a29988980255088c7ef72afffe2269aab3",
   "artwork/lmu-car-astonmartin.png": "c2ceea9163474f6b63e540a66757c6caf46822484bff6c1f258742ee8ad6ad9b",
   "artwork/lmu-car-bmw.png": "44b8d6524c5f687baf89ba399c029468d50946543556f8691903bd01d6629185",
@@ -241,7 +242,7 @@
   "yassno_debrief.py": "a8841adf4e99dd31dfff8ced9746b0a083a8cd84c349744eae2b6fc39908725b",
   "yassno_driver_tags.py": "83da73ebc26fa60dd71701357a32a6d84a24acf113d8e186ceb1d96c4fcfa506",
   "yassno_endurance.py": "edc4cd8cc3d09fb1a1be6c105ff829b2d818c383409f46ea949313cb5ce12e5a",
-  "yassno_endurance_report.py": "5430e1bab81374835bd315811263362c625e49657e298359dc9cac7dc6d75a13",
+  "yassno_endurance_report.py": "8931e6e295d730e129dcf14ce9a6e05e14ddfef2e02cbb2caf96edd449cf5dce",
   "yassno_engineers.png": "89ad25824468b6d4404e69d1b27a52958a51ef70e23a08c4c0394bd0000950c6",
   "yassno_ets2.py": "aff82e610f59225c1d2d69697d8819010b1bb3c5f81ad0ad03dd07fb22c7af67",
   "yassno_ets2_save.py": "19d6f96b4e79210f8bc46fb933e551ebf8921d76182db2e13d0433ffa398f4b7",
@@ -249,15 +250,15 @@
   "yassno_intel.py": "cf021b1a92f3dc433305318643c74db8730489e287c4b9f051f3766e9c6f53c9",
   "yassno_ir_schedule.py": "dceb91089c0a2f86ae2e31f203db853d404cb54df729116b66f0c0dc10b9f091",
   "yassno_ir_setups.py": "1eb43edaa4b7dad0eb75d371cb6e44d612ee8a3f040c827889667c4fc52c2e25",
-  "yassno_launcher.py": "5a8ea1f05df680be544f23f9df3f7837883ce6f9915c9349ae24e943886e78e9",
+  "yassno_launcher.py": "122cff3ac5d2e82afe883be08194c08aa4f11c429f9ff0925fc2c54bc4962111",
   "yassno_lmu_schedule.py": "bf33888da77673701b6706c0e9c85a7822ecd16735e8d4afe25a8696c7b6ab13",
   "yassno_lts.py": "3ea91730408ba2b0af247308a3df9c6b0b309cd467a2fe5bac4cfd8547dca99f",
   "yassno_move.py": "2d9bf2c2f4680a631017338feb750d5aedc4b204828ce81f2213138a26307db3",
   "yassno_native_map.py": "b9246a110c6264c7df18af97e1977819cba482a0236a469417dd40edc7ae6d35",
-  "yassno_overlay.py": "240ca29796fe0feaf97baf9de24cb797ceb51e3d282ace83164dee8e06d2561e",
+  "yassno_overlay.py": "550565b4555be96ee10c96b46170730b3a450877d84a0e5af97a0f64f179b0eb",
   "yassno_pilot_service.py": "01b6d70360036bf9827a5a1b5289b069b948cf2a939e62ee6659b80ca62bef10",
-  "yassno_radio.py": "0b9db4022f24ff60db4521970f67c9e26bbfaf7e4bb14f3ad629e6c62a8a2e69",
-  "yassno_radio_audio.py": "9a11a92d426d1963136dfa1c46591dbc63310e6c47696fa858e454a3d6e806b5",
+  "yassno_radio.py": "af7afd11fb1973c5a563297fe0cda488876b9a9df53d00d81e1b8fe5a67cf1ee",
+  "yassno_radio_audio.py": "79fea8e0502bee7156673f03bed0edb1e49fad5f4ceef1281de5bebcdaa75bbe",
   "yassno_radio_events.py": "3972a0da99363f90abd22e9ad6b84a498ee4eb16f3024742dabb23f7facf36dc",
   "yassno_radio_packs.py": "1f7af622a9b75e6f490d25dfb1915c6ef39da7fe818fe6785da77cc0dd13491a",
   "yassno_radio_ui.py": "debd37cec4a4ddf86cbdb7d0ccc087e1a1f3da4b4fb607160b820ac3b20468b6",
@@ -266,13 +267,14 @@
   "yassno_route.py": "5fd08ca9fe1b9917d863f19098b842d95efba8a331a5fd117abede9b090afce4",
   "yassno_settings.py": "97c04900c343441c5bba0153b26870b6c528c438e9b8ada2c2a635766ab9b45c",
   "yassno_setup_sources.py": "ef789c59218871c5b736ca4317be118066c2c2108104c8796dd1842ffbfc6091",
-  "yassno_setups.py": "84d687882dfd3341477238b482b068b0d439c51fe7bbd6f2ad5c6eed434e5c04",
+  "yassno_setups.py": "753ad7dc4a417eddb88f6a6b5f344db30b7200113f0cbc83df4ba2cfad763dea",
   "yassno_strategy.py": "01d600f0ece28462d39bc8482ec9949653a9c61de4b51d32838c04732ef91ef6",
   "yassno_strategy_ui.py": "3b19d4d85d2d8ca80a0f6f41b4cff37ecd35130460c11aecb71382d5cfe9689c",
   "yassno_svgmap.py": "8a15bfe34677838c65c152129ba7c1015053060703147c800ac8440d83f3bfea",
   "yassno_team.py": "597401bab9aca6b662252bb1adef916a8d5a4e10b8c124922c193762619e35a0",
   "yassno_tyre_panel.py": "4015cbeea1b1d47e79ec8ee7dec5251f49fbe2e3cfd170bf5143cc32f6c8d001",
   "yassno_vcr.py": "a143203524e866a516a7639746f6a317c75d44f3fd1ded012f0e950944ea9679",
-  "yassno_wheels.py": "fa2ad42f1fc61a6d65e72147cd5178ab5da4e13196785564d4e6ccea799bd537"
+  "yassno_wheels.py": "fa2ad42f1fc61a6d65e72147cd5178ab5da4e13196785564d4e6ccea799bd537",
+  "radio_names.txt": "c669800ac3fee3c7019dd523d659709685ba7147385292169cfce531f46e1be0"
  }
 }

@@ -217,6 +217,33 @@ def compose(folder, words, cancel):
     return burst+b"".join(pieces)+bytes(960)+burst+bytes(960)
 
 
+@lru_cache(maxsize=15)
+def address_pcm(pack, name):
+    import base64, json, tempfile
+    clips = json.loads(Path(__file__).with_name("radio_names.txt").read_bytes())
+    with tempfile.TemporaryDirectory(prefix="yassno-radio-") as tmp:
+        path = Path(tmp) / "address.mp3"
+        path.write_bytes(base64.b64decode(clips[pack + "-" + name], validate=True))
+        return word_pcm(path) + bytes(3360)
+
+
+def with_address(raw, cfg, hz, channels):
+    if cfg.get("_address") and (hz, channels) == (24000, 1):
+        try:
+            name = address_pcm(cfg["radio_pack"], cfg["_address"])
+            # Stock clips begin with a short radio click and a quiet gap.
+            # Insert only in silence, never split a word on a fixed timestamp.
+            samples = array("h", raw[:7680])
+            for i in range(1200, len(samples)-479, 120):
+                if max(map(abs, samples[i:i+480])) < 400:
+                    cut = 2*(i+240)
+                    return raw[:cut] + name + raw[cut:]
+            return name + raw
+        except (OSError, ValueError, KeyError, RuntimeError):
+            pass  # An optional greeting must never suppress the message.
+    return raw
+
+
 def listen(path, cfg, cancel, processed=False, started=None):
     if not path or cancel.is_set():
         return
@@ -225,6 +252,7 @@ def listen(path, cfg, cancel, processed=False, started=None):
         return
     if not (1 <= channels <= 2 and 8000 <= hz <= 96000 and len(raw) <= 120*hz*channels):
         raise ValueError("Неподдерживаемый формат звука")
+    raw = with_address(raw, cfg, hz, channels)
     pcm = prepare(raw, hz, cfg.get("radio_volume", 80), cfg.get("radio_fx") and not processed,
                   cancel, cfg.get("radio_strength",65), channels)
     if cancel.is_set() or not pcm:

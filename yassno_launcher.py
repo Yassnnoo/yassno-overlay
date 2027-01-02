@@ -101,7 +101,7 @@ def _preload_pil():
 
 threading.Thread(target=_preload_pil, daemon=True).start()
 
-APP_VERSION = "5.1.1"
+APP_VERSION = "5.1.2"
 import yassno_coach as coach
 HERE = os.path.dirname(os.path.abspath(__file__))
 OVERLAY = os.path.join(HERE, "yassno_overlay.py")
@@ -3078,6 +3078,7 @@ TIPS = {
     "Субтитры": "Показывают суть реплики и карточки подсказок в игре. Голос остаётся включённым.",
     "Только текст": "Отключает голос и включает субтитры.",
     "Громкость рации": "Громкость инженера независимо от звука игры.",
+    "Обращение": "Инженер иногда обращается к тебе по имени. Выбери «Без имени», чтобы отключить. Для прослушивания нажми «Проверить звук».",
     "Разговорчивость": "Определяет, какие сообщения инженер может произносить помимо важных предупреждений.",
     "Частота реплик": "Чем выше значение, тем короче паузы между обычными сообщениями.",
     "Разрешить мат": "Разрешает записи с ненормативной лексикой, если они есть в пакете.",
@@ -14731,6 +14732,7 @@ class LTSPage(ScrollPage):
             if player.busy:
                 return
             cfg = {key:var.get() for key,var in v.items() if key.startswith("radio_") and key!="radio_mode"}
+            cfg["_address"] = radio.driver_name(cfg)
             player.play(cfg,"strategy.brief",preview=True)
             test.configure(state="disabled")
             def poll():
@@ -14769,6 +14771,13 @@ class LTSPage(ScrollPage):
         modes = ttk.Combobox(row,textvariable=v["radio_mode"],state="readonly",width=18,
                              values=[panel.mode_label("radio_mode",i) for i in range(len(radio.MODES))])
         modes.pack(side="left",padx=14)
+        setting_tip(ttk.Label(row,text=tr("Обращение"),style="Card.TLabel"),"Обращение").pack(side="left")
+        names = ("", *radio.DRIVER_NAMES)
+        address = ttk.Combobox(row,state="readonly",width=12,values=(tr("Без имени"), *radio.DRIVER_NAMES))
+        current = v["radio_driver_name"]
+        address.current(names.index(current.get()) if current.get() in names else 0)
+        address.bind("<<ComboboxSelected>>",lambda e:current.set(names[address.current()]))
+        setting_tip(address,"Обращение").pack(side="left",padx=10)
         Toggle(row,"Субтитры",v["radio_captions"],bg=UI_PANEL,command=lambda:None if v["radio_captions"].get() else v["radio_text"].set(False)).pack(side="right")
         Toggle(row,"Только текст",v["radio_text"],bg=UI_PANEL,command=lambda:v["radio_text"].get() and v["radio_captions"].set(True)).pack(side="right",padx=18)
         ttk.Label(box,text=tr("Субтитры показывают суть реплики в игре. «Только текст» отключает голос."),

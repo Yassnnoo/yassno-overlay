@@ -1,6 +1,26 @@
-![Yassno Overlay 5.1.1](docs/releases/5.1.1/banner.svg)
+![Yassno Overlay 5.1.2](docs/releases/5.1.2/banner.svg)
 
-**[Установщик Windows x64 · 159 МБ](https://github.com/Yassnnoo/yassno-overlay/releases/download/v5.1.1/Yassno-Overlay-5.1.1-Setup-x64.exe)**　·　[Переносная версия · 76 МБ](https://github.com/Yassnnoo/yassno-overlay/releases/download/v5.1.1/yassno-overlay-5.1.1.zip)　·　[Скачать пример отчёта](https://github.com/Yassnnoo/yassno-overlay/releases/download/v5.1.1/Yassno-5.1.1-Demo.html)
+**[Установщик Windows x64 · 159 МБ](https://github.com/Yassnnoo/yassno-overlay/releases/download/v5.1.2/Yassno-Overlay-5.1.2-Setup-x64.exe)**　·　[Переносная версия · 76 МБ](https://github.com/Yassnnoo/yassno-overlay/releases/download/v5.1.2/yassno-overlay-5.1.2.zip)
+
+## 5.1.2 — Обращения по имени и сетапы для Портимана
+
+### Гоночный инженер
+В разделе **Инженер → Рация → Связь → Обращение** выберите Вован, Леха, Пахан, Миха или Игорёк. Нажмите **Проверить звук**, чтобы услышать свой вариант. По умолчанию выбрано **Без имени**.
+
+Катя, Профессионал и Пиздабол получили по пять записей. В LMU, iRacing и rFactor 2 имя звучит в приветствиях и отдельных репликах, максимум раз в три минуты в рамках сессии. Срочные предупреждения звучат сразу.
+
+![Выбор обращения в настройках рации](docs/releases/5.1.2/radio.png)
+
+### Le Mans Ultimate · Algarve (Portimao)
+В **Сетапах** доступны 27 настроек P1Doks для версии 1.4.3. Для каждой машины есть девять вариантов — квалификация (Q), гонка (R) и эндуранс (E) в обычном исполнении, Safe и Wet.
+
+- Ferrari 296 LMGT3
+- Lamborghini Huracan LMGT3 Evo2
+- Mercedes-AMG LMGT3
+
+**Обновление.** Нажмите на номер версии в лаунчере. При первой установке используйте EXE для Windows x64. Установщик без цифровой подписи.
+
+[Все изменения](https://github.com/Yassnnoo/yassno-overlay/blob/v5.1.2/CHANGELOG.md)　·　[Контрольные суммы](https://github.com/Yassnnoo/yassno-overlay/releases/download/v5.1.2/SHA256SUMS.txt)　·　[Сообщить об ошибке](https://github.com/Yassnnoo/yassno-overlay/issues)
 
 ## 5.1.1 — Итоги командной гонки
 
@@ -58,7 +78,7 @@
 
 Локальный план работает без Google. Вход пилотов проходит через Cloudflare. Приложение ещё не прошло проверку Google, поэтому при входе возможно предупреждение. При редактировании Google запрашивает широкое разрешение на чтение, изменение, создание и удаление доступных аккаунту таблиц. Используйте командную таблицу только с доверенными участниками.
 
-Для первой установки запустите EXE. Он включает среду запуска, три голоса и дополнительные компоненты для rFactor 2. Установщик без цифровой подписи. Для переносной версии распакуйте ZIP и запустите `run-launcher.cmd`. Подробности — в [инструкции](https://github.com/Yassnnoo/yassno-overlay/blob/v5.1.1/README.txt).
+Для первой установки запустите EXE. Он включает среду запуска, три голоса и дополнительные компоненты для rFactor 2. Установщик без цифровой подписи. Для переносной версии распакуйте ZIP и запустите `run-launcher.cmd`. Подробности — в [инструкции](https://github.com/Yassnnoo/yassno-overlay/blob/v5.1.2/README.txt).
 
 ## Аналитика и гоночный инженер
 
